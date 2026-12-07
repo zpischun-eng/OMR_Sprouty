@@ -3207,3 +3207,88 @@ def drop_flag_arcs(score, staff_groups):
             a.stop.slur_stop = False
         n += 1
     return n
+
+
+def breath_marks_from_omr(score, omr_path, staff_groups, sheet=1):
+    """[v4.51] Audiveris가 읽은 숨표(BREATH_MARK)를 그 앞 음표에 붙인다. 원본 그림에서 찾는 recover_breath_marks는
+    '혼자 떨어진 쉼표 모양'만 받아서 기둥·꼬리 옆에 붙은 숨표를 놓쳤다(이어도 사나: 6개 중 1개만).
+    Audiveris는 숨표를 MusicXML에 적지 않지만 .omr에는 위치가 있다."""
+    if not omr_path:
+        return []
+    try:
+        root = _sheet_root(omr_path, sheet)
+    except Exception:
+        return []
+    marks = []
+    for el in root.iter("breath-mark"):
+        b = el.find("bounds")
+        if b is None or float(el.get("grade") or 0) < 0.5:
+            continue
+        marks.append((float(b.get("x")) + float(b.get("w")) / 2.0, float(b.get("y")) + float(b.get("h")) / 2.0))
+    done = 0
+    for cx, cy in marks:
+        best = None
+        for sid, grp in (staff_groups or {}).items():
+            for si, ys in enumerate(grp):
+                il = (ys[4] - ys[0]) / 4.0
+                if ys[0] - 3.0 * il <= cy <= ys[4] + 1.0 * il:
+                    d = 0 if ys[0] <= cy <= ys[4] else min(abs(cy - ys[0]), abs(cy - ys[4]))
+                    if best is None or d < best[0]:
+                        best = (d, sid, si + 1, il)
+        if best is None:
+            continue
+        _d, sid, sn, il = best
+        notes = [(e, e.src_bbox[0] + e.src_bbox[2] / 2.0, e.src_bbox[1] + e.src_bbox[3] / 2.0)
+                 for m in score.measures if m.system == sid for e in m.elements
+                 if e.kind == "note" and e.src_bbox and e.staff_no == sn and not e.is_grace]
+        left = [t for t in notes if 0 < cx - t[1] <= 40.0 * il]
+        if not left:
+            continue
+        e, hx, hy = max(left, key=lambda t: t[1])
+        if any(a_.get("kind") == "breath" for a_ in (e.articulations or [])):
+            continue
+        e.articulations = list(e.articulations or []) + [{"kind": "breath", "above": True, "dx": cx - hx, "dy": cy - hy}]
+        done += 1
+    return [f"숨표(,) {done}개를 넣었습니다(Audiveris가 읽은 자리)"] if done else []
+
+
+def drop_rests_on_stems(score, staff_groups):
+    """[v4.51] 음표 기둥·꼬리 위에 겹쳐 읽힌 가짜 쉼표 지우기(실사용: 이어도 사나 11마디, 원본에 없는 4분쉼표).
+    Audiveris가 X 머리 8분음표의 기둥 윗부분(꼬리 시작)을 4분쉼표(QUARTER_REST, 폭 4px·높이 26px)로 읽고, 그 꼬리를
+    빼앗긴 다음 음표를 4분으로 적었다. 같은 보표 음표의 기둥 x가 쉼표 상자 안을 지나고 세로로도 기둥과 겹치면 후보:
+    ① 폭이 0.4칸보다 좁으면(진짜 쉼표 모양일 수 없음) 바로 지운다. ② 아니면 마디가 넘칠 때, 지워서 맞을 때만 지운다.
+    뒤따르는 flatten_sequential_voices가 성부를 한 줄로 모으고 꼬리가 보이는 4분음표를 8분으로 고친다."""
+    from score import editing as _ed
+    removed = 0
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        cap = _ed._capacity_of(score, m)
+        for r in [e for e in m.elements if e.kind == "rest" and e.src_bbox]:
+            if r.staff_no - 1 >= len(grp):
+                continue
+            il = (grp[r.staff_no - 1][4] - grp[r.staff_no - 1][0]) / 4.0
+            rx, ry, rw, rh = r.src_bbox
+            hit = None
+            for n in m.elements:
+                st = getattr(n, "src_stem", None)
+                if n.kind != "note" or not st or n.staff_no != r.staff_no:
+                    continue
+                sx, t, b = st
+                if rx - 0.2 * il <= sx <= rx + rw + 0.2 * il and min(b, ry + rh) - max(t, ry) > 0.5 * rh:
+                    hit = n
+                    break
+            if hit is None:
+                continue
+            if rw < 0.4 * il:
+                m.elements.remove(r)
+                removed += 1
+                continue
+            if _ed.measure_status(m, cap) != "over":
+                continue
+            idx_ = m.elements.index(r)
+            m.elements.remove(r)
+            if _ed.measure_status(m, cap) == "ok":
+                removed += 1
+                continue
+            m.elements.insert(idx_, r)
+    return [f"음표 기둥에 겹쳐 읽힌 쉼표 {removed}개를 지웠습니다"] if removed else []

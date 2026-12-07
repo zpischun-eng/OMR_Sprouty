@@ -1580,9 +1580,14 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
     if not draw_stem:                                      # 화음의 다른 구성음: 머리만(기둥은 하나)
         return
 
+    # [v4.50→4.51] X 머리는 기둥이 머리 가운데가 아니라 X의 모서리(위 기둥은 오른쪽 위, 아래 기둥은 왼쪽 아래)에서
+    # 시작한다 — 가운데부터 그리면 기둥이 X 안으로 반 칸 더 내려와 보였다
+    y_st = y
+    if getattr(e, "head", "") == "x":
+        y_st = y - ss * 0.5 if up else y + ss * 0.5
     if beam_y is not None:                                 # 빔 그룹: 방향은 그룹이 결정
         xs = x + stem_rx if up else x - stem_rx
-        d.line([xs, y, xs, beam_y], fill=INK, width=stem_w)
+        d.line([xs, y_st, xs, beam_y], fill=INK, width=stem_w)
         if getattr(e, "is_grace", False):
             _draw_grace_slash(d, xs, y, up, ss)
     else:
@@ -1603,7 +1608,7 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
             st_ = _src_stem_tip(e, up, layout, F)          # [v2.30] 원본 기둥 끝
             if st_ is not None:
                 tip = st_
-        d.line([xs, y, xs, tip], fill=INK, width=stem_w)
+        d.line([xs, y_st, xs, tip], fill=INK, width=stem_w)
         if getattr(e, "is_grace", False):
             _draw_grace_slash(d, xs, y, up, ss)
         if draw_flags:
