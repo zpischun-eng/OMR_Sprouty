@@ -3367,3 +3367,50 @@ def drop_staffline_arcs(score, gray, staff_groups):
             a.stop.slur_stop = False
         n += 1
     return n
+
+
+def drop_tiny_slurs(score, omr_path, staff_groups, sheet=1):
+    """[v4.54] 작은 조각을 이음줄로 읽은 것 지우기(실사용: 그대를 사랑해 6·13·14마디 — 빔 모서리·가사 글자 획을
+    Audiveris가 폭 1칸 남짓, 신뢰도 0.36~0.45의 SLUR로 읽어 16분음표 둘 사이·음표 아래에 작은 호가 그려짐).
+    이음줄 자리(시작 음 ~ 끝 음 x 범위)에 걸친 Audiveris 이음줄이 모두 '폭 1.3칸 미만이고 신뢰도 0.5 미만'이면 지운다.
+    걸친 것이 하나도 없거나 하나라도 크거나 믿을 만하면 둔다. 지운 개수."""
+    if not omr_path:
+        return 0
+    try:
+        root = _sheet_root(omr_path, sheet)
+    except Exception:
+        return 0
+    inters = []
+    for el in root.iter("slur"):
+        b = el.find("bounds")
+        if b is None:
+            continue
+        inters.append((float(b.get("x")), float(b.get("y")), float(b.get("w")), float(b.get("h")),
+                       float(el.get("grade") or 0)))
+    if not inters:
+        return 0
+    n = 0
+    for a in list(score.arcs):
+        s, e = a.start, a.stop
+        if a.kind != "slur" or getattr(a, "auto_added", False) or not s.src_bbox or not e.src_bbox:
+            continue
+        m = next((m_ for m_ in score.measures if s in m_.elements), None)
+        grp = (staff_groups or {}).get(m.system) if m else None
+        if not grp or s.staff_no - 1 >= len(grp):
+            continue
+        ys = grp[s.staff_no - 1]
+        il = (ys[4] - ys[0]) / 4.0
+        x0 = min(s.src_bbox[0], e.src_bbox[0]) - 0.5 * il
+        x1 = max(s.src_bbox[0] + s.src_bbox[2], e.src_bbox[0] + e.src_bbox[2]) + 0.5 * il
+        if x1 - x0 > 7 * il:
+            continue                                  # 긴 이음줄은 이 규칙의 대상이 아니다
+        y0, y1 = ys[0] - 5 * il, ys[4] + 5 * il
+        near = [it for it in inters if it[0] < x1 and it[0] + it[2] > x0 and y0 <= it[1] + it[3] / 2.0 <= y1]
+        if not near:
+            continue
+        if all(it[2] < 1.3 * il and it[4] < 0.5 for it in near):
+            score.arcs.remove(a)
+            s.slur_start = False
+            e.slur_stop = False
+            n += 1
+    return n

@@ -237,7 +237,7 @@ def log_tail(log_path, n_lines=40, max_chars=3000):
     return ("[앞쪽 경고]\n" + "".join(head)[:1500] + "[끝부분]\n" if head else "") + tail
 
 
-def _run_audiveris_once(src: str, out_dir: Path, timeout_sec: int, tag: str = ""):
+def _run_audiveris_once(src: str, out_dir: Path, timeout_sec: int, tag: str = "", extra=None):
     """Audiveris를 한 번 실행하고 (성공여부, mxl경로, omr경로, log경로)를 반환.
 
     실제 Audiveris 실행 자체만 담당하는 내부 헬퍼 — 재시도 로직은
@@ -252,7 +252,7 @@ def _run_audiveris_once(src: str, out_dir: Path, timeout_sec: int, tag: str = ""
     log_path = out_dir / f"{stem}{tag}.audiveris.log"
 
     from omr_bridge import ocr_data
-    cmd = [find_audiveris_bin(), "-batch"] + ocr_data.apply(env, []) + \
+    cmd = [find_audiveris_bin(), "-batch"] + ocr_data.apply(env, []) + list(extra or []) + \
         ["-export", "-output", str(out_dir), "--", src]           # [v3.20] 글자 인식(데이터 있을 때)
     try:
         with open(log_path, "w", encoding="utf-8") as logf:
@@ -303,6 +303,13 @@ def run_single(source_path: str, output_dir: str, timeout_sec: int = 180) -> Aud
     # 1차 시도: 원본 그대로(PDF는 항상, 이미지도 우선 원본으로)
     ok, mxl_path, omr_path, log_path = _run_audiveris_once(
         source_path, out_dir, timeout_sec)
+    if ok and not source_path.lower().endswith(".pdf"):
+        opt = beam_retry_option(log_path, _gray_of(source_path))       # [v4.54] 빔 두께를 못 쟀으면 알려 주고 다시
+        if opt:
+            ok_b, mxl_b, omr_b, log_b = _run_audiveris_once(source_path, out_dir, timeout_sec, tag="_beam", extra=opt)
+            if ok_b:
+                _log_note(log_b, f"[sprouty] beam retry {opt[-1]}")
+                mxl_path, omr_path, log_path = mxl_b, omr_b, log_b
     if ok:
         return AudiverisResult(
             status="ok", mxl_path=mxl_path, omr_path=omr_path,
@@ -339,3 +346,85 @@ def run_single(source_path: str, output_dir: str, timeout_sec: int = 180) -> Aud
         status="error", error="export_failed_or_empty\n--- 기록 끝 ---\n" + log_tail(log_path, 30, 2500),
         omr_path=omr_path, upscale_factor=1.0, log_path=log_path,
     )
+
+
+# ---------------------------------------------------------------------------
+# [v4.54] 빔 두께를 Audiveris가 못 잴 때 — 우리가 재서 알려 주고 다시 인식
+# Audiveris는 SCALE 단계에서 빔 두께를 재는데, 표본이 모자라면 "No reliable beam height found, guessed value"
+# 라고 적고 오선 간격으로 짐작한다(그대를 사랑해: 실제 11px, 짐작 14px). 짐작이 틀리면 16분 겹빔을 이음줄 조각·
+# 굵은 8분 빔 하나로 읽어 반주 16분음표가 통째로 빠진다. 그럴 때만 원본에서 빔 두께를 재서
+# -option org.audiveris.omr.sheet.Scale.defaultBeamSpecification=N 으로 한 번 더 돌린다.
+BEAM_WARN = "No reliable beam height found"
+BEAM_OPTION_KEY = "org.audiveris.omr.sheet.Scale.defaultBeamSpecification"
+
+
+def log_has_beam_warning(log_path) -> bool:
+    try:
+        with open(log_path, encoding="utf-8", errors="replace") as f:
+            return BEAM_WARN in f.read()
+    except OSError:
+        return False
+
+
+def _log_interlines(log_path):
+    import re
+    try:
+        with open(log_path, encoding="utf-8", errors="replace") as f:
+            t = f.read()
+    except OSError:
+        return []
+    out = []
+    for m in re.finditer(r"interline\((\d+),(\d+),(\d+)\)", t):
+        out.append(int(m.group(2)))
+    return out
+
+
+def estimate_beam_height(gray, il):
+    """원본에서 빔 두께(px): 가로로 1.6칸 이상 이어지는 굵은 잉크만 남긴 뒤 세로 길이의 최빈값.
+    오선(얇음)·글자(짧음)는 걸러진다. 표본이 모자라면 None."""
+    import cv2
+    import numpy as np
+    bw = (gray < 140).astype(np.uint8)
+    k = max(5, int(1.6 * il))
+    hor = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (k, 1)))
+    hist = np.zeros(int(il * 1.5) + 2, int)
+    lo, hi = 0.3 * il, 1.4 * il
+    for x in range(0, hor.shape[1], 3):
+        col = hor[:, x]
+        d = np.diff(np.concatenate([[0], col, [0]]).astype(np.int8))
+        L = np.where(d == -1)[0] - np.where(d == 1)[0]
+        L = L[(L >= lo) & (L <= hi)]
+        if L.size:
+            np.add.at(hist, L, 1)
+    if hist.sum() < 200:
+        return None
+    h = int(np.argmax(hist))
+    if hist[h] < 0.35 * hist.sum():          # 뚜렷한 최빈값이 없으면 믿지 않는다
+        return None
+    return h
+
+
+def beam_retry_option(log_path, gray):
+    """기록에 빔 두께 경고가 있으면 다시 돌릴 때 붙일 옵션 목록, 아니면 []."""
+    if gray is None or not log_has_beam_warning(log_path):
+        return []
+    ils = _log_interlines(log_path)
+    if not ils:
+        return []
+    il_small, il_main = min(ils), max(ils)
+    h = estimate_beam_height(gray, il_main)
+    if h is None or not (0.35 * il_small <= h <= 0.9 * il_main):
+        return []
+    return ["-option", f"{BEAM_OPTION_KEY}={h}"]
+
+
+def _gray_of(path, frame=0):
+    try:
+        import numpy as np
+        from PIL import Image
+        im = Image.open(path)
+        if frame:
+            im.seek(frame)
+        return np.array(im.convert("L"))
+    except Exception:
+        return None

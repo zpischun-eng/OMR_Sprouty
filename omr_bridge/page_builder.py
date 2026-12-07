@@ -290,7 +290,12 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     # [v3.00] PDF 글자 중 코드 이름(보표 바로 위, 코드 문법) → 음에 붙은 코드(e.harmony). 일반 글자에서는 뺀다
     text_items = list(ctx.get("text_items") or [])
     # [v3.20] 글자 층이 없는 그림 악보: 코드 글자를 직접 찾아 읽는다(이 PC에 Tesseract가 있을 때)
-    if not ctx.get("lyric_tokens") and not any((it.get("text") or "").strip() for it in text_items):
+    # [v4.54] 머리글(제목·작사·'원어:' 등)만 글자이고 코드는 그림인 PDF도 있다(그대를 사랑해 1쪽: 글자 층에 코드가
+    # 하나도 없는데 머리글이 있어 글자 인식을 건너뛰었고, 글자 층이 빈 2쪽만 코드가 나왔다) → 코드 모양 글자가 없으면 읽는다
+    from score.chords import is_chord_text as _is_ch
+    # 가사 글자도 '원어:'·'발음:' 같은 줄 이름표만 있으면 가사 글자 층이 없는 것으로 본다
+    _lyr = [t_ for t_ in (ctx.get("lyric_tokens") or []) if not (t_.get("text") or "").rstrip().endswith(":")]
+    if len(_lyr) < 6 and not any(_is_ch((it.get("text") or "").strip()) for it in text_items):
         try:
             from omr_bridge import ocr_data, chord_ocr, ink_check as ik_c
             tess = ocr_data.find_tesseract()
@@ -327,6 +332,10 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                                          ctx.get("staff_groups") or {})               # [v4.53]
         if _n_sa:
             notes.append(f"오선 줄 토막을 이음줄로 잘못 읽은 {_n_sa}곳을 지웠습니다")
+        _n_ts = _ikf.drop_tiny_slurs(score, ctx.get("_omr_path"), ctx.get("staff_groups") or {},
+                                     getattr(score, "_omr_sheet", 1))                 # [v4.54]
+        if _n_ts:
+            notes.append(f"작은 조각을 이음줄로 잘못 읽은 {_n_ts}곳을 지웠습니다")
     except Exception:
         pass
     return PageModel(

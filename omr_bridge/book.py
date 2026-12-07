@@ -41,7 +41,7 @@ def n_pdf_pages(pdf_path: str) -> int:
 # [v2.53] 책 캐시 판(版). 예전엔 열쇠가 PDF 내용뿐이라, 처음 인식한 결과(그때 프로그램·그때 실행 상태
 # 그대로)를 영원히 다시 썼다 — 한 페이지 캐시는 CACHE_VERSION이 바뀌면 무효가 되는데 책은 그렇지 않았다.
 # 인식 방식(장 처리·자르기·내보내기)이 바뀌면 올린다.
-BOOK_CACHE_VERSION = "book-r4"   # r3: [v3.80] 색 잉크 전처리, r4: [v4.50] X 머리
+BOOK_CACHE_VERSION = "book-r5"   # r3: [v3.80] 색 잉크 전처리, r4: [v4.50] X 머리, r5: [v4.54] 빔 두께 재인식
 
 
 class BookJob:
@@ -195,6 +195,20 @@ class BookJob:
         jvm_env(env)                                     # [v3.61] 자바 메모리 한도를 넉넉히
         with open(log, "w", encoding="utf-8") as lf:
             subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
+        # [v4.54] 빔 두께를 Audiveris가 못 쟀으면(16분 겹빔이 이음줄·8분 빔으로 읽힘) 우리가 재서 이 장만 다시
+        from omr_bridge.audiveris_runner import beam_retry_option, _gray_of
+        if (self.dir / "book.mxl").exists() and self._sheet_in_omr(n):
+            opt = beam_retry_option(log, _gray_of(str(self.tif), n - 1))
+            if opt:
+                (self.dir / "book.mxl").unlink()
+                src2 = str(self.tif) if n == 1 else str(self.omr)
+                cmd2 = [find_audiveris_bin(), "-batch"] + ocr_data.apply(env, []) + opt + \
+                    (["-force", "-step", "PAGE"] if n > 1 else []) + \
+                    ["-sheets", str(n), "-save", "-export", "-output", str(self.dir), "--", src2]
+                with open(log, "a", encoding="utf-8") as lf:
+                    lf.write(f"\n[sprouty] beam retry {opt[-1]}\n")
+                    lf.flush()
+                    subprocess.run(cmd2, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
         out_mxl = self.dir / "book.mxl"
         if not out_mxl.exists() or not self._sheet_in_omr(n):
             raise RuntimeError(f"{n}페이지 인식에 실패했습니다(로그: {log})\n--- 기록 끝 ---\n"
