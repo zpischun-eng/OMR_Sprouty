@@ -183,6 +183,29 @@ def render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
         x_brace = members[0].x_left * F + left_margin - ss * 0.55
         _draw_brace(img, d, x_brace, y0, y1, ss)
 
+    # [v4.50] 대괄호: 파트가 둘 이상인 줄을 묶는 [ (메기는소리·받는소리, 합창) + 줄 머리 세로선
+    bracket_sys = defaultdict(list)
+    for sysL in layout.systems:
+        if getattr(sysL, "bracket", False):
+            bracket_sys[sysL.index].append(sysL)
+    for members in bracket_sys.values():
+        if len(members) < 2:
+            continue
+        members = sorted(members, key=lambda s: s.staff_top)
+        y0 = members[0].lines_y[0] * F
+        y1 = members[-1].lines_y[-1] * F
+        xl = members[0].x_left * F + left_margin
+        d.line([xl, y0, xl, y1], fill=INK, width=max(2, int(ss * 0.12)))
+        xb = xl - ss * 0.75
+        bw = max(3, int(round(ss * 0.5)))
+        d.rectangle([xb - bw / 2.0, y0 - ss * 0.15, xb + bw / 2.0, y1 + ss * 0.15], fill=INK)
+        if smufl.font_available():
+            # SMuFL 대괄호 끝 꺾쇠(bracketTop/bracketBottom) — 굵은 획 왼쪽 끝에 붙인다
+            font = smufl.get_font(smufl.size_for_staff_space(ss))
+            if font is not None:
+                d.text((xb - bw / 2.0, y0 - ss * 0.15), "\uE003", font=font, fill=INK, anchor="ls")
+                d.text((xb - bw / 2.0, y1 + ss * 0.15), "\uE004", font=font, fill=INK, anchor="lt")
+
     # 마디선: 종류별로 그린다(일반 / 도돌이 시작 / 도돌이 끝 / 종료선)
     def _thin(bx, y0, y1):
         d.line([bx, y0, bx, y1], fill=INK, width=max(3, int(ss * 0.15)))
@@ -1121,6 +1144,9 @@ def _draw_time_sig_at(d, tx, lines, top, ss, beats, beat_type, ts_symbol=None):
     위치에 직접 호출).
     """
     use_font = smufl.font_available()
+    if isinstance(ts_symbol, str) and ts_symbol.startswith("gugak:"):
+        _draw_gugak_time(d, tx, lines, top, ss, ts_symbol, use_font)
+        return
     if use_font and ts_symbol in ("common", "cut"):
         font = smufl.get_font(smufl.size_for_staff_space(ss))
         if font is not None:
@@ -1134,6 +1160,35 @@ def _draw_time_sig_at(d, tx, lines, top, ss, beats, beat_type, ts_symbol=None):
         f = _font(ss * 2.0)
         d.text((tx, top + ss * 0.1), str(beats), fill=INK, font=f, anchor="mm")
         d.text((tx, top + ss * 3.0), str(beat_type), fill=INK, font=f, anchor="mm")
+
+
+def _draw_gugak_time(d, tx, lines, top, ss, sym, use_font):
+    """[v4.50] 국악식 박자표 — 위에 숫자(박 수), 아래에 한 박의 음표(점4분음표 등, 기둥 아래로).
+    sym = "gugak:N:기본길이:점(0/1)"."""
+    try:
+        _g, n, base, dot = sym.split(":")
+        n, base, dot = int(n), int(base), dot == "1"
+    except ValueError:
+        return
+    if use_font:
+        _sig_num(d, str(n), tx, lines[1], ss)
+    else:
+        d.text((tx, top + ss * 0.1), str(n), fill=INK, font=_font(ss * 2.0), anchor="mm")
+    hy = lines[2] + ss * 0.5                           # 아래에서 둘째 칸(원본처럼 — 높은음자리 라4 자리)
+    rx = ss * 0.62
+    hx = tx - ss * 0.15
+    head = smufl.GLYPHS["noteheadHalf"] if base <= 2 else smufl.GLYPHS["noteheadBlack"]
+    if use_font:
+        _smufl(d, head, hx, hy, ss)
+    else:
+        d.ellipse([hx - rx, hy - ss * 0.45, hx + rx, hy + ss * 0.45], fill=INK if base > 2 else None, outline=INK)
+    sx = hx - rx + max(1, ss * 0.06)
+    d.line([sx, hy, sx, hy + ss * 3.0], fill=INK, width=max(2, int(ss * 0.14)))
+    if base >= 8 and use_font:                         # 꼬리(아래로)
+        _smufl(d, smufl.GLYPHS["flag8thDown"] if base == 8 else "\uE243", sx, hy + ss * 3.0, ss)
+    if dot:
+        r = ss * 0.17
+        d.ellipse([hx + rx + ss * 0.35 - r, hy - r, hx + rx + ss * 0.35 + r, hy + r], fill=INK)
 
 
 def _sig_num(d, s, cx, center_y, ss):
@@ -1357,6 +1412,8 @@ def _draw_element(d, g, layout, F, ss, xoff=0):
 
 
 def _head_glyph(e):
+    if getattr(e, "head", "") == "x":                 # [v4.50] X표 머리(말붙임·손뼉)
+        return {1: "\uE0A7", 2: "\uE0A8"}.get(e.duration_base, "\uE0A9")   # noteheadXWhole/Half/Black
     if e.duration_base == 1:
         return smufl.GLYPHS["noteheadWhole"]
     if e.duration_base == 2:
@@ -1463,6 +1520,10 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
     # --- 음표 머리 ---
     if use_font:
         _smufl(d, _head_glyph(e), x, y, ss)
+    elif getattr(e, "head", "") == "x":                # [v4.50] 폰트가 없을 때의 X 머리
+        lw_x = max(2, int(ss * 0.16))
+        d.line([x - rx * 0.85, y - ry, x + rx * 0.85, y + ry], fill=INK, width=lw_x)
+        d.line([x - rx * 0.85, y + ry, x + rx * 0.85, y - ry], fill=INK, width=lw_x)
     else:
         filled = e.duration_base >= 4
         if filled:

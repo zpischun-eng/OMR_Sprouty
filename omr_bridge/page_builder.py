@@ -59,10 +59,41 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             if not _mk.time_sig_change and tuple(_tv) != (score.beats, score.beat_type):
                 _mk.time_sig_change = tuple(_tv)
             score.ts_header_inferred = True
+    # [v4.50] 도돌이표가 하나도 없는 곡의 '1번 괄호'는 괄호가 아니다(이어도 사나: 장단 상자를 ENDING으로 읽음)
+    if any(m_.ending for m_ in score.measures) and not any(
+            m_.end_barline == "repeat_end" or getattr(m_, "start_repeat", False) for m_ in score.measures):
+        for m_ in score.measures:
+            m_.ending = None
+        notes.append("도돌이표가 없는 곡이라, 괄호(1번·2번)로 읽힌 것은 지웠습니다(장단 상자 등)")
+    try:                                               # [v4.50] 줄 머리 대괄호
+        from omr_bridge import ink_check as _ikb
+        score.bracket_systems = _ikb.detect_brackets(_ikb._gray(img, ctx.get("_upscale_factor") or 1.0),
+                                                     ctx.get("staff_groups") or {}, ctx.get("staff_left") or {})
+    except Exception:
+        score.bracket_systems = set()
+    try:                                               # [v4.50] X 머리 자리의 음표에 표시(인식 때는 검은 머리로 칠해 넣었다)
+        from omr_bridge import xheads as _xh, ink_check as _ikx
+        _nxh = _xh.mark_score(score, _ikx._gray(img, ctx.get("_upscale_factor") or 1.0))
+        if _nxh:
+            notes.append(f"X표 머리 음표 {_nxh}개를 찾았습니다(말붙임·손뼉)")
+    except Exception:
+        pass
     pdf_ts = apply_pdf_time_signatures(score, ctx.get("pdf_time_sigs") or [], ctx.get("staff_groups") or {},
                                        barlines, il)
     if pdf_ts:
         notes.append("PDF 글자 층의 박자표를 그대로 썼습니다: " + ", ".join(pdf_ts[:8]) + (" …" if len(pdf_ts) > 8 else ""))
+    if not getattr(score, "time_sig_known", True):
+        # [v4.50] 국악식 박자표(숫자 위·음표 아래) — Audiveris는 아래 음표를 1마디 첫 음으로 읽는다
+        try:
+            from omr_bridge import ink_check as _ik
+            _gk = _ik.detect_gugak_time(score, _ik._gray(img, ctx.get("_upscale_factor") or 1.0),
+                                        ctx.get("staff_groups") or {})
+            if _gk:
+                _b, _bt = _ik.apply_gugak_time(score, _gk)
+                notes.append(f"국악식 박자표(숫자 {_gk[0]} 위에 음표)를 찾았습니다 — {_b}/{_bt}로 검사합니다"
+                             f"(1마디 맨 앞에 음표로 잘못 읽힌 것은 지웠습니다)")
+        except Exception:
+            pass
     if not getattr(score, "time_sig_known", True):
         # [v3.80] Audiveris가 박자표를 못 읽었으면 원본 그림에서 직접 찾아본다
         try:
@@ -131,6 +162,9 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         # [v4.11] drop_notes_in_text(글자 상자 안의 Audiveris 음표 지우기)는 쓰지 않는다 — v4.00 전곡 검증에서
         # 교과서 2곡의 진짜 음표가 사라진 것으로 보인다. 글자를 음표로 넣는 문제는 아래 '머리 후보 제외'로 막는다.
         ik.assign_stem_dirs(score, img, groups, up)          # 제안 음표의 성부 판단에도 쓴다(먼저)
+        n_fa = ik.drop_flag_arcs(score, groups)          # [v4.50] 꼬리를 이음줄로 읽은 것
+        if n_fa:
+            notes.append(f"8분음표 꼬리를 이음줄로 잘못 읽은 {n_fa}곳을 지웠습니다")
         blobs = ik.find_unrecognized(img, omr, groups, score, up)
         # [v4.00] 글자(Fine·D.C. 등) 상자 안의 '머리'는 글자 조각 — 음표 제안에서 뺀다(성가 465번: Fine의 F가 16분음표로)
         _tb = ik._text_boxes(list(ctx.get("text_items") or []) + list(ctx.get("header_items") or []), min_chars=1)
@@ -201,6 +235,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         notes += ik.split_far_unisons(score, blobs)
         notes += ik.apply_orphan_flags(score, omr, sheet)   # [v2.56] 읽은 꼬리를 길이에(4분 → 8분 등)
         notes += ik.fix_durations_by_ink(score, ik._gray(img, up), groups, blobs)   # [v3.62] 머리 속·점 수·꼬리로 길이 확인
+        notes += ik.flatten_sequential_voices(score, ik._gray(img, up), groups)  # [v4.50] 앞뒤로 이어지는 두 성부
         notes += ik.recover_rests(score, ik._gray(img, up), groups)           # [v4.00] 읽히지 않은 쉼표
         # [v2.70 P-1] 숨은 다른 성부 음(머리 반대쪽으로 설명 안 되는 기둥) → 표시 + 그 마디를 '쉼표 생략'으로 봐주지 않음
         hid = ik.find_hidden_voice_stems(score, ik._gray(img, up), groups, ctx.get("barlines"))
@@ -275,6 +310,11 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     staves = ctx["staves"]
     ch, cw = ctx["image_clean"].shape[:2]
     oh, ow = img.shape[:2]
+    try:                                               # [v4.50] 꼬리 곡선 — 중간 단계(되돌리기 시험)가 되살린 것까지 마지막에
+        from omr_bridge import ink_check as _ikf
+        _ikf.drop_flag_arcs(score, ctx.get("staff_groups") or {})
+    except Exception:
+        pass
     return PageModel(
         score=score, notes=notes, header_items=header_items,
         title_credits=ctx.get("title_credits") or {},

@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "4.40"
+APP_VERSION = "4.50"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -2088,6 +2088,7 @@ class BottomEditBar(QFrame):
     durationSelected = Signal(int)     # 1/2/4/8/16/32
     dotToggleRequested = Signal()
     fermataToggleRequested = Signal()  # [v1.41] 늘임표 버튼
+    xHeadToggleRequested = Signal()    # [v4.50] X표 머리
     articulationRequested = Signal(str)  # [v2.20] 아티큘레이션 종류(내부 키)
     graceRequested = Signal()            # [v2.21] 앞꾸밈음 넣기
     lyricsFillRequested = Signal()       # [v3.10] 가사 흘려 넣기
@@ -2231,6 +2232,14 @@ class BottomEditBar(QFrame):
         self.fermata_act.setCheckable(True)
         self.fermata_act.triggered.connect(lambda _=False: self.fermataToggleRequested.emit())
         self.expr_menu.addAction(self.fermata_act)
+        _sec, name, keys, _d = HC.ITEMS["x_head"]          # [v4.50] X표 머리(말붙임·손뼉)
+        self.xhead_act = QAction(f"{name}\t{keys}", self.expr_menu)
+        xic = _smufl_icon("\uE0A9", 120)
+        if xic is not None:
+            self.xhead_act.setIcon(xic)
+        self.xhead_act.setCheckable(True)
+        self.xhead_act.triggered.connect(lambda _=False: self.xHeadToggleRequested.emit())
+        self.expr_menu.addAction(self.xhead_act)
         self.expr_btn.setMenu(self.expr_menu)
         grp_widgets = [self.beam_btn, self.bond_btn, self.triplet_btn, self.dyn_btn, self.expr_btn]
         groups.addWidget(make_chip_group("묶음 · 표현", grp_widgets))
@@ -2346,6 +2355,10 @@ class BottomEditBar(QFrame):
         if fa is not None:
             fa.setEnabled(bool(notes))
             fa.setChecked(bool(notes) and all(getattr(e, "fermata", False) for e in notes))
+        xa = getattr(self, "xhead_act", None)            # [v4.50] X표 머리
+        if xa is not None:
+            xa.setEnabled(bool(notes))
+            xa.setChecked(bool(notes) and all(getattr(e, "head", "") == "x" for e in notes))
 
     def set_multi_mode(self, n: int, all_notes: bool):
         """[3-B] n>=2 면 다중 선택 모드. 여러 요소에 '공통으로' 적용
@@ -2739,6 +2752,7 @@ class ScoreEditorWindow(QMainWindow):
         bar.durationSelected.connect(lambda b: self._edit(ed.set_duration, b))
         bar.dotToggleRequested.connect(lambda: self._edit(ed.toggle_dot))
         bar.fermataToggleRequested.connect(lambda: self._edit(ed.toggle_fermata))
+        bar.xHeadToggleRequested.connect(lambda: self._edit(ed.toggle_x_head))
         bar.articulationRequested.connect(self._toggle_articulation)
         bar.graceRequested.connect(self._add_grace)
         bar.lyricsFillRequested.connect(self._lyrics_fill)
@@ -2790,6 +2804,7 @@ class ScoreEditorWindow(QMainWindow):
         # 기존 단축키(1~9, ., `, A, 화살표, Delete, Insert, Ctrl+Z/T/O/E,
         # F3, F, Space)와 겹치지 않는 키로 배정했다.
         sc("U", lambda: self._edit(ed.toggle_fermata))       # 늘임표(U자 모양 연상)
+        sc("H", lambda: self._edit(ed.toggle_x_head))        # [v4.50] X표 머리
         # [v2.20] 아티큘레이션 — MuseScore와 같은 단축키
         sc("Ctrl+S", self.on_save)                    # [v2.50] 편집 저장
         sc("B", lambda: self.image_panel.set_brush(not self.image_panel._brush_on))   # [v2.60] 붓 켜기/끄기

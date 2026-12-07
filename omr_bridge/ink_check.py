@@ -2264,6 +2264,42 @@ def recover_whole_notes(score, gray, staff_groups, staff_clefs=None, _dbg=None):
     return [f"넓은 빈 자리에 그려진 온음표(낭송음) {done}개를 넣었습니다"] if done else []
 
 
+def _part_of_tall_glyph(gray, box, il, notes):
+    """[v4.50] 호 후보(box=(x,y,w,h))의 잉크가 그보다 훨씬 키 큰 덩어리(글자 획)에 이어져 있는가.
+    가사가 그림으로 된 악보(글자 층 없음)에서 한글의 가로획 둘(ㅏ·ㄷ)을 휜 선 하나로 읽은 경우를 거른다.
+    두 음표의 기둥에 닿은 것은 괜찮다(기둥을 스치는 진짜 이음줄)."""
+    try:
+        import cv2
+        import numpy as np
+        x, y, w, h = [int(round(v)) for v in box]
+        H, W = gray.shape[:2]
+        pad = int(1.6 * il)
+        x0, y0, x1, y1 = max(0, x - pad), max(0, y - pad), min(W, x + w + pad), min(H, y + h + pad)
+        bw = (gray[y0:y1, x0:x1] < 140).astype(np.uint8)
+        # 오선을 먼저 지운다 — 오선에 닿은 붙임줄이 오선과 한 덩어리가 되어 '키 큰 덩어리'로 보이지 않게
+        lines = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(5, int(il * 2)), 1)))
+        bw = bw & (1 - lines)
+        n, lab, st, _c = cv2.connectedComponentsWithStats(bw, 8)
+        inner = lab[y - y0:y - y0 + h, x - x0:x - x0 + w]
+        stem_xs = [e.src_stem[0] for e in notes if getattr(e, "src_stem", None)]
+        for k in set(np.unique(inner)) - {0}:
+            cx_, cy_, cw_, ch_ = st[k][:4]
+            if ch_ <= h + 0.4 * il:
+                continue
+            # 키 큰 부분이 음표 기둥이면 괜찮다
+            col = (lab == k).sum(axis=0)
+            tall_cols = np.nonzero(col > 0.9 * il)[0] + x0
+            if len(tall_cols) and all(any(abs(tc - sx) < 0.35 * il for sx in stem_xs) for tc in tall_cols):
+                continue
+            # 마디선에 닿은 붙임줄(마디선을 넘는 붙임줄 — 성가 74·445번): 키 큰 부분이 오선 높이만 한 가는 세로줄
+            if ch_ >= 3.0 * il and len(tall_cols) and (tall_cols.max() - tall_cols.min()) <= 0.4 * il:
+                continue
+            return True
+    except Exception:
+        return False
+    return False
+
+
 def recover_arcs(score, gray, staff_groups, _dbg=None):
     """[v4.00] 이웃한 두 음표 사이에 그려진 붙임줄·이음줄을 원본에서 찾아 넣는다(Audiveris가 놓친 것).
     (성가 445·451·465·74번: 세로줄을 넘는 붙임줄 — 전곡 검증에서 '가로줄' 차이의 대부분)
@@ -2429,6 +2465,8 @@ def recover_arcs(score, gray, staff_groups, _dbg=None):
                 if any(id(a) in ids_ and id(b) in ids_ and (sd_ is None or bool(sd_) == bool(best[1]))
                        for ids_, sd_ in arc_spans):
                     continue
+                if _part_of_tall_glyph(gray, best[2], il, [a, b]):
+                    continue                     # [v4.50] 글자(가사) 획의 일부 — 이어도 사나 7마디 '바다'의 가로획
                 same = (a.step == b.step and a.octave == b.octave and a.alter == b.alter)
                 arc = Arc(start=a, stop=b, kind="tie" if same else "slur", above=best[1])
                 arc.src_above = best[1]
@@ -2940,3 +2978,232 @@ def recover_dropped_notes(score, blobs, gray, staff_groups, only=None):
                 e.duration_base = 8
     return ([f"Audiveris가 내보내지 않은 음표를 원본에서 읽어 넣었습니다(넣으면 마디가 정확히 맞는 경우만): "
              + ", ".join(done[:12]) + (" …" if len(done) > 12 else "")] if done else [])
+
+
+# ---------------------------------------------------------------------------
+# [v4.50] 국악식 박자표 — 숫자 위, 음표 아래(4 위·점4분음표 아래 = 점4분음표 4개 = 12/8)
+# 교과서 민요(이어도 사나·밀양아리랑·강원도아리랑·아리랑…)는 박자표를 이렇게 적는다. Audiveris는 숫자는 버리고
+# 아래 음표를 1마디 첫 음으로 읽는다 → 1마디가 넘치고, 박자를 몰라 다른 마디 검사도 틀린다.
+# ---------------------------------------------------------------------------
+def detect_gugak_time(score, gray, staff_groups):
+    """국악식 박자표면 (N, 음표 기본 길이, 점, [박자표로 읽힌 음표들])을, 아니면 None.
+    조건: 첫 줄 1마디, 보표마다 맨 앞 요소가 음표이고 그 위(오선 위쪽 절반)에 굵은 숫자 잉크가 있다.
+    보표가 둘 이상이면 모두 같은 x·같은 길이여야 한다. 숫자 N은 다른 마디들의 길이로 정한다(길이 ÷ 음표 길이가
+    정수일 때만) — 숫자 글자를 읽지 않아도 되고, 엉뚱한 곡에 붙을 위험도 줄인다."""
+    if getattr(score, "time_sig_known", True) or not score.measures:
+        return None
+    ms = sorted(score.measures, key=lambda m: m.number)
+    m1 = ms[0]
+    grp = (staff_groups or {}).get(m1.system) or []
+    if not grp:
+        return None
+    H, W = gray.shape[:2]
+    picks = []
+    for sn, ys in enumerate(grp, start=1):
+        els = [e for e in m1.elements if e.staff_no == sn and not e.is_grace and e.src_bbox]
+        if not els:
+            continue
+        first = min(els, key=lambda e: e.src_bbox[0])
+        if first.kind != "note" or first.duration_base not in (2, 4, 8, 16):
+            return None
+        if any(o is not first and o.kind == "note" and abs(o.src_x - first.src_x) < 3 and o.staff_no == sn
+               for o in m1.elements):
+            return None                                   # 화음
+        il = (ys[4] - ys[0]) / 4.0
+        x, y, w, h = first.src_bbox
+        cx, cy = x + w / 2.0, y + h / 2.0
+        if not (ys[2] - 0.2 * il <= cy <= ys[4] + 0.6 * il):
+            return None                                   # 머리가 오선 아래쪽 절반에
+        x0, x1 = int(cx - 0.95 * il), int(cx + 0.95 * il)
+        y0, y1 = int(ys[0] - 0.4 * il), int(cy - 0.6 * il)
+        if x0 < 0 or y1 - y0 < 1.0 * il or x1 > W:
+            return None
+        sub = (gray[y0:y1, x0:x1] < 140).astype(np.uint8)
+        for ly in ys:                                     # 오선 지우기
+            a_, b_ = int(round(ly - 0.12 * il)) - y0, int(round(ly + 0.12 * il)) + 1 - y0
+            if b_ > 0 and a_ < sub.shape[0]:
+                sub[max(0, a_):b_, :] = 0
+        stem = getattr(first, "src_stem", None)
+        if stem:                                          # 음표 자기 기둥(위로 뻗은 경우)은 숫자가 아니다
+            sx_ = int(round(stem[0])) - x0
+            sub[:, max(0, sx_ - 2):sx_ + 3] = 0
+        if sub.mean() < 0.12:
+            return None
+        cols = np.nonzero(sub.sum(axis=0) > 0)[0]
+        rows = np.nonzero(sub.sum(axis=1) > 0)[0]
+        if len(cols) < 0.6 * il or len(rows) == 0 or rows[-1] - rows[0] < 1.1 * il:
+            return None                                   # 숫자 크기(폭 0.6칸·높이 1.1칸 이상)
+        picks.append(first)
+    if not picks:
+        return None
+    if len({(p.duration_base, bool(p.dotted), bool(getattr(p, "double_dot", False))) for p in picks}) != 1:
+        return None
+    if max(p.src_x for p in picks) - min(p.src_x for p in picks) > 1.0 * ((grp[0][4] - grp[0][0]) / 4.0):
+        return None
+    unit = picks[0].quarter_length()
+    if unit <= 0:
+        return None
+    # 다른 마디들의 길이(보표·성부별 합의 최댓값)의 최빈값
+    from collections import Counter
+    lens = Counter()
+    for m in ms[1:]:
+        per = {}
+        for e in m.elements:
+            if e.is_grace:
+                continue
+            k = (e.staff_no, e.voice_no)
+            if e.chord_group != -1 and any(o is not e and o.chord_group == e.chord_group and
+                                           (o.staff_no, o.voice_no) == k and id(o) < id(e) for o in m.elements):
+                continue
+            per[k] = per.get(k, 0.0) + e.quarter_length()
+        if per:
+            lens[round(max(per.values()) * 8) / 8.0] += 1
+    if not lens:
+        return None
+    # 가장 흔한 길이부터, 한 박 음표의 정수 배인 첫 길이(사랑가: 6.5박·6박이 셋씩 — 6박이 4 × 점4분)
+    for L, n in lens.most_common():
+        if n < max(2, 0.3 * (len(ms) - 1)):
+            break
+        N = L / unit
+        if abs(N - round(N)) <= 0.02 and 2 <= round(N) <= 16:
+            return int(round(N)), picks[0].duration_base, bool(picks[0].dotted), picks
+    return None
+
+
+def apply_gugak_time(score, det):
+    """detect_gugak_time 결과를 악보에 적용: 박자표로 읽힌 음표를 지우고 박자를 정한다. 박자 (분자, 분모)를 돌려준다."""
+    N, base, dotted, picks = det
+    if dotted:
+        beats, beat_type = N * 3, base * 2               # 점4분 × 4 = 12/8, 점2분 × 2 = 6/4
+    else:
+        beats, beat_type = N, base
+    for m in score.measures:
+        for p in picks:
+            if p in m.elements:
+                m.elements.remove(p)
+    pid = {id(p) for p in picks}
+    for a in list(score.arcs):
+        if id(a.start) in pid or id(a.stop) in pid:
+            score.arcs.remove(a)
+            other = a.stop if id(a.start) in pid else a.start
+            other.tie_stop = other.tie_start = False if a.kind == "tie" else other.tie_start
+    score.beats, score.beat_type = beats, beat_type
+    score.time_sig_known = True
+    score.ts_symbol = f"gugak:{N}:{base}:{1 if dotted else 0}"
+    first = min(score.measures, key=lambda m: m.number)
+    first.ts_printed = (beats, beat_type, score.ts_symbol)
+    return beats, beat_type
+
+
+def flatten_sequential_voices(score, gray, staff_groups):
+    """[v4.50] 한 보표의 두 성부가 가로로 겹치지 않고 '앞 성부 다음 뒷 성부'로 이어지면 실은 한 성부다
+    (이어도 사나 11마디: Audiveris가 X 머리 일곱을 셋·넷으로 나눠 두 성부로 적고, 둘째 성부의 8분 하나를 4분으로).
+    한 줄로 모아 마디가 맞으면 받아들이고, 넘치면 꼬리·빔이 보이는 4분음표 하나를 8분으로 줄여 맞으면 받아들인다.
+    아니면 되돌린다. 반환: 알림 문구 목록."""
+    from score import editing as ed
+    out = []
+    for m in score.measures:
+        for sn in sorted({e.staff_no for e in m.elements}):
+            es = sorted((e for e in m.elements if e.staff_no == sn and not e.is_grace and e.src_bbox),
+                        key=lambda e: e.src_bbox[0])
+            voices = {e.voice_no for e in es}
+            if len(voices) < 2:
+                continue
+            grp = (staff_groups or {}).get(m.system) or []
+            if sn - 1 >= len(grp):
+                continue
+            il = (grp[sn - 1][4] - grp[sn - 1][0]) / 4.0
+            # 성부가 바뀌는 횟수가 1번(앞 덩어리·뒤 덩어리)이고, 이웃한 두 요소가 같은 x에 있지 않다
+            # 어느 두 요소도 같은 때(같은 x)에 있지 않으면 — 성부가 번갈아 나와도(이어도 사나 2마디 받는소리:
+            # 쉼표는 1성부, 다음 8분 셋은 2성부, 끝 둘은 다시 1성부) — 실은 한 줄이다
+            if any(b.src_bbox[0] - a.src_bbox[0] < 0.6 * il for a, b in zip(es, es[1:])):
+                continue
+            st0 = ed.validate(score).get(m.number)
+            saved = [(e, e.voice_no) for e in es]
+            v0 = es[0].voice_no
+            for e in es:
+                e.voice_no = v0
+            st = ed.validate(score).get(m.number)
+            ok = st and st[0] in ("ok", "anacrusis", "time_change")
+            if not ok and st and st[0] == "over":
+                for e in es:
+                    if e.kind == "note" and e.duration_base == 4 and not e.dotted and \
+                            getattr(e, "beam_group", -1) == -1 and \
+                            (_flag_strokes(gray, e, il) >= 1 or _beam_at_stem(gray, e, il)):
+                        e.duration_base = 8
+                        st = ed.validate(score).get(m.number)
+                        if st and st[0] in ("ok", "anacrusis", "time_change"):
+                            ok = True
+                            out.append(f"{m.number}마디 4분→8분(꼬리가 있음)")
+                            break
+                        e.duration_base = 4
+            if ok:
+                out.append(f"{m.number}마디 갈라진 성부를 한 성부로")
+            else:
+                for e, v in saved:
+                    e.voice_no = v
+    return out
+
+
+def detect_brackets(gray, staff_groups, staff_left):
+    """[v4.50] 줄 머리의 대괄호([) — 보표가 둘 이상인 줄에서, 오선 시작 바로 왼쪽에 첫 보표 맨 윗줄부터 끝 보표
+    맨 아랫줄까지 이어지는 굵은 세로 획이 있으면 그 줄 번호를 모은다(메기고 받는 소리·합창 악보).
+    Audiveris는 BRACKET으로 읽지만 MusicXML에는 적지 않는다."""
+    out = set()
+    H, W = gray.shape[:2]
+    for ln, grp in (staff_groups or {}).items():
+        if len(grp) < 2:
+            continue
+        xl = (staff_left or {}).get(ln)
+        if xl is None:
+            continue
+        il = (grp[0][4] - grp[0][0]) / 4.0
+        y0, y1 = int(grp[0][0]), int(grp[-1][4])
+        xa, xb = int(max(0, xl - 1.8 * il)), int(max(0, xl - 0.12 * il))
+        if xb - xa < 3 or y1 - y0 < 4 * il:
+            continue
+        reg = gray[y0:y1 + 1, xa:xb] < 140
+        cov = reg.mean(axis=0)                           # 세로줄마다 잉크 비율
+        thick = int((cov > 0.93).sum())
+        if thick >= max(3, 0.2 * il):
+            out.add(ln)
+    return out
+
+
+def drop_flag_arcs(score, staff_groups):
+    """[v4.50] 8분음표 꼬리를 이음줄로 읽은 것 지우기 — 곡선이 시작 음의 기둥 끝에서 시작해 꼬리처럼 한쪽으로
+    1칸 가까이 내려(아래 기둥이면 올라)간다(이어도 사나 9·11마디). 진짜 이음줄은 양 끝 높이가 비슷하거나
+    끝 음 쪽으로 기울 뿐 기둥 끝에 붙어 시작하지 않는다. 지운 개수."""
+    n = 0
+    for a in list(score.arcs):
+        c = getattr(a, "src_curve", None)
+        s = a.start
+        st = getattr(s, "src_stem", None)
+        if not c or not st or not s.src_bbox or getattr(a, "auto_added", False):
+            continue
+        m = next((m_ for m_ in score.measures if s in m_.elements), None)
+        grp = (staff_groups or {}).get(m.system) if m else None
+        if not grp or s.staff_no - 1 >= len(grp):
+            continue
+        il = (grp[s.staff_no - 1][4] - grp[s.staff_no - 1][0]) / 4.0
+        sx, top, bot = st
+        hy = s.src_bbox[1] + s.src_bbox[3] / 2.0
+        up = hy > (top + bot) / 2.0
+        # 꼬리는 기둥 끝 '안쪽'(위 기둥이면 끝보다 아래)에서 시작한다 — 진짜 이음줄은 기둥 끝 바깥(위)에서 시작한다
+        if up and a.above and abs(c[0] - sx) < 0.5 * il and top + 0.2 * il < c[1] < top + 1.5 * il \
+                and c[7] - c[1] > 0.8 * il:
+            pass
+        elif (not up) and (not a.above) and abs(c[0] - sx) < 0.5 * il and bot - 1.5 * il < c[1] < bot - 0.2 * il \
+                and c[1] - c[7] > 0.8 * il:
+            pass
+        else:
+            continue
+        score.arcs.remove(a)
+        if a.kind == "tie":
+            s.tie_start = False
+            a.stop.tie_stop = False
+        else:
+            s.slur_start = False
+            a.stop.slur_stop = False
+        n += 1
+    return n

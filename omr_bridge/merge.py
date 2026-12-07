@@ -575,6 +575,14 @@ def build_ctx(omr_path: str, mxl_path: str, original_w: int, original_h: int,
                     pr["above"] = best["above"]           # [v2.03] 원본 곡선이 휜 방향(위·아래)
         if keep:
             _attach_curves(pr, slur_inters, ps, pe, il)
+            # [v4.50] 한 음 왼쪽으로 밀린 곡선 = 앞 음의 8분음표 꼬리(이어도 사나 3·4·8·9마디: 나란한 8분음표
+            # 꼬리의 휜 끝을 SLUR_ABOVE로 읽고 다음 두 음에 걸었다). 진짜 이음줄은 시작 음보다 앞에서 시작해
+            # 끝 음에 닿기 전에 끝나지 않는다.
+            c_ = pr.get("curve")
+            if c_ and ps is not None and pe is not None and ps[2] == pe[2] and pe[0] > ps[0]:
+                if c_[0] < ps[0] - 0.5 * il and c_[6] < pe[0]:
+                    keep = False
+        if keep:
             kept_slurs.append(pr)
         else:
             dropped_slurs += 1

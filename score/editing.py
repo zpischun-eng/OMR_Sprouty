@@ -861,6 +861,12 @@ def toggle_fermata(element: Element):
     element.fermata = not getattr(element, "fermata", False)
 
 
+def toggle_x_head(element: Element):
+    """[v4.50] X표 머리(말붙임·손뼉) 켜기/끄기 — 음표만. 내부 키 "x" / ""(보통)."""
+    if element.kind == "note":
+        element.head = "" if getattr(element, "head", "") == "x" else "x"
+
+
 def toggle_grace(element: Element):
     """꾸밈음(장식음) 토글. 꾸밈음으로 바꾸면 박자 계산에서 제외된다
     (Element.quarter_length()가 is_grace=True인 요소는 0을 반환하는

@@ -149,10 +149,10 @@ def _cache_key(image_path: str) -> str:
     try:
         import cv2
         import numpy as np
-        from omr_bridge.ink_prep import has_color
+        from omr_bridge.ink_prep import needs_prep_tag
         img = cv2.imdecode(np.fromfile(image_path, np.uint8), cv2.IMREAD_COLOR)
-        if img is not None and has_color(img):
-            h.update(b"+ink1")
+        if img is not None:
+            h.update(needs_prep_tag(img).encode("ascii"))     # [v4.50] X 머리가 있으면 '+xh1'
     except Exception:
         pass
     return h.hexdigest()[:24]

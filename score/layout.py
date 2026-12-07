@@ -69,6 +69,7 @@ class SystemLayout:
     fifths: int = None          # [v1.10 조표 바뀜] 이 줄 머리에 그릴 조표(None이면 layout.header 값)
     src_head: dict = None       # [v2.30] 원본 줄 머리 기호 x(world): {"clef","key","time"}
     time_sig: tuple = None      # [v3.40] 이 줄 머리에 원본이 다시 찍은 박자표 (beats, beat_type, symbol)
+    bracket: bool = False       # [v4.50] 줄 머리에 대괄호(파트가 둘 이상인 줄을 묶는 [)
 
 
 @dataclass
@@ -404,6 +405,7 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                 x_left=x_left, x_right=x_right, lines_y=list(s_lines),
                 staff_no=sn, brace_group=(sid * 100 + pt if part_count.get(pt, 1) > 1 else -1),
                 clef=clef_by_sn.get(sn, "G"), part=pt, fifths=sys_fifths, time_sig=sys_ts,
+                bracket=(sid in (getattr(score, "bracket_systems", None) or ()) and len(part_count) > 1),
                 src_head={k: v * sx for k, v in
                           ((getattr(score, "header_x", None) or {}).get(sid, {}).get(sn, {}) or {}).items()} or None))
 

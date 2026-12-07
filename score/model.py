@@ -148,6 +148,7 @@ class Element:
     double_dot: bool = False       # [v1.10 겹점] True면 점 두 개(dotted도 True). 길이 = 기본 × 1.75
     clef_change: Optional[str] = None  # [v1.10 음자리표 변경] 이 요소부터 그 보표에 적용되는 새 음자리표
                                     # ("G"/"F"/"C" 내부 키). 마디 처음·중간 어디든 올 수 있다.
+    head: str = ""                 # [v4.50] 머리 모양 내부 키: ""(보통) | "x"(X표 — 말붙임·손뼉)
     synthetic: bool = False        # [편집 기능] 원본에 실제 잉크가 없는,
                                     # "앞/뒤에 삽입"으로 사람이 새로 만든
                                     # 요소인지. True면 음정이 바뀔 때마다
@@ -373,6 +374,26 @@ def _attach_arcs(score, slurs, elem_by_id=None):
         if any(a.start is start and a.stop is stop for a in score.arcs):
             return                              # [v2.24] 같은 붙임줄이 두 번 오면 하나만(53마디)
         same = (start.step == stop.step and start.octave == stop.octave)
+        if same:
+            # [v4.50] 사이에 다른 음이 있으면 붙임줄이 아니라 이음줄(이어도 사나 2마디: 레-미-레를 잇는 이음줄을
+            # 양 끝이 같은 음이라 붙임줄로 바꿔, 재생에서 가운데 미가 빠지고 레가 이어졌다)
+            ka, kb = (order.get(id(start), 0), start.src_x), (order.get(id(stop), 0), stop.src_x)
+            for m_ in score.measures:
+                for o in m_.elements:
+                    if o.kind != "note" or o is start or o is stop or o.is_grace or \
+                            o.staff_no != start.staff_no or o.voice_no != start.voice_no:
+                        continue
+                    ko = (order.get(id(o), 0), o.src_x)
+                    tol = max(3.0, 0.5 * (start.src_bbox[2] if start.src_bbox else 6))
+                    if ka < ko < kb and not (ko[0] == ka[0] and abs(o.src_x - start.src_x) < tol) \
+                            and not (ko[0] == kb[0] and abs(o.src_x - stop.src_x) < tol) \
+                            and not (o.chord_group != -1 and o.chord_group in (start.chord_group, stop.chord_group)):
+                        same = False
+                        break
+                if not same:
+                    start.tie_start = False      # 읽기 단계에서 붙임줄로 적힌 표시도 거둔다
+                    stop.tie_stop = False
+                    break
         kind = "tie" if same else "slur"
         if kind == "tie":
             start.tie_start = True

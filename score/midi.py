@@ -22,6 +22,7 @@ import numpy as np
 _STEP_SEMI = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 
 GRACE_SEC = 0.10        # 꾸밈음 실연주 길이(초)
+CLAP_NOTE = 39          # [v4.50] X 머리 음표의 소리: GM 타악기 Hand Clap
 
 
 def element_midi(e) -> int | None:
@@ -469,6 +470,10 @@ def save_midi(score, path: str, bpm: float = 100.0, program: int = 0):
         t0 = int(round(st / spq * TPQ))
         t1 = int(round((st + dur * 0.98) / spq * TPQ))   # 미세 갭(재발음 구분)
         vel = vmap.get(id(_el), DEFAULT_VELOCITY)
+        if getattr(_el, "head", "") == "x":            # [v4.50] X 머리 = 손뼉(GM 타악기 채널 10, 39번 Hand Clap)
+            msgs.append((t0, 1, bytes((0x99, CLAP_NOTE, vel))))
+            msgs.append((max(t0 + 1, t1), 0, bytes((0x89, CLAP_NOTE, 0))))
+            continue
         msgs.append((t0, 1, bytes((0x90, midi, vel))))
         msgs.append((max(t0 + 1, t1), 0, bytes((0x80, midi, 0))))
     msgs.sort(key=lambda m: (m[0], m[1]))
@@ -501,8 +506,25 @@ def synth_wav(events, path: str, sr: int = SR, vmap=None):
     """
     total = max((st + dur for st, dur, *_ in events), default=0.0) + 0.4
     buf = np.zeros(int(total * sr) + 1, np.float32)
+    rng = np.random.default_rng(7)
     for st, dur, midi, _el, _mn in events:
         if midi is None or dur <= 0:
+            continue
+        if getattr(_el, "head", "") == "x":            # [v4.50] X 머리 = 손뼉 소리(짧은 잡음 터짐 세 겹)
+            n = int(0.12 * sr)
+            tt = np.arange(n, dtype=np.float32) / sr
+            noise = rng.standard_normal(n).astype(np.float32)
+            noise = noise - np.concatenate([[0.0], noise[:-1]]).astype(np.float32) * 0.85   # 고역 강조
+            env = np.zeros(n, np.float32)
+            for off in (0.0, 0.008, 0.017):              # 여러 손이 겹친 듯
+                k = int(off * sr)
+                env[k:] += np.exp(-(tt[:n - k]) * 55.0)
+            amp = 0.16
+            if vmap is not None:
+                amp *= (vmap.get(id(_el), DEFAULT_VELOCITY) / DEFAULT_VELOCITY) ** 1.3
+            i0 = int(st * sr)
+            seg = (noise * env * amp).astype(np.float32)
+            buf[i0:i0 + n] += seg[:len(buf) - i0]
             continue
         f0 = 440.0 * 2.0 ** ((midi - 69) / 12.0)
         # 잔향 포함 실제 발음 길이(다음 음과 살짝 겹쳐 자연스럽게)

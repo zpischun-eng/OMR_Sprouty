@@ -300,9 +300,16 @@ def score_to_element(score, title="악보 인식 결과"):
 
     parts, n_staves, mapping, pname, line_parts = _part_layout(score)
     part_list = _sub(root, "part-list")
+    _brk = bool(getattr(score, "bracket_systems", None)) and len(parts) > 1   # [v4.50] 원본의 대괄호
+    if _brk:
+        pg = _sub(part_list, "part-group", type="start", number="1")
+        _sub(pg, "group-symbol", "bracket")
+        _sub(pg, "group-barline", "yes")
     for p in parts:
         sp = _sub(part_list, "score-part", id=f"P{p + 1}")
         _sub(sp, "part-name", pname[p])
+    if _brk:
+        _sub(part_list, "part-group", type="stop", number="1")
 
     live = {id(e) for m in score.measures for e in m.elements}
     marks = {}
@@ -644,6 +651,8 @@ def _emit_slot(m, s, vnum, staff, n_staves, cap, marks, hp_start, hp_stop, beam_
             _sub(note, "stem", ov_)                 # [v2.25] 사용자가 정한 기둥 방향
         elif stem and e.kind == "note" and e.duration_base != 1:
             _sub(note, "stem", stem)                # 두 성부 이상: 위 성부 위로, 아래 성부 아래로
+        if e.kind == "note" and getattr(e, "head", "") == "x":
+            _sub(note, "notehead", "x")             # [v4.50] X표 머리(MusicXML 순서: stem 다음, staff 앞)
         if n_staves > 1:
             _sub(note, "staff", staff)
         bp = beam_pos.get(id(rep))

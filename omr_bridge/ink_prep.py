@@ -46,15 +46,46 @@ def ink_gray(rgb):
     return out
 
 
+def paint_x_heads(gray):
+    """[v4.50] X 머리를 찾아 검은 머리로 칠한 사본과 개수를 돌려준다(없으면 원본 그대로, 0)."""
+    try:
+        from omr_bridge import xheads
+        xs, il = xheads.find_x_heads(gray)
+        if xs:
+            return xheads.paint_heads(gray, xs, il), len(xs)
+    except Exception:
+        pass
+    return gray, 0
+
+
+def needs_prep_tag(img_bgr) -> str:
+    """캐시 열쇠에 더할 표시 — 인식 전처리가 그림을 바꾸는 경우(색 잉크, X 머리)."""
+    tag = ""
+    try:
+        if has_color(img_bgr):
+            tag += "+ink1"
+        from omr_bridge import xheads
+        g = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY) if img_bgr.ndim == 3 else img_bgr
+        if xheads.find_x_heads(g)[0]:
+            tag += "+xh1"
+    except Exception:
+        pass
+    return tag
+
+
 def prepare_for_omr(image_path, work_dir):
     """색 있는 그림이면 인식용 사본 경로를, 아니면 원래 경로를 돌려준다."""
     from pathlib import Path
     try:
         buf = np.fromfile(str(image_path), np.uint8)
         img = cv2.imdecode(buf, cv2.IMREAD_COLOR)
-        if img is None or not has_color(img):
+        if img is None:
             return str(image_path)
-        g = ink_gray(img)
+        colored = has_color(img)
+        g = ink_gray(img) if colored else cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        g, n_x = paint_x_heads(g)                     # [v4.50] X 머리 → 인식용 사본에서만 검은 머리로
+        if not colored and not n_x:
+            return str(image_path)
         out = Path(work_dir) / f"ink_{Path(image_path).stem}.png"
         ok, enc = cv2.imencode(".png", g)
         if not ok:
