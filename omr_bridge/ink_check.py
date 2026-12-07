@@ -3082,6 +3082,10 @@ def apply_gugak_time(score, det):
             if p in m.elements:
                 m.elements.remove(p)
     pid = {id(p) for p in picks}
+    # [v4.52] 박자표 음표 자리(머리·기둥·점) — 미인식 잉크 찾기(붓 후보)에서 뺀다. 이 음표는 악보에서 지웠으므로
+    # 그 잉크(특히 Audiveris가 기둥으로 안 읽은 아래 기둥)가 '원본에만 남은 잉크'로 주황 상자가 되었다.
+    first_sys = min(score.measures, key=lambda m: m.number).system
+    score._gugak_boxes = [(first_sys, p.staff_no, p.src_bbox) for p in picks if p.src_bbox]
     for a in list(score.arcs):
         if id(a.start) in pid or id(a.stop) in pid:
             score.arcs.remove(a)

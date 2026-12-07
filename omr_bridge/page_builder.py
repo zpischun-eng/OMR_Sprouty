@@ -174,6 +174,14 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                     cx_, cy_ = (b_["box"][0] + b_["box"][2]) / 2.0, (b_["box"][1] + b_["box"][3]) / 2.0
                     if any(a <= cx_ <= c and b <= cy_ <= d for a, b, c, d in _tb):
                         b_["kind"] = "other"
+        _gkb = getattr(score, "_gugak_boxes", None) or []          # [v4.52] 국악식 박자표 음표 자리는 빼기
+        if _gkb:
+            def _in_gugak(b_):
+                cx_ = (b_["box"][0] + b_["box"][2]) / 2.0
+                il_ = b_.get("il") or 20.0
+                return any(b_.get("line") == ln and b_.get("staff_no") == sn and
+                           bb[0] - 0.8 * il_ <= cx_ <= bb[0] + bb[2] + 0.8 * il_ for ln, sn, bb in _gkb)
+            blobs = [b_ for b_ in blobs if not _in_gugak(b_)]
         ik.attach_to_score(score, blobs)
         score.ink_blobs = blobs
         score.suggestions = ik.make_suggestions(score, blobs, img, groups, up)
