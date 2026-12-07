@@ -56,6 +56,8 @@ jobs:
             echo "DO_RELEASE=1" >> $GITHUB_ENV
           elif [[ "$GITHUB_REF" == refs/heads/main ]] && ! gh release view "v$VER" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "DO_RELEASE=1" >> $GITHUB_ENV
+          elif [[ "$GITHUB_REF" == refs/heads/main ]] && ! gh release view "v$VER" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -q "_Windows.zip"; then
+            echo "DO_RELEASE=1" >> $GITHUB_ENV       # 릴리스는 있는데 이 파일만 빠졌다(작업이 취소돼 다시 돌린 경우)
           fi
 
       - name: 실행 파일 만들기 (PyInstaller)
@@ -165,6 +167,8 @@ jobs:
             echo "DO_RELEASE=1" >> $GITHUB_ENV
           elif [[ "$GITHUB_REF" == refs/heads/main ]] && ! gh release view "v$VER" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "DO_RELEASE=1" >> $GITHUB_ENV
+          elif [[ "$GITHUB_REF" == refs/heads/main ]] && ! gh release view "v$VER" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -q "_Mac_${{ matrix.arch }}.zip"; then
+            echo "DO_RELEASE=1" >> $GITHUB_ENV       # 릴리스는 있는데 이 기종 파일만 빠졌다(맥 작업이 취소돼 다시 돌린 경우)
           fi
 
       - name: 앱 만들기 (PyInstaller)
