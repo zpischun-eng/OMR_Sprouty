@@ -2838,23 +2838,38 @@ def recover_dropped_notes(score, blobs, gray, staff_groups, only=None):
         demoted = []
         if st and st[0] in good and not free:
             for e in m.elements:
-                if e.kind != "note" or e.is_grace or e.duration_base != 8 or e.dotted \
+                if e.kind != "note" or e.is_grace or e.duration_base not in (4, 8) or e.dotted \
                         or getattr(e, "beam_group", -1) != -1 or not e.src_bbox:
+                    continue
+                if e.duration_base == 4 and getattr(e, "chord_group", -1) not in (-1, None):
                     continue
                 grp_ = (staff_groups or {}).get(m.system)
                 if not grp_ or e.staff_no - 1 >= len(grp_):
                     continue
                 il_ = (grp_[e.staff_no - 1][4] - grp_[e.staff_no - 1][0]) / 4.0
-                if any(b.get("kind") == "head" and b.get("measure") == m.number and b.get("staff_no") == e.staff_no
-                       and (b["box"][3] - b["box"][1]) >= 0.72 * il_ for b in blobs) \
-                        and _flag_strokes(gray, e, il_) >= 2:
-                    e.duration_base = 16
-                    demoted.append(e)
+                hb_ = [b for b in blobs if b.get("kind") == "head" and b.get("measure") == m.number
+                       and b.get("staff_no") == e.staff_no and (b["box"][3] - b["box"][1]) >= 0.72 * il_]
+                if not hb_:
+                    continue
+                if e.duration_base == 8:
+                    if _flag_strokes(gray, e, il_) >= 2:
+                        demoted.append((e, 8))
+                        e.duration_base = 16
+                else:
+                    # [v4.53] 꼬리 있는 8분음표를 4분으로 읽고 바로 뒤 8분 하나를 빼먹어 마디가 맞아 보이는 경우
+                    # (그대를 사랑해 2마디 A8. G16 F8 F8 → A8. G16 F4): Audiveris가 찾은 '빠진 머리'가 그 음 뒤
+                    # 6칸 안에 있고, 이 음의 기둥 끝에 꼬리 잉크가 한두 줄 있을 때만
+                    if not any(b.get("from_omr") and 0 < (b["box"][0] - e.src_bbox[0]) < 6 * il_ for b in hb_):
+                        continue
+                    k_ = _flag_strokes(gray, e, il_)
+                    if 1 <= k_ <= 2:
+                        demoted.append((e, 4))
+                        e.duration_base = 8 if k_ == 1 else 16
             if demoted:
                 st = ed.validate(score).get(m.number)
         if not st or not (st[0] == "under" or (free and st[0] in good)):
-            for e in demoted:
-                e.duration_base = 8
+            for e, b0 in demoted:
+                e.duration_base = b0
             continue
         cap = st[2]
         for sn in sorted({e.staff_no for e in m.elements}):
@@ -2974,8 +2989,8 @@ def recover_dropped_notes(score, blobs, gray, staff_groups, only=None):
                 for el, _b in added:
                     m.elements.remove(el)
         if demoted and ed.validate(score).get(m.number, ("",))[0] not in good:
-            for e in demoted:
-                e.duration_base = 8
+            for e, b0 in demoted:
+                e.duration_base = b0
     return ([f"Audiveris가 내보내지 않은 음표를 원본에서 읽어 넣었습니다(넣으면 마디가 정확히 맞는 경우만): "
              + ", ".join(done[:12]) + (" …" if len(done) > 12 else "")] if done else [])
 
@@ -3296,3 +3311,59 @@ def drop_rests_on_stems(score, staff_groups):
                 continue
             m.elements.insert(idx_, r)
     return [f"음표 기둥에 겹쳐 읽힌 쉼표 {removed}개를 지웠습니다"] if removed else []
+
+
+
+def drop_staffline_arcs(score, gray, staff_groups):
+    """[v4.53] 오선 줄 한 토막을 이음줄로 읽은 것 지우기(실사용: 그대를 사랑해 2마디 — 회색 1px 오선을 Audiveris가
+    SLUR_ABOVE(높이 8px, 길이 14칸)로 읽어 G에서 다음 마디 E까지 납작한 줄이 그려짐).
+    곡선을 따라 점을 찍어, 각 점 위아래 0.4칸에 '오선 줄 밖' 잉크가 있는지 본다. 진짜 이음줄은 오선 사이를 지나므로
+    대부분의 점에 오선 밖 잉크가 있다. 4칸보다 긴 곡선에서 오선 밖 잉크가 있는 점이 40% 미만이면 지운다(기둥·꼬리를 가로지르는 점은 오선 밖 잉크로 셈). 지운 개수."""
+    H, W = gray.shape[:2]
+    n = 0
+    for a in list(score.arcs):
+        c = getattr(a, "src_curve", None)
+        s = a.start
+        if not c or not s or getattr(a, "auto_added", False):
+            continue
+        m = next((m_ for m_ in score.measures if s in m_.elements), None)
+        grp = (staff_groups or {}).get(m.system) if m else None
+        if not grp or s.staff_no - 1 >= len(grp):
+            continue
+        ys = grp[s.staff_no - 1]
+        il = (ys[4] - ys[0]) / 4.0
+        if abs(c[6] - c[0]) < 4 * il:
+            continue
+        x1, y1, c1x, c1y, c2x, c2y, x2, y2 = c
+        lines = []
+        for k in range(-6, 11):                     # 오선 + 위아래 덧줄 자리
+            lines.append(ys[0] + k * il)
+        off_hits, total = 0, 0
+        for i in range(1, 20):
+            t = i / 20.0
+            u = 1 - t
+            x = u ** 3 * x1 + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t ** 3 * x2
+            y = u ** 3 * y1 + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t ** 3 * y2
+            xi = int(round(x))
+            ya, yb = int(max(0, y - 0.4 * il)), int(min(H, y + 0.4 * il))
+            if not (0 <= xi < W) or yb - ya < 3:
+                continue
+            total += 1
+            col = gray[ya:yb, xi] < 140
+            off = False
+            for r, v in enumerate(col):
+                if v and all(abs((ya + r) - ly) > 2 for ly in lines):
+                    off = True
+                    break
+            off_hits += off
+        if total < 10 or off_hits >= 0.4 * total:
+            continue
+        score.arcs.remove(a)
+        if a.kind == "tie":
+            s.tie_start = False
+            a.stop.tie_stop = False
+        else:
+            s.slur_start = False
+            a.stop.slur_stop = False
+        n += 1
+    return n

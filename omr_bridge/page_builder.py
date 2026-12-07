@@ -323,6 +323,10 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     try:                                               # [v4.50] 꼬리 곡선 — 중간 단계(되돌리기 시험)가 되살린 것까지 마지막에
         from omr_bridge import ink_check as _ikf
         _ikf.drop_flag_arcs(score, ctx.get("staff_groups") or {})
+        _n_sa = _ikf.drop_staffline_arcs(score, _ikf._gray(img, ctx.get("_upscale_factor") or 1.0),
+                                         ctx.get("staff_groups") or {})               # [v4.53]
+        if _n_sa:
+            notes.append(f"오선 줄 토막을 이음줄로 잘못 읽은 {_n_sa}곳을 지웠습니다")
     except Exception:
         pass
     return PageModel(
