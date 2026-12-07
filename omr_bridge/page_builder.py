@@ -235,6 +235,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         notes += ik.recover_accidentals(score, ik._gray(img, up), groups)              # [v3.90]
         notes += ik.breath_marks_from_omr(score, omr, groups, sheet)                   # [v4.51] Audiveris가 읽은 숨표
         notes += ik.recover_breath_marks(score, ik._gray(img, up), groups)             # [v3.90]
+        notes += ik.recover_fermatas(score, ik._gray(img, up), groups)                 # [v4.60]
         try:
             ik.detect_tail_final(score, ik._gray(img, up), groups, ctx.get("barlines"))   # [v3.90]
         except Exception:

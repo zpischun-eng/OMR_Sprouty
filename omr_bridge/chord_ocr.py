@@ -46,14 +46,18 @@ def _mask_known(gray, score, y0, y1, il):
 
 
 def _ocr(img, exe, tdir, psm):
-    fn = os.path.join(tempfile.gettempdir(), f"sprouty_chord_band_{os.getpid()}.png")
-    cv2.imwrite(fn, img)
+    """[v4.60] 그림은 파일 대신 표준 입력(stdin)으로 넘긴다. 예전에는 임시 폴더에 PNG를 cv2.imwrite로 썼는데,
+    Windows에서 사용자 이름(임시 폴더 경로)에 한글이 있으면 cv2.imwrite가 조용히 실패해 코드가 하나도 안 읽혔다."""
+    ok, buf = cv2.imencode(".png", img)
+    if not ok:
+        return []
     try:
-        r = subprocess.run([exe, fn, "-", "--psm", psm, "--tessdata-dir", tdir, "-l", "eng",
-                            "-c", "tessedit_create_tsv=1"], capture_output=True, text=True, timeout=30,
+        r = subprocess.run([exe, "stdin", "stdout", "--psm", psm, "--tessdata-dir", tdir, "-l", "eng",
+                            "-c", "tessedit_create_tsv=1"], input=buf.tobytes(), capture_output=True, timeout=30,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except Exception:
         return []
+    r.stdout = (r.stdout or b"").decode("utf-8", errors="replace")
     out = []
     for ln in (r.stdout or "").splitlines()[1:]:
         f = ln.split("\t")

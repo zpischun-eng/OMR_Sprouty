@@ -96,6 +96,12 @@ def find_tesseract():
     if not exe:
         return None
     d = tessdata_dir()
+    if d is not None and not str(d).isascii():
+        # [v4.60] Windows 사용자 이름이 한글이면 우리 언어 데이터 폴더(%LOCALAPPDATA%) 경로를 Tesseract가 못 읽을 수
+        # 있다 → 설치 폴더에 eng 데이터가 있으면 그것을 쓴다
+        c = os.path.join(os.path.dirname(exe), "tessdata")
+        if c.isascii() and os.path.exists(os.path.join(c, "eng.traineddata")):
+            d = Path(c)
     if d is None:
         for c in (os.path.join(os.path.dirname(exe), "tessdata"), "/usr/share/tesseract-ocr/5/tessdata",
                   "/usr/share/tesseract-ocr/4.00/tessdata", "/usr/local/share/tessdata"):

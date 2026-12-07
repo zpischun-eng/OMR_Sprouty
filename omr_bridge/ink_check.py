@@ -3414,3 +3414,85 @@ def drop_tiny_slurs(score, omr_path, staff_groups, sheet=1):
             e.slur_stop = False
             n += 1
     return n
+
+
+def recover_fermatas(score, gray, staff_groups, _dbg=None):
+    """[v4.60] Audiveris가 놓친 늘임표를 원본에서 찾아 붙인다(실사용: 그대를 사랑해 21마디 — 노래·오른손·왼손의
+    늘임표 셋 중 둘을 Audiveris가 못 읽음. .omr에도 FERMATA가 없고 붓 후보 상자로만 남음).
+    오선 위·아래 3.5칸 띠에서 '활 모양' 덩어리(폭 1.2~2.8칸, 높이 0.4~1.5칸)와 그 안쪽의 점을 묶어 글꼴 늘임표와
+    맞춘다(점수 0.8 이상이고 다른 글꼴 기호보다 높을 때). 가로로 1.2칸 안에 있는 같은 보표 음(또는 쉼표)에 붙인다."""
+    from . import brush
+    H, W = gray.shape[:2]
+    done = 0
+    by_sys = {}
+    for m in score.measures:
+        by_sys.setdefault(m.system, []).append(m)
+    for sid, grp in (staff_groups or {}).items():
+        for si, ys in enumerate(grp):
+            il = (ys[4] - ys[0]) / 4.0
+            els = [e for m in by_sys.get(sid, []) for e in m.elements
+                   if e.kind in ("note", "rest") and e.src_bbox and e.staff_no == si + 1 and not e.is_grace]
+            if not els:
+                continue
+            for above in (True, False):
+                ya, yb = (int(max(0, ys[0] - 3.5 * il)), int(ys[0] - 0.1 * il)) if above else \
+                    (int(ys[4] + 0.1 * il), int(min(H, ys[4] + 3.5 * il)))
+                if yb - ya < il:
+                    continue
+                band = (gray[ya:yb] < 140).astype(np.uint8)
+                n, lab, st, _c = cv2.connectedComponentsWithStats(band, 8)
+                for j in range(1, n):
+                    bx, by, bw, bh, ar = (int(v) for v in st[j])
+                    if above and 1.2 * il <= bw <= 2.8 * il and bh > 1.5 * il:
+                        # 늘임표 점이 아래 음의 기둥 끝에 닿으면 활+점+기둥이 한 덩어리 — 아래쪽 가는 기둥을 잘라 낸다
+                        comp = (lab[by:by + bh, bx:bx + bw] == j)
+                        widths = comp.sum(axis=1)
+                        r = bh - 1
+                        while r > 0 and widths[r] <= 0.3 * il:
+                            r -= 1
+                        bh = r + 1
+                    if not (1.2 * il <= bw <= 2.8 * il and 0.4 * il <= bh <= 1.5 * il):
+                        continue
+                    # 점: 활 안쪽(위 늘임표면 활 아래쪽 1.2칸 안), 활 가운데 근처의 작은 덩어리
+                    cx = bx + bw / 2.0
+                    dots = [k for k in range(1, n) if k != j and
+                            st[k][2] <= 0.6 * il and st[k][3] <= 0.6 * il and
+                            abs(st[k][0] + st[k][2] / 2.0 - cx) <= 0.35 * il and
+                            ((above and by < st[k][1] <= by + bh + 0.6 * il) or
+                             ((not above) and by - 0.6 * il <= st[k][1] + st[k][3] < by + bh))]
+                    if dots:
+                        k = dots[0]
+                        x0, y0 = min(bx, st[k][0]), min(by, st[k][1])
+                        x1 = max(bx + bw, st[k][0] + st[k][2])
+                        y1 = max(by + bh, st[k][1] + st[k][3])
+                        sub = lab[y0:y1, x0:x1]
+                        ink = (sub == j) | (sub == k)
+                    else:
+                        # 점이 음표 기둥 끝에 닿아 한 덩어리가 된 경우(21마디 오른손): 활 상자 안의 잉크를 그대로
+                        x0, x1 = bx, bx + bw
+                        y0, y1 = by, by + bh
+                        ink = (lab[y0:y1, x0:x1] == j)
+                        # 기둥(위에서 아래 끝까지 이어지는 가는 세로줄) 걷기: 점 아래로 이어진 부분만 지운다
+                        stem_cols = [c for c in range(ink.shape[1]) if ink[int(bh * 0.6):, c].all()]
+                        if stem_cols and len(stem_cols) <= 0.25 * il:
+                            r0 = int(bh * 0.6)
+                            for c in stem_cols:
+                                ink[r0:, c] = False
+                        if ink[int(bh * 0.45):, int(bw * 0.35):int(bw * 0.65) + 1].sum() < 0.04 * il * il:
+                            continue
+                    sc = brush.match_templates(ink, il)
+                    f = sc.get("fermata", 0.0)
+                    other = max([v for kk, v in sc.items() if kk != "fermata"] or [0.0])
+                    if _dbg is not None:
+                        _dbg.append((sid, si + 1, above, x0, ya + y0, round(f, 2), round(other, 2)))
+                    if f < 0.8 or f <= other:
+                        continue
+                    near = [e for e in els if abs(e.src_bbox[0] + e.src_bbox[2] / 2.0 - cx) <= 1.2 * il]
+                    if not near:
+                        continue
+                    e = min(near, key=lambda q: abs(q.src_bbox[0] + q.src_bbox[2] / 2.0 - cx))
+                    if any(getattr(q, "fermata", False) for q in near):
+                        continue
+                    e.fermata = True
+                    done += 1
+    return [f"Audiveris가 놓친 늘임표 {done}개를 원본에서 찾아 넣었습니다"] if done else []
