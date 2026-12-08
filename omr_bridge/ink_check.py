@@ -138,6 +138,22 @@ def find_unrecognized(img_bgr, omr_path, staff_groups, score, scale=1.0):
     gray = _gray(img_bgr, scale)
     H, W = gray.shape[:2]
     boxes, slurs, omr_heads = _omr_boxes(omr_path, getattr(score, "_omr_sheet", 1))
+    # [v4.80] 작은 머리 보조 인식(작은 음표가 섞인 2부 합창 — audiveris_runner.small_heads_omr)의 머리를 더한다.
+    # 본 인식이 못 찾은 자리의 작은 머리만 '빠진 머리' 후보가 된다.
+    small_omr = getattr(score, "_omr_small_path", None)
+    if small_omr:
+        try:
+            _b2, _s2, heads2 = _omr_boxes(small_omr, getattr(score, "_omr_small_sheet", 1))
+            for hx, hy, hw, hh, shape in heads2:
+                if "SMALL" not in shape:
+                    continue
+                if any(abs(hx + hw / 2 - (x + w / 2)) < 0.6 * max(w, hw) and abs(hy + hh / 2 - (y + h / 2)) < 0.6 * max(h, hh)
+                       for x, y, w, h, _sh in omr_heads):
+                    continue
+                omr_heads.append((hx, hy, hw, hh, shape))
+                boxes.append((hx, hy, hw, hh))
+        except Exception:
+            pass
     ink = (gray < 140).astype(np.uint8)
     ils = [(g[4] - g[0]) / 4.0 for gs in staff_groups.values() for g in gs]
     il0 = float(np.median(ils)) if ils else 20.0
@@ -178,13 +194,14 @@ def find_unrecognized(img_bgr, omr_path, staff_groups, score, scale=1.0):
                 il = (ys[4] - ys[0]) / 4.0
                 if ys[0] - 2.5 * il <= cy <= ys[4] + 2.5 * il and hx >= x_lo.get(line, 1e9) - il0 * 1.5:
                     box_ = (int(hx), int(hy), int(hx + hw), int(hy + hh))
-                    ok_, _hol = _is_head_ink(gray, box_, il)
+                    ok_, _hol = _is_head_ink(gray, box_, il * (0.7 if "SMALL" in shape else 1.0))
                     if not ok_:
                         continue                       # 머리 모양 잉크가 아니다
                     out.append({"kind": "head", "box": box_,
                                 "line": line, "staff_no": i + 1, "il": il, "from_omr": True,
                                 "hollow": shape in ("NOTEHEAD_VOID", "WHOLE_NOTE", "BREVE",
-                                                    "NOTEHEAD_VOID_SMALL")})
+                                                    "NOTEHEAD_VOID_SMALL", "WHOLE_NOTE_SMALL"),
+                                "small": "SMALL" in shape})
     for line, groups in staff_groups.items():
         if line not in x_lo:
             continue

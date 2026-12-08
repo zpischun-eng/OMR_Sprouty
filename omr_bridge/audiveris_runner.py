@@ -428,3 +428,38 @@ def _gray_of(path, frame=0):
         return np.array(im.convert("L"))
     except Exception:
         return None
+
+
+# ---------------------------------------------------------------------------
+# [v4.80] 작은 머리 보조 인식 — 보통 크기와 작은 크기 음표가 섞인 악보(2부 합창의 작은 윗성부 등)
+# Audiveris는 머리 크기를 하나로 보고 찾는다. smallHeads 스위치를 켜면 작은 머리도 찾지만, 그 음들을 꾸밈음처럼
+# 다뤄 MusicXML은 오히려 나빠진다(뭉게구름: 작은 음 33개가 grace로). 그래서 본 인식은 그대로 두고, 스위치를 켠
+# 인식을 한 번 더 돌려 '작은 머리의 위치'만 가져와 빠진 머리 후보로 쓴다(ink_check.find_unrecognized).
+SMALL_OPTS = ["-option", "org.audiveris.omr.sheet.ProcessingSwitches.smallHeads=true",
+              "-option", "org.audiveris.omr.sheet.ProcessingSwitches.smallBeams=true"]
+
+
+def small_heads_omr(gray, omr_path, sheet=1, timeout_sec=300):
+    """작은 머리 스위치를 켠 보조 인식의 .omr 경로(없으면 None). 결과는 본 인식 캐시 폴더의 small/ 아래에 둔다."""
+    try:
+        import cv2
+        d = Path(omr_path).parent / "small"
+        d.mkdir(parents=True, exist_ok=True)
+        out = d / f"p{sheet}.omr"
+        fail = d / f"p{sheet}.fail"
+        if out.exists():
+            return str(out)
+        if fail.exists():
+            return None
+        png = d / f"p{sheet}.png"
+        ok_, buf = cv2.imencode(".png", gray)
+        if not ok_:
+            return None
+        png.write_bytes(buf.tobytes())
+        _ok, _mxl, omr2, _log = _run_audiveris_once(str(png), d, timeout_sec, extra=SMALL_OPTS)
+        if omr2 and Path(omr2).exists():
+            return str(omr2)
+        fail.write_text("x")
+    except Exception:
+        pass
+    return None

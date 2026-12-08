@@ -166,6 +166,22 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         if n_fa:
             notes.append(f"8분음표 꼬리를 이음줄로 잘못 읽은 {n_fa}곳을 지웠습니다")
         blobs = ik.find_unrecognized(img, omr, groups, score, up)
+        # [v4.80] 작은 머리가 여럿 남았으면(보통 크기와 작은 크기 음표가 섞인 악보 — 2부 합창의 작은 윗성부)
+        # 작은 머리 스위치를 켠 보조 인식을 한 번 더 돌려 머리 위치를 보탠다
+        try:
+            _g0 = ik._gray(img, up)
+            _n_small = sum(1 for b_ in blobs if b_.get("kind") == "head" and not b_.get("from_omr")
+                           and 0.55 * b_["il"] <= (b_["box"][3] - b_["box"][1]) < 0.86 * b_["il"]
+                           and ik._stem_dir(_g0, b_["box"], b_["il"]))
+            if _n_small >= 4:
+                from omr_bridge.audiveris_runner import small_heads_omr
+                _so = small_heads_omr(_g0, omr, sheet)      # 파일 이름만 장 번호, 안은 한 장짜리
+                if _so:
+                    score._omr_small_path, score._omr_small_sheet = _so, 1
+                    blobs = ik.find_unrecognized(img, omr, groups, score, up)
+                    notes.append("작은 음표가 섞인 악보라 작은 머리를 한 번 더 찾아 보탰습니다")
+        except Exception:
+            pass
         # [v4.00] 글자(Fine·D.C. 등) 상자 안의 '머리'는 글자 조각 — 음표 제안에서 뺀다(성가 465번: Fine의 F가 16분음표로)
         _tb = ik._text_boxes(list(ctx.get("text_items") or []) + list(ctx.get("header_items") or []), min_chars=1)
         if _tb:
