@@ -291,6 +291,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         notes += ik.fix_durations_by_ink(score, ik._gray(img, up), groups, blobs)   # [v3.62] 머리 속·점 수·꼬리로 길이 확인
         notes += ik.flatten_sequential_voices(score, ik._gray(img, up), groups, blobs)  # [v4.50] 앞뒤로 이어지는 두 성부
         notes += ik.move_trailing_to_lower_voice(score)                                # [v4.61] 아래 성부 뒷음
+        notes += ik.recover_triplets(score, ik._gray(img, up), groups)                 # [v5.00] 놓친 셋잇단 3
         notes += ik.recover_rests(score, ik._gray(img, up), groups)           # [v4.00] 읽히지 않은 쉼표
         # [v2.70 P-1] 숨은 다른 성부 음(머리 반대쪽으로 설명 안 되는 기둥) → 표시 + 그 마디를 '쉼표 생략'으로 봐주지 않음
         hid = ik.find_hidden_voice_stems(score, ik._gray(img, up), groups, ctx.get("barlines"))
@@ -377,11 +378,18 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                                          ctx.get("staff_groups") or {})               # [v4.53]
         if _n_sa:
             notes.append(f"오선 줄 토막을 이음줄로 잘못 읽은 {_n_sa}곳을 지웠습니다")
+        notes += _ikf.fix_slurs_from_omr(score, ctx.get("_omr_path"), ctx.get("staff_groups") or {},
+                                         getattr(score, "_omr_sheet", 1))               # [v5.00]
         notes += _ikf.tidy_around_added_notes(score, ctx.get("staff_groups") or {}, score.ink_blobs)   # [v4.81]
         _n_ts = _ikf.drop_tiny_slurs(score, ctx.get("_omr_path"), ctx.get("staff_groups") or {},
                                      getattr(score, "_omr_sheet", 1))                 # [v4.54]
         if _n_ts:
             notes.append(f"작은 조각을 이음줄로 잘못 읽은 {_n_ts}곳을 지웠습니다")
+    except Exception:
+        pass
+    try:                                                   # [v5.00] 한 줄 타악기 오선·장구 네모 칸
+        from omr_bridge import gugak as _gk
+        notes += _gk.attach(score, img, ctx, ctx.get("_upscale_factor") or 1.0)
     except Exception:
         pass
     return PageModel(

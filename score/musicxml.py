@@ -497,7 +497,74 @@ def score_to_element(score, title="악보 인식 결과"):
             if p == parts[0]:
                 _nav_directions(m, measure, at_start=False)    # [v2.80] D.C.·D.S.·Fine·To Coda(마디 끝)
             _right_barline(m, measure, mi == len(measures) - 1, ending_stop.get(mi))
+    try:
+        _add_perc_parts(root, part_list, score)          # [v5.00] 한 줄 타악기 오선(장구)
+    except Exception:
+        pass
     return root
+
+
+def _add_perc_parts(root, part_list, score):
+    """[v5.00] 한 줄 타악기 오선을 타악기 파트로 덧붙인다. 장단은 적힌 마디들을 곡 끝까지 되풀이한다.
+    줄 위 음(채편)은 C5, 줄 아래 음(북편)은 A4 자리의 unpitched 음표, 오선은 한 줄."""
+    import copy
+    percs = getattr(score, "perc", None) or []
+    main = root.find("part")
+    if not percs or main is None:
+        return
+    main_measures = list(main.findall("measure"))
+    for k, p in enumerate(percs):
+        sub_root = score_to_element(p["score"])
+        sp_part = sub_root.find("part")
+        if sp_part is None:
+            continue
+        pat = list(sp_part.findall("measure"))
+        if not pat:
+            continue
+        pid = f"PJ{k + 1}"
+        sp = _sub(part_list, "score-part", id=pid)
+        _sub(sp, "part-name", "장구")
+        part = ET.SubElement(root, "part", id=pid)
+        for i, mm in enumerate(main_measures):
+            m = copy.deepcopy(pat[i % len(pat)])
+            m.set("number", mm.get("number") or str(i + 1))
+            for tag in ("print", "barline"):
+                for el in m.findall(tag):
+                    m.remove(el)
+            at = m.find("attributes")
+            if i == 0:
+                if at is None:
+                    at = ET.Element("attributes")
+                    m.insert(0, at)
+                    _sub(at, "divisions", str(DIVISIONS))
+                for tag in ("key", "clef", "staff-details"):
+                    for el in at.findall(tag):
+                        at.remove(el)
+                if at.find("time") is None:
+                    t = _sub(at, "time")
+                    _sub(t, "beats", str(score.beats))
+                    _sub(t, "beat-type", str(score.beat_type))
+                c = _sub(at, "clef")
+                _sub(c, "sign", "percussion")
+                sd = _sub(at, "staff-details")
+                _sub(sd, "staff-lines", "1")
+            elif at is not None:
+                m.remove(at)
+            for note in m.iter("note"):
+                pt = note.find("pitch")
+                if pt is None:
+                    continue
+                idx_ = list(note).index(pt)
+                step = (pt.findtext("step") or "C")
+                octv = (pt.findtext("octave") or "5")
+                note.remove(pt)
+                up = ET.Element("unpitched")
+                _sub(up, "display-step", step)
+                _sub(up, "display-octave", octv)
+                note.insert(idx_, up)
+                for acc in note.findall("accidental"):
+                    note.remove(acc)
+            part.append(m)
 
 
 _EXTRA_DIRS = {}

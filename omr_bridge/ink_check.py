@@ -3853,3 +3853,155 @@ def tidy_around_added_notes(score, staff_groups, blobs):
                        for l_, s_, zx0, zy0, zx1, zy1 in zones)
         blobs[:] = [b for b in blobs if not explained(b)]
     return out
+
+
+def recover_triplets(score, gray, staff_groups):
+    """[v5.00] Audiveris가 놓친 셋잇단 '3' 찾기(실사용: 몽금포타령 끝 마디 — 같은 가락의 4마디는 읽고 6마디는 놓침,
+    괄호 왼쪽 꺾쇠를 작은 이음줄로 읽음). 박자가 '넘치는' 한 성부 마디에서 오선 위 띠에 글꼴 숫자 3과 닮은 잉크가
+    있고, 그 아래 이웃한 음들(2~4개)을 셋잇단으로 묶으면 넘친 만큼(묶음 길이의 1/3) 정확히 줄어들 때만."""
+    from . import brush
+    from score import editing as ed
+    good = ("ok", "anacrusis", "time_change")
+    out = []
+    H, W = gray.shape[:2]
+    for m in score.measures:
+        st = ed.validate(score).get(m.number)
+        if not st or st[0] != "over":
+            continue
+        excess = st[1] - st[2]
+        grp = (staff_groups or {}).get(m.system) or []
+        for sn, ys in enumerate(grp, start=1):
+            es = sorted((e for e in m.elements if e.staff_no == sn and not e.is_grace and e.src_bbox),
+                        key=lambda e: e.src_bbox[0])
+            if len(es) < 2 or len({e.voice_no for e in es}) != 1:
+                continue
+            il = (ys[4] - ys[0]) / 4.0
+            xa, xb = int(es[0].src_bbox[0] - il), int(min(W, es[-1].src_bbox[0] + es[-1].src_bbox[2] + il))
+            ya, yb = int(max(0, ys[0] - 4.5 * il)), int(ys[0] - 0.15 * il)
+            if xb - xa < 2 * il or yb - ya < il:
+                continue
+            ink = (gray[ya:yb, xa:xb] < 140)
+            hit = brush.find_tuplet3(ink, il)
+            if not hit or hit[0] < 0.6:
+                continue
+            dx = xa + hit[1]
+            best = None
+            for i in range(len(es)):
+                for j in range(i + 1, min(len(es), i + 4)):
+                    run = es[i:j + 1]
+                    if any(e.in_triplet for e in run):
+                        continue
+                    T = sum(e.quarter_length() for e in run)
+                    if abs(T / 3.0 - excess) > 1e-6:
+                        continue
+                    x0, x1 = run[0].src_bbox[0] - 0.5 * il, run[-1].src_bbox[0] + run[-1].src_bbox[2] + 0.5 * il
+                    if not (x0 <= dx <= x1):
+                        continue
+                    d = abs((x0 + x1) / 2.0 - dx)
+                    if best is None or d < best[0]:
+                        best = (d, run)
+            if best is None:
+                continue
+            for e in best[1]:
+                e.in_triplet, e.tup_actual, e.tup_normal = True, 3, 2
+            if (ed.validate(score).get(m.number) or ("",))[0] in good:
+                out.append(f"{m.number}마디: 읽히지 않은 셋잇단음표(3)를 찾아 넣었습니다")
+                break
+            for e in best[1]:
+                e.in_triplet = False
+    return out
+
+
+def fix_slurs_from_omr(score, omr_path, staff_groups, sheet=1):
+    """[v5.00] ① 셋잇단 괄호 꺾쇠 같은 작은 조각을 이음줄로 읽은 것 지우기 — 이음줄의 원본 곡선과 같은 자리의
+    Audiveris 이음줄이 폭 1.3칸 미만·신뢰도 0.5 미만이면(이웃에 다른 이음줄이 있어도) 지운다.
+    ② Audiveris가 찾고도 음에 잇지 않은 이음줄 넣기(몽금포타령 4·6마디: 붙임줄 G–G를 감싸는 G–F 이음줄,
+    SLUR_BELOW 0.47·0.52) — 폭 3칸 이상·신뢰도 0.45 이상이고, 어느 이음줄의 곡선과도 겹치지 않으며, 양 끝
+    1.2칸 안에 같은 보표의 서로 다른 음이 있을 때. 반환: 알림 문구 목록."""
+    from score.model import Arc
+    if not omr_path:
+        return []
+    try:
+        root = _sheet_root(omr_path, sheet)
+    except Exception:
+        return []
+    inters = []
+    for el in root.iter("slur"):
+        b = el.find("bounds")
+        if b is None:
+            continue
+        inters.append((float(b.get("x")), float(b.get("y")), float(b.get("w")), float(b.get("h")),
+                       float(el.get("grade") or 0), el.get("shape") or ""))
+    if not inters:
+        return []
+    ils = [(g[4] - g[0]) / 4.0 for gs in (staff_groups or {}).values() for g in gs]
+    il0 = sorted(ils)[len(ils) // 2] if ils else 20.0
+
+    def cbox(a):
+        c = getattr(a, "src_curve", None)
+        if not c:
+            return None
+        xs, ys_ = c[0::2], c[1::2]
+        return min(xs), min(ys_), max(xs), max(ys_)
+    n_drop = n_add = 0
+    for a in list(score.arcs):
+        bb = cbox(a)
+        if a.kind != "slur" or bb is None or getattr(a, "auto_added", False):
+            continue
+        for x, y, w, h, g, _sh in inters:
+            if abs(x - bb[0]) <= 6 and abs((x + w) - bb[2]) <= 6 and abs(y - bb[1]) <= 8:
+                if w < 1.3 * il0 and g < 0.5:
+                    score.arcs.remove(a)
+                    a.start.slur_start = False
+                    a.stop.slur_stop = False
+                    n_drop += 1
+                break
+    boxes = [b for b in (cbox(a) for a in score.arcs) if b]
+    notes_by = {}
+    for m in score.measures:
+        for e in m.elements:
+            if e.kind == "note" and e.src_bbox and not e.is_grace:
+                notes_by.setdefault((m.system, e.staff_no), []).append(e)
+    for x, y, w, h, g, sh in inters:
+        if w < 3 * il0 or g < 0.45:
+            continue
+        if any(min(x + w, b[2]) - max(x, b[0]) > 0.6 * min(w, b[2] - b[0]) and abs((y + h / 2.0) - (b[1] + b[3]) / 2.0) < 1.5 * il0
+               and (b[2] - b[0]) > 0.6 * w for b in boxes):
+            continue
+        best = None
+        for (sid, sn), ns in notes_by.items():
+            grp = (staff_groups or {}).get(sid) or []
+            if sn - 1 >= len(grp):
+                continue
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            if not (ys[0] - 4 * il <= y + h / 2.0 <= ys[4] + 4 * il):
+                continue
+            def near(px):
+                c = [e for e in ns if abs(e.src_bbox[0] + e.src_bbox[2] / 2.0 - px) <= 1.2 * il]
+                return min(c, key=lambda e: abs(e.src_bbox[0] + e.src_bbox[2] / 2.0 - px)) if c else None
+            s_, e_ = near(x), near(x + w)
+            if s_ is not None and e_ is not None and s_ is not e_:
+                best = (s_, e_)
+                break
+        if best is None:
+            continue
+        s_, e_ = best
+        if any({id(a.start), id(a.stop)} == {id(s_), id(e_)} for a in score.arcs):
+            continue
+        above = "ABOVE" in sh
+        arc = Arc(start=s_, stop=e_, kind="slur", above=above)
+        yb = (y + h) if not above else y
+        y0 = y if not above else (y + h)
+        arc.src_curve = (x, y0, x + 0.3 * w, yb + (h * 0.2 if not above else -h * 0.2),
+                         x + 0.7 * w, yb + (h * 0.2 if not above else -h * 0.2), x + w, y0)
+        score.arcs.append(arc)
+        s_.slur_start, e_.slur_stop = True, True
+        boxes.append((x, y, x + w, y + h))
+        n_add += 1
+    out = []
+    if n_drop:
+        out.append(f"작은 조각(잇단음표 괄호 등)을 이음줄로 잘못 읽은 {n_drop}곳을 지웠습니다")
+    if n_add:
+        out.append(f"Audiveris가 찾고도 잇지 않은 이음줄 {n_add}개를 넣었습니다")
+    return out

@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "4.81"
+APP_VERSION = "5.00"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -4673,6 +4673,9 @@ class ScoreEditorWindow(QMainWindow):
             if score_midi.CHORD_ACCOMP:                 # [v3.00] 코드 반주는 소리에만(하이라이트 목록은 그대로)
                 syn = sorted(events[:-1] + score_midi.chord_events(self.score, events, PLAY_BPM),
                              key=lambda ev: ev[0]) + [events[-1]]
+            _pe = score_midi.perc_events(self.score, PLAY_BPM)      # [v5.00] 장구 장단은 소리에만
+            if _pe:
+                syn = sorted(list(syn[:-1]) + _pe, key=lambda ev: ev[0]) + [syn[-1]]
             score_midi.synth_wav(syn, self._play_wav,
                                  vmap=score_midi.velocity_map(self.score))
             if old_wav and old_wav != self._play_wav:

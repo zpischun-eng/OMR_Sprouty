@@ -237,6 +237,9 @@ def log_tail(log_path, n_lines=40, max_chars=3000):
     return ("[앞쪽 경고]\n" + "".join(head)[:1500] + "[끝부분]\n" if head else "") + tail
 
 
+EXTRA_OPTS = []          # [v5.00] 한 줄 타악기 보조 인식 등에서 잠깐 덧붙이는 옵션(gugak.py)
+
+
 def _run_audiveris_once(src: str, out_dir: Path, timeout_sec: int, tag: str = "", extra=None):
     """Audiveris를 한 번 실행하고 (성공여부, mxl경로, omr경로, log경로)를 반환.
 
@@ -252,7 +255,7 @@ def _run_audiveris_once(src: str, out_dir: Path, timeout_sec: int, tag: str = ""
     log_path = out_dir / f"{stem}{tag}.audiveris.log"
 
     from omr_bridge import ocr_data
-    cmd = [find_audiveris_bin(), "-batch"] + ocr_data.apply(env, []) + list(extra or []) + \
+    cmd = [find_audiveris_bin(), "-batch"] + ocr_data.apply(env, []) + list(extra or []) + list(EXTRA_OPTS) + \
         ["-export", "-output", str(out_dir), "--", src]           # [v3.20] 글자 인식(데이터 있을 때)
     try:
         with open(log_path, "w", encoding="utf-8") as logf:

@@ -819,7 +819,28 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
     for hp in getattr(score, "hairpins", []):                  # [v2.90] 글자 셈여림(cresc. 등)은 글자로
         if getattr(hp, "text", None):
             layout.marks.append({"kind": "text", "text": hp.text, "x": hp.tx * sx, "y": hp.ty * sy})
+    _attach_gugak(layout, score, sx, sy)
     return layout
+
+
+def _attach_gugak(layout, score, sx, sy):
+    """[v5.00] 한 줄 타악기 오선(별도 Score → 별도 Layout)·장구 네모 칸·긴 대괄호를 레이아웃에 싣는다.
+    좌표는 그림 픽셀 × extra_k = 레이아웃 좌표."""
+    ek = float(getattr(score, "extra_scale", 1.0) or 1.0)
+    layout.extra_k = (sx * ek, sy * ek)
+    layout.janggu_boxes = list(getattr(score, "janggu_boxes", None) or [])
+    layout.long_brackets = list(getattr(score, "long_brackets", None) or [])
+    layout.sub_layouts = []
+    for p in (getattr(score, "perc", None) or []):
+        try:
+            sub = layout_score_world(p["score"], **p["lay_args"])
+        except Exception:
+            continue
+        sub.one_line = True
+        for s_ in sub.systems:
+            mid, sp = s_.lines_y[2], s_.staff_space
+            s_.lines_y = [mid - 0.5 * sp, mid - 0.25 * sp, mid, mid + 0.25 * sp, mid + 0.5 * sp]
+        layout.sub_layouts.append((sub, p))
 
 
 def _assign_voice_stems(glyphs, by_staff_no, sy):

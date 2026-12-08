@@ -155,17 +155,18 @@ def render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
     def X(wx): return wx * F + left_margin
     def Y(wy): return wy * F
 
+    one_line = bool(getattr(layout, "one_line", False))   # [v5.00] 한 줄 타악기 오선(덧그림용 레이아웃)
     # 마디 배경(초과=빨강/부족=파랑)
     for mb in layout.measure_boxes:
         tint = TINT.get(mb.status)
-        if tint:
+        if tint and not one_line:
             x0, y0, x1, y1 = mb.bbox
             d.rectangle([X(x0), Y(y0), X(x1), Y(y1)], fill=tint)
 
     # 시스템(오선 + 음자리표 + 조표 + 박자표)
     for sysL in layout.systems:
         _draw_system(d, sysL, layout.header, F, ss, left_margin,
-                     skip_header=sysL.index in header_strips)
+                     skip_header=(sysL.index in header_strips) or one_line, one_line=one_line)
 
     # [Tier2] 브레이스(중괄호): brace_group이 같은 보표들(그랜드 스태프 등)을
     # 왼쪽에 묶어 그린다 — "이 보표들이 한 악기"라는 표준 조판 관례.
@@ -369,7 +370,7 @@ def render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
     # 곡 전체의 첫 마디(=1번)는 관례상 생략한다.
     num_font = _font(ss * 0.95)
     seen_nums = set()
-    for mb in layout.measure_boxes:
+    for mb in ([] if one_line else layout.measure_boxes):
         m = mb.measure
         if m.number in seen_nums:
             continue
@@ -683,8 +684,82 @@ def render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                 d.rectangle([X(x0), Y(y0), X(x1), Y(y1)],
                             outline=(29, 158, 117), width=max(2, F))
                 break
+    if not one_line:
+        img = _draw_gugak_extras(img, layout, orig_w, orig_h, F, ss, left_margin)
     if return_margin:
         return img, left_margin
+    return img
+
+
+def _draw_gugak_extras(img, layout, orig_w, orig_h, F, ss, left_margin):
+    """[v5.00] 한 줄 타악기 오선(따로 그려 겹침)·장구 장단 네모 칸·긴 대괄호."""
+    subs = getattr(layout, "sub_layouts", None) or []
+    boxes = getattr(layout, "janggu_boxes", None) or []
+    brs = getattr(layout, "long_brackets", None) or []
+    if not (subs or boxes or brs):
+        return img
+    from PIL import ImageChops
+    kx, ky = getattr(layout, "extra_k", (1.0, 1.0))
+    ysh = getattr(layout, "y_shift", 0.0) or 0.0
+
+    def X(px): return px * kx * F + left_margin
+    def Y(py): return (py * ky - ysh) * F
+    for sub, p in subs:
+        try:
+            simg = render(sub, orig_w, orig_h, F=F)
+            if simg.size != img.size:
+                simg = simg.resize(img.size)
+            img = ImageChops.darker(img, simg)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+    d = ImageDraw.Draw(img)
+    lw = max(2, int(round(ss * 0.09)))
+    for sub, p in subs:
+        sym = p.get("ts_symbol")
+        if sym and str(sym).startswith("gugak") and p.get("ts_x"):
+            il = p["il"] * ky * F
+            lines = [Y(p["y"]) + k * il for k in (-2, -1, 0, 1, 2)]
+            try:
+                _draw_gugak_time(d, X(p["ts_x"]), lines, lines[0], il, sym, smufl.font_available())
+            except Exception:
+                pass
+    for b in boxes:
+        x0, y0, x1, y1 = b["rect"]
+        d.rectangle([X(x0), Y(y0), X(x1), Y(y1)], outline=INK, width=lw)
+        for dv in b["dividers"]:
+            d.line([X(dv), Y(y0), X(dv), Y(y1)], fill=INK, width=lw)
+        for it in b["items"]:
+            k = it[0]
+            if k in ("ring", "ring_line"):
+                cx, cy, rx, ry = it[1:5]
+                sw = it[-1]
+                w_ = max(2, int(round(sw * kx * F)))
+                d.ellipse([X(cx - rx), Y(cy - ry), X(cx + rx), Y(cy + ry)], outline=INK, width=w_)
+                if k == "ring_line":
+                    d.line([X(cx), Y(it[5]), X(cx), Y(it[6])], fill=INK, width=w_)
+            elif k == "bar":
+                d.rectangle([X(it[1]), Y(it[2]), max(X(it[3]), X(it[1]) + 2), Y(it[4])], fill=INK)
+            elif k == "dot":
+                r = max(1.5, it[3] * kx * F)
+                d.ellipse([X(it[1]) - r, Y(it[2]) - r, X(it[1]) + r, Y(it[2]) + r], fill=INK)
+            elif k == "raw":
+                piece = Image.fromarray(it[3]).convert("RGB")
+                tw, th = max(1, int(piece.size[0] * kx * F)), max(1, int(piece.size[1] * ky * F))
+                piece = piece.resize((tw, th))
+                px, py = int(X(it[1])), int(Y(it[2]))
+                reg = img.crop((px, py, px + tw, py + th))
+                img.paste(ImageChops.darker(reg, piece), (px, py))
+                d = ImageDraw.Draw(img)
+    for (bx, y0, y1, th) in brs:
+        bw = max(3, int(round(th * kx * F)))
+        xb = X(bx)
+        d.rectangle([xb - bw / 2.0, Y(y0) - ss * 0.15, xb + bw / 2.0, Y(y1) + ss * 0.15], fill=INK)
+        if smufl.font_available():
+            font = smufl.get_font(smufl.size_for_staff_space(ss))
+            if font is not None:
+                d.text((xb - bw / 2.0, Y(y0) - ss * 0.15), "\uE003", font=font, fill=INK, anchor="ls")
+                d.text((xb - bw / 2.0, Y(y1) + ss * 0.15), "\uE004", font=font, fill=INK, anchor="lt")
     return img
 
 
@@ -1003,13 +1078,15 @@ def _sysline(sysL, F):
     return [y * F for y in sysL.lines_y]
 
 
-def _draw_system(d, sysL, header, F, ss, xoff, skip_header=False):
+def _draw_system(d, sysL, header, F, ss, xoff, skip_header=False, one_line=False):
     lines = _sysline(sysL, F)
     x0, x1 = sysL.x_left * F + xoff, sysL.x_right * F + xoff
 
     def X(wx):                                          # world x → 그리기 x
         return wx * F + xoff
-    for ly in lines:
+    for i_, ly in enumerate(lines):
+        if one_line and i_ != 2:
+            continue                                    # [v5.00] 한 줄 오선: 가운뎃줄만
         # [오선 선명도 — 실사용 피드백] 맞춤 보기에서는 비트맵이 약 1/6로
         # 축소돼 두께 0.09칸(F=2에서 4px)의 선이 0.6px로 뭉개져 흐리게 보였다.
         # 0.15칸(약 8px)이면 같은 축소에서도 1px 이상으로 또렷하다.

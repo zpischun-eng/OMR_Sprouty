@@ -455,6 +455,47 @@ def chord_events(score, events, bpm: float = 100.0):
     return out
 
 
+PERC_UP_NOTE, PERC_DOWN_NOTE = 76, 41      # [v5.00] 장구 채편(높은 나무 소리)·북편(낮은 북) — GM 타악기
+
+
+def perc_events(score, bpm: float = 100.0):
+    """[v5.00] 한 줄 타악기 오선(장구 장단)의 소리 이벤트. 장단은 첫 줄에만 적혀 있어도 곡 끝까지 되풀이한다
+    (적힌 마디 수를 주기로). 하이라이트에는 쓰지 않고 소리에만 섞는다(코드 반주와 같은 방식)."""
+    percs = getattr(score, "perc", None) or []
+    if not percs:
+        return []
+    spq = 60.0 / max(20.0, min(300.0, bpm))
+    pat = []                                             # 마디별 [(마디 안 시각, 길이, element)]
+    for p in percs:
+        sub = p["score"]
+        evs = score_events(sub, bpm)
+        starts, t = {}, 0.0
+        for m in sorted(sub.measures, key=lambda q: q.number):
+            starts[m.number] = t
+            t += _cap_of(sub, m) * spq
+        by = {}
+        for st, dur, mi, el, mn in evs:
+            if mi is None or el is None or mn is None:
+                continue
+            by.setdefault(mn, []).append((st - starts.get(mn, 0.0), dur, el))
+        for m in sorted(sub.measures, key=lambda q: q.number):
+            pat.append(by.get(m.number, []))
+    if not pat:
+        return []
+    ordered = sorted(score.measures, key=lambda m: m.number)
+    idx = {m.number: i for i, m in enumerate(ordered)}
+    from .playorder import performance_order
+    out, T = [], 0.0
+    for meas in performance_order(score):
+        cap = _cap_of(score, meas)
+        for off, dur, el in pat[idx[meas.number] % len(pat)]:
+            if off < cap * spq - 1e-6:
+                out.append((T + off, dur, PERC_UP_NOTE if getattr(el, "perc_side", "up") == "up" else PERC_DOWN_NOTE,
+                            el, meas.number))
+        T += cap * spq
+    return out
+
+
 def save_midi(score, path: str, bpm: float = 100.0, program: int = 0):
     """표준 MIDI 파일(type 0, 480tpq) 저장. program: GM 악기(0=피아노)."""
     TPQ = 480
@@ -462,6 +503,7 @@ def save_midi(score, path: str, bpm: float = 100.0, program: int = 0):
     events = score_events(score, bpm)
     if CHORD_ACCOMP:
         events = sorted(events + chord_events(score, events, bpm), key=lambda ev: ev[0])
+    events = sorted(events + perc_events(score, bpm), key=lambda ev: ev[0])      # [v5.00] 장구 장단
     vmap = velocity_map(score)
     msgs = []   # (tick, priority, bytes)  priority: note_off(0) < note_on(1)
     for st, dur, midi, _el, _mn in events:
@@ -470,6 +512,10 @@ def save_midi(score, path: str, bpm: float = 100.0, program: int = 0):
         t0 = int(round(st / spq * TPQ))
         t1 = int(round((st + dur * 0.98) / spq * TPQ))   # 미세 갭(재발음 구분)
         vel = vmap.get(id(_el), DEFAULT_VELOCITY)
+        if getattr(_el, "perc_side", None):            # [v5.00] 장구: 채편·북편(GM 타악기 채널 10)
+            msgs.append((t0, 1, bytes((0x99, midi, min(127, vel + 10)))))
+            msgs.append((max(t0 + 1, t0 + 60), 0, bytes((0x89, midi, 0))))
+            continue
         if getattr(_el, "head", "") == "x":            # [v4.50] X 머리 = 손뼉(GM 타악기 채널 10, 39번 Hand Clap)
             msgs.append((t0, 1, bytes((0x99, CLAP_NOTE, vel))))
             msgs.append((max(t0 + 1, t1), 0, bytes((0x89, CLAP_NOTE, 0))))
@@ -509,6 +555,23 @@ def synth_wav(events, path: str, sr: int = SR, vmap=None):
     rng = np.random.default_rng(7)
     for st, dur, midi, _el, _mn in events:
         if midi is None or dur <= 0:
+            continue
+        side = getattr(_el, "perc_side", None)
+        if side:                                       # [v5.00] 장구: 북편(낮게 울리는 북)·채편(짧고 높은 채 소리)
+            i0 = int(st * sr)
+            if side == "down":
+                n = int(0.28 * sr)
+                tt = np.arange(n, dtype=np.float32) / sr
+                fr = 62.0 + 55.0 * np.exp(-tt * 28.0)
+                seg = (np.sin(2 * np.pi * np.cumsum(fr) / sr) * np.exp(-tt * 13.0) * 0.42).astype(np.float32)
+            else:
+                n = int(0.09 * sr)
+                tt = np.arange(n, dtype=np.float32) / sr
+                noise = rng.standard_normal(n).astype(np.float32)
+                noise = noise - np.concatenate([[0.0], noise[:-1]]).astype(np.float32) * 0.7
+                seg = ((noise * 0.5 + np.sin(2 * np.pi * 1150.0 * tt)) * np.exp(-tt * 70.0) * 0.2).astype(np.float32)
+            seg = seg[:max(0, len(buf) - i0)]
+            buf[i0:i0 + len(seg)] += seg
             continue
         if getattr(_el, "head", "") == "x":            # [v4.50] X 머리 = 손뼉 소리(짧은 잡음 터짐 세 겹)
             n = int(0.12 * sr)
