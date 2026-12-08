@@ -31,3 +31,6 @@ Output/
 # 기타
 .DS_Store
 Thumbs.db
+
+# [v6.10] AI 키 잠그기 도구가 만드는 덩어리 사본(공개돼도 되지만 저장소에는 넣지 않는다)
+/blob.txt

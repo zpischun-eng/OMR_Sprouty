@@ -408,6 +408,12 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         notes += _gk.attach(score, img, ctx, ctx.get("_upscale_factor") or 1.0)
     except Exception:
         pass
+    try:                                                       # [v6.10] 원본 선 굵기·오선 진하기
+        from score import engrave as _eng
+        from omr_bridge import ink_check as _ik2
+        score.engrave = _eng.measure(_ik2._gray(img, ctx.get("_upscale_factor") or 1.0), ctx)
+    except Exception:
+        pass
     return PageModel(
         score=score, notes=notes, header_items=header_items,
         title_credits=ctx.get("title_credits") or {},

@@ -138,6 +138,7 @@ class Layout:
     src_sx: float = 1.0
     src_sy: float = 1.0
     y_shift: float = 0.0
+    engrave: dict = field(default_factory=dict)  # [v6.10] 원본에서 잰 선 굵기·오선 진하기(score/engrave.py)
 
     def hit_test(self, px, py):
         """화면 좌표에서 클릭된 Glyph 를 찾는다(없으면 None). 제안 음표를 먼저 본다(작은 머리 칸)."""
@@ -174,6 +175,8 @@ def layout_score(score, width, staff_space=12, margin=24,
                             "ts_symbol": getattr(score, "ts_symbol", None),
                             "time_sig_known": getattr(score, "time_sig_known", True),
                             "beat_type": score.beat_type})
+    from .engrave import get as _eng_get
+    layout.engrave = dict(_eng_get(score))
 
     gid_counter = 0
     for si, sid in enumerate(system_ids):
@@ -300,6 +303,8 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                             "ts_symbol": getattr(score, "ts_symbol", None),
                             "time_sig_known": getattr(score, "time_sig_known", True),
                             "beat_type": score.beat_type})
+    from .engrave import get as _eng_get
+    layout.engrave = dict(_eng_get(score))
     layout.src_sx, layout.src_sy = sx, sy          # [v2.30] 원본 기하 → world
     # 마디 상태(못갖춘마디 인식 포함)를 한 번에 계산해 틴트/배지에 사용
     status_map = {num: st for num, (st, _, _) in ed.validate(score).items()}

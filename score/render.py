@@ -24,6 +24,19 @@ STAFF = (17, 17, 17)   # 오선 색상 — 이전에 (90,90,90)→(55,55,55)로 
                        # 오선·음표를 색으로 구분할 이유가 없다 — 원본 스캔도
                        # 둘 다 같은 진한 잉크다.
 LABEL = (90, 90, 90)
+# [v6.10] 원본에서 잰 선 굵기(오선 간격 비율)·오선 진하기 — render()가 그림마다 바꿔 끼운다(score/engrave.py)
+from .engrave import DEFAULT as _ENG_DEFAULT
+_ENG = dict(_ENG_DEFAULT)
+
+
+def _ew(key, ss, minimum=1):
+    """잰 비율 × 오선 간격 → 그릴 선 굵기(px)."""
+    return max(minimum, int(round(ss * _ENG.get(key, _ENG_DEFAULT[key]))))
+
+
+def _staff_color():
+    g = int(_ENG.get("staff_gray", _ENG_DEFAULT["staff_gray"]))
+    return (g, g, g)
 TINT = {"over": (246, 213, 213), "under": (213, 226, 246), "ok": None}
 
 # 플랫/샾 조표의 세로 위치(음이름 기준 다이아토닉 값). 높은음자리표 표준 배열.
@@ -127,8 +140,20 @@ def _font(size):
             return ImageFont.load_default()
 
 
-def render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
-           return_margin=False, lyric_y_off=0.0):
+def render(layout, *a, **kw):
+    """[v6.10] 원본 선 굵기를 끼운 채 그린다(덧그림용 하위 렌더가 바꿔도 끝나면 되돌림)."""
+    global _ENG
+    prev = _ENG
+    _ENG = dict(_ENG_DEFAULT)
+    _ENG.update(getattr(layout, "engrave", None) or {})
+    try:
+        return _render(layout, *a, **kw)
+    finally:
+        _ENG = prev
+
+
+def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
+            return_margin=False, lyric_y_off=0.0):
     """Layout(원본 좌표계) → PIL 이미지. selected=강조할 Element.
     header_strips={sid:(PIL_RGB, x0, y0, w, h)} 있으면 그 시스템의 음자리표/조표/
     박자표는 원본 조각을 붙여 표시하고 직접 그리지 않는다(좌표는 원본 프레임 기준).
@@ -196,7 +221,7 @@ def render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
         y0 = members[0].lines_y[0] * F
         y1 = members[-1].lines_y[-1] * F
         xl = members[0].x_left * F + left_margin
-        d.line([xl, y0, xl, y1], fill=INK, width=max(2, int(ss * 0.12)))
+        d.line([xl, y0, xl, y1], fill=INK, width=_ew("bar", ss, 2))
         xb = xl - ss * 0.75
         bw = max(3, int(round(ss * 0.5)))
         d.rectangle([xb - bw / 2.0, y0 - ss * 0.15, xb + bw / 2.0, y1 + ss * 0.15], fill=INK)
@@ -209,7 +234,8 @@ def render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
 
     # 마디선: 종류별로 그린다(일반 / 도돌이 시작 / 도돌이 끝 / 종료선)
     def _thin(bx, y0, y1):
-        d.line([bx, y0, bx, y1], fill=INK, width=max(3, int(ss * 0.15)))
+        _bg = int(_ENG.get("bar_gray", 17))
+        d.line([bx, y0, bx, y1], fill=(_bg, _bg, _bg), width=_ew("bar", ss, 1))     # [v6.10] 원본 굵기·진하기
 
     def _thick(bx, y0, y1):
         tw = max(3, int(ss * 0.4))
@@ -528,7 +554,7 @@ def render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                     tx = X(gx)
                     x0 = X(glyphs_in_group[0].x)
                     x1 = X(glyphs_in_group[-1].x)
-                    bw = max(2, int(ss * 0.05))
+                    bw = max(1, int(round(ss * _ENG.get("stem", 0.1) * 0.8)))
                     gap = ss * 0.9  # 숫자 좌우로 선을 끊어줄 여백
                     tick = ss * 0.35 * (1 if above else -1)   # 양 끝 눈금은 음표 쪽으로 꺾인다
                     if len(glyphs_in_group) >= 2 and not beamed:
@@ -539,8 +565,14 @@ def render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                             d.line([x0, ty, x1, ty], fill=INK, width=bw)
                         d.line([x0, ty, x0, ty + tick], fill=INK, width=bw)
                         d.line([x1, ty, x1, ty + tick], fill=INK, width=bw)
-                    d.text((tx, ty), str(group_els[0].tup_actual),
-                           fill=INK if complete else (220, 60, 50), font=tri_font, anchor="mm")
+                    _tup_col = INK if complete else (220, 60, 50)
+                    _tf = smufl.get_font(int(round(ss * 2.9))) if smufl.font_available() else None
+                    if _tf is not None:
+                        # [v6.10] 악보 글꼴의 잇단음표 숫자(굵은 기울임 — 원본 조판과 같은 모양)
+                        _txt = "".join(chr(0xE880 + int(c_)) for c_ in str(group_els[0].tup_actual))
+                        d.text((tx, ty), _txt, fill=_tup_col, font=_tf, anchor="mm")
+                    else:
+                        d.text((tx, ty), str(group_els[0].tup_actual), fill=_tup_col, font=tri_font, anchor="mm")
 
     # [곡 정보 표시 — 실사용 피드백] 제목(가운데)·작사작곡(오른쪽 정렬)·
     # 빠르기말(왼쪽 정렬). 좌표는 원본 이미지 픽셀(= world 좌표) 기준이라
@@ -803,27 +835,46 @@ def _draw_text_with_notes(d, x, y, text, h_px, anchor, kw):
         cx += w
 
 
-def _draw_arc(d, arc, X, Y, ss, F):
-    """이음줄/붙임줄 호를 2차 베지어 곡선으로 그린다.
+def _tapered(d, pts, ss):
+    """[v6.10] 이음줄·붙임줄을 원본 조판처럼 그린다: 양 끝은 바늘처럼 가늘고 가운데만 도톰한 초승달 모양.
+    (예전: 굵기가 다른 짧은 선 조각을 이어 그려 끝이 뭉툭하고 전체가 두꺼웠다 — 몽금포타령 검토)"""
+    import math
+    n = len(pts)
+    if n < 2:
+        return
+    stem = _ENG.get("stem", _ENG_DEFAULT["stem"])
+    wmid = ss * min(0.24, max(0.13, stem * 2.0))       # 가운데 굵기(원본 기둥의 약 2배)
+    wend = max(1.0, ss * stem * 0.25)                   # 끝 굵기(거의 바늘 끝)
+    # 길이를 따라 매개변수(호 길이 비율)
+    acc = [0.0]
+    for i in range(1, n):
+        acc.append(acc[-1] + math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]))
+    tot = acc[-1] or 1.0
+    up, dn = [], []
+    for i in range(n):
+        a_ = pts[max(0, i - 1)]
+        b_ = pts[min(n - 1, i + 1)]
+        tx, ty = b_[0] - a_[0], b_[1] - a_[1]
+        ln = math.hypot(tx, ty) or 1.0
+        nx, ny = -ty / ln, tx / ln
+        t = acc[i] / tot
+        hw = (wend + (wmid - wend) * math.sin(math.pi * t) ** 0.8) / 2.0
+        up.append((pts[i][0] + nx * hw, pts[i][1] + ny * hw))
+        dn.append((pts[i][0] - nx * hw, pts[i][1] - ny * hw))
+    d.polygon(up + dn[::-1], fill=INK)
 
-    양 끝점 사이 거리에 비례해 아치 깊이를 정하되(너무 평평하거나 과하게
-    부풀지 않도록 오선 간격 기준으로 상·하한을 둔다), 위/아래 볼록은
-    arc.above 로 정한다. 가운데를 살짝 굵게 그려 실제 악보의 호처럼 보이게 한다.
-    """
+
+def _draw_arc(d, arc, X, Y, ss, F):
+    """이음줄/붙임줄 호. 원본 잉크를 따라간 점(poly) > 원본 3차 베지어 > 2차 베지어 근사 순으로 모양을 정하고,
+    [v6.10] 양 끝이 가늘어지는 초승달 모양으로 채워 그린다."""
     x1, y1 = X(arc.x1), Y(arc.y1)
     x2, y2 = X(arc.x2), Y(arc.y2)
     if getattr(arc, "poly", None):
-        # [v2.31] 원본 잉크를 따라간 점 목록 그대로, 가운데를 굵게
-        pts = [(X(px), Y(py)) for px, py in arc.poly]
-        wmax = max(3, int(round(ss * 0.26)))
-        wmin = max(2, int(round(ss * 0.10)))
-        for i in range(len(pts) - 1):
-            t = i / max(1, len(pts) - 1)
-            w_ = int(round(wmin + (wmax - wmin) * (1 - abs(2 * t - 1))))
-            d.line([pts[i], pts[i + 1]], fill=INK, width=max(1, w_))
+        # [v2.31] 원본 잉크를 따라간 점 목록 그대로
+        _tapered(d, [(X(px), Y(py)) for px, py in arc.poly], ss)
         return
     if getattr(arc, "c1x", None) is not None:
-        # [v2.30 원본 곡선] 원본 3차 베지어 그대로(제어점 2개), 가운데를 굵게
+        # [v2.30 원본 곡선] 원본 3차 베지어 그대로(제어점 2개)
         c1 = (X(arc.c1x), Y(arc.c1y))
         c2 = (X(arc.c2x), Y(arc.c2y))
         pts = []
@@ -832,39 +883,20 @@ def _draw_arc(d, arc, X, Y, ss, F):
             u = 1 - t
             pts.append((u ** 3 * x1 + 3 * u * u * t * c1[0] + 3 * u * t * t * c2[0] + t ** 3 * x2,
                         u ** 3 * y1 + 3 * u * u * t * c1[1] + 3 * u * t * t * c2[1] + t ** 3 * y2))
-        wmax = max(3, int(round(ss * 0.26)))
-        wmin = max(2, int(round(ss * 0.10)))
-        for i in range(len(pts) - 1):
-            t = i / (len(pts) - 1)
-            w_ = int(round(wmin + (wmax - wmin) * (1 - abs(2 * t - 1))))
-            d.line([pts[i], pts[i + 1]], fill=INK, width=max(1, w_))
+        _tapered(d, pts, ss)
         return
     span = abs(x2 - x1)
-    # [곡률 재조정 — 실사용 검증 후] 긴 이음줄(여러 박자에 걸친 것)이
-    # 상한(2.2칸)까지 그대로 부풀어 "원형에 가깝고 투박해 보인다"는
-    # 지적을 받았다. 원본 악보처럼 납작한 타원형이 되도록 span에 따른
-    # 증가율과 상한을 함께 낮췄다.
+    # [곡률 재조정 — 실사용 검증 후] 긴 이음줄이 원형에 가깝게 부풀지 않도록 납작한 타원형으로.
     depth = min(max(span * 0.12, ss * 0.6), ss * 1.5)   # 아치 깊이(상·하한)
     if arc.above:
         depth = -depth
     cx, cy = (x1 + x2) / 2, (y1 + y2) / 2 + depth * 2   # 제어점(베지어)
-
     pts = []
     for i in range(33):
         t = i / 32
         u = 1 - t
-        px = u * u * x1 + 2 * u * t * cx + t * t * x2
-        py = u * u * y1 + 2 * u * t * cy + t * t * y2
-        pts.append((px, py))
-    # [두께 재조정 — 실사용 검증 후] 오선 굵기(ss*0.09 기준)보다 확실히
-    # 두꺼워 보이도록 ss 비례로 다시 계산했다(양 끝도 원본처럼 가늘지
-    # 않고 어느 정도 두께를 유지, 중앙은 오선보다 눈에 띄게 두껍게).
-    wmax = max(3, int(round(ss * 0.26)))
-    wmin = max(2, int(round(ss * 0.10)))
-    for i, (a, b) in enumerate(zip(pts, pts[1:])):
-        t = (i + 0.5) / (len(pts) - 1)
-        wid = int(round(wmin + (wmax - wmin) * (1 - abs(2 * t - 1))))
-        d.line([a, b], fill=INK, width=max(wmin, wid))
+        pts.append((u * u * x1 + 2 * u * t * cx + t * t * x2, u * u * y1 + 2 * u * t * cy + t * t * y2))
+    _tapered(d, pts, ss)
 
 
 def _lay_pristine(e):
@@ -1091,7 +1123,8 @@ def _draw_system(d, sysL, header, F, ss, xoff, skip_header=False, one_line=False
         # 축소돼 두께 0.09칸(F=2에서 4px)의 선이 0.6px로 뭉개져 흐리게 보였다.
         # 0.15칸(약 8px)이면 같은 축소에서도 1px 이상으로 또렷하다.
         # [v1.10] 축소 피라미드(진한 픽셀 보존) 덕분에 굵힐 필요가 없어져 원래 굵기로 되돌린다.
-        d.line([x0, ly, x1, ly], fill=STAFF, width=max(2, int(round(ss * 0.09))))
+        # [v6.10] 원본에서 잰 굵기·진하기(몽금포타령: 원본 오선은 회색 — 새까만 오선이 칙칙해 보였다)
+        d.line([x0, ly, x1, ly], fill=_staff_color(), width=_ew("staff", ss, 1))
     if skip_header:
         return                                          # 음자리표/조표/박자표는 원본 조각으로 대체
 
@@ -1566,7 +1599,7 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
     # 써야 한다 — 이제 기둥 방향(up)을 여기서 먼저 정하고 그에 맞는 폭을
     # 고른다. 점(dot)은 방향과 무관하게 항상 오른쪽에 찍으므로 우측 폭을
     # 별도로 유지한다(dot_rx).
-    stem_w = max(2, int(ss * 0.14))
+    stem_w = _ew("stem", ss, 2)                       # [v6.10] 원본 기둥 굵기(예전 0.14칸 — 원본의 약 1.7배였다)
     stem_rx = rx
     dot_rx = rx
     if stem_up is not None:
@@ -1591,8 +1624,8 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
             hw_ = (lw_ + rw_) / 2.0
     for ly in g.ledger:                                    # 덧줄
         yy = ly * F
-        d.line([x - hw_ - ss * 0.3, yy, x + hw_ + ss * 0.3, yy], fill=STAFF,
-               width=max(2, int(round(ss * 0.11))))
+        d.line([x - hw_ - ss * 0.3, yy, x + hw_ + ss * 0.3, yy], fill=_staff_color(),
+               width=_ew("ledger", ss, 1))
 
     # --- 음표 머리 ---
     if use_font:
