@@ -2919,19 +2919,30 @@ def recover_dropped_notes(score, blobs, gray, staff_groups, only=None):
             def ql(base, dot):
                 return 4.0 / base * (1.5 if dot else 1.0)
             pick = None
-            if free:                 # 낭송 마디(박자 없음): 길이 합을 맞춰 볼 수 없으니 읽은 그대로 넣는다
-                pick = [g[3][0] for g in guess]
-            elif abs(sum(ql(g[3][0], g[2]) for g in guess) - missing) < 1e-6:
-                pick = [g[3][0] for g in guess]
-            else:
-                sols = [c for c in product(*[g[3] for g in guess])
-                        if abs(sum(ql(bv, g[2]) for bv, g in zip(c, guess)) - missing) < 1e-6]
-                if sols:
-                    # 읽은 값에서 가장 적게 바꾼 조합이 하나뿐일 때만
-                    cost = lambda c: sum(1 for bv, g in zip(c, guess) if bv != g[3][0])
-                    sols.sort(key=cost)
-                    if len(sols) == 1 or cost(sols[0]) < cost(sols[1]):
-                        pick = list(sols[0])
+            targets = [missing]
+            # [v4.70] 끝 마디는 못갖춘 첫 마디를 채우는 길이도 맞는 답이다(성가 400번: 첫 마디 1.5박 + 끝 마디 2.5박)
+            ms_ = sorted(score.measures, key=lambda q: q.number)
+            if m is ms_[-1] and len(ms_) >= 2 and m is not ms_[0]:
+                f0 = ms_[0]
+                fl = f0.quarter_sum(ed._capacity_of(score, f0))
+                if 0 < fl < cap - 0.01:
+                    targets.append(missing - fl)
+            for missing in targets:
+                if free:             # 낭송 마디(박자 없음): 길이 합을 맞춰 볼 수 없으니 읽은 그대로 넣는다
+                    pick = [g[3][0] for g in guess]
+                elif abs(sum(ql(g[3][0], g[2]) for g in guess) - missing) < 1e-6:
+                    pick = [g[3][0] for g in guess]
+                else:
+                    sols = [c for c in product(*[g[3] for g in guess])
+                            if abs(sum(ql(bv, g[2]) for bv, g in zip(c, guess)) - missing) < 1e-6]
+                    if sols:
+                        # 읽은 값에서 가장 적게 바꾼 조합이 하나뿐일 때만
+                        cost = lambda c: sum(1 for bv, g in zip(c, guess) if bv != g[3][0])
+                        sols.sort(key=cost)
+                        if len(sols) == 1 or cost(sols[0]) < cost(sols[1]):
+                            pick = list(sols[0])
+                if pick is not None:
+                    break
             if pick is None:
                 continue
             voice = mine[0].voice_no if mine else (1 if sn == 1 else 5)
@@ -3600,4 +3611,145 @@ def move_trailing_to_lower_voice(score):
                 break
             for e in mv:
                 e.voice_no = va
+    return out
+
+
+def find_hollow_heads(score, gray, staff_groups, barlines, _dbg=None):
+    """[v4.70] Audiveris가 머리·기둥을 아예 못 찾은 2분음표(속 빈 머리 + 기둥)를 원본에서 찾아 '빠진 머리' 덩어리로
+    돌려준다(실사용: 성가 400번 끝 마디 — 덧줄에 걸친 2분음표 도를 Audiveris가 통째로 놓침, .omr에 머리·기둥 없음).
+    박자가 '부족'한 마디만 본다. 오선·덧줄을 걷어 낸 뒤 속 빈 구멍(폭 0.3~0.95칸, 높이 0.15~0.75칸)을 찾고,
+    구멍을 빙 둘러 잉크가 있고(고리), 머리 오른쪽에서 위로(또는 왼쪽에서 아래로) 2.5칸 이상 기둥이 뻗을 때만. 오선 위·아래 2.6칸 안(코드
+    글자·가사 글자의 구멍 제외), 기존 요소와 0.8칸 이상 떨어진 자리. 넣을지는 recover_dropped_notes가 정한다."""
+    from score import editing as ed
+    H, W = gray.shape[:2]
+    out = []
+    v = ed.validate(score)
+    by_sys = {}
+    for m in sorted(score.measures, key=lambda q: q.number):
+        by_sys.setdefault(m.system, []).append(m)
+    for sid, ms in by_sys.items():
+        grp = (staff_groups or {}).get(sid) or []
+        bl = sorted((barlines or {}).get(sid) or [])
+        if not grp:
+            continue
+        xs_all = [e.src_bbox[0] for m in ms for e in m.elements if e.src_bbox]
+        left0 = (min(xs_all) - 1.0 * ((grp[0][4] - grp[0][0]) / 4.0)) if xs_all else 0
+        for i, m in enumerate(ms):
+            st = v.get(m.number)
+            if not st or st[0] != "under":
+                continue
+            xa = bl[i - 1] if i - 1 < len(bl) and i > 0 else left0
+            xb = bl[i] if i < len(bl) else W
+            for sn, ys in enumerate(grp, start=1):
+                il = (ys[4] - ys[0]) / 4.0
+                ya, yb = int(max(0, ys[0] - 2.6 * il)), int(min(H, ys[4] + 2.6 * il))
+                x0, x1 = int(max(0, xa + 0.3 * il)), int(min(W, xb - 0.3 * il))
+                if x1 - x0 < il or yb - ya < 4 * il:
+                    continue
+                ink = (gray[ya:yb, x0:x1] < 140).astype(np.uint8)
+                k = max(5, int(1.6 * il))
+                lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (k, 1)))
+                body = ink & (1 - lines)
+                body = cv2.morphologyEx(body, cv2.MORPH_CLOSE,
+                                        cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(3, int(0.3 * il)))))
+                cnts, hier = cv2.findContours(body, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+                if hier is None:
+                    continue
+                boxes = [e.src_bbox for e in m.elements if e.src_bbox and e.staff_no == sn]
+                for ci, h_ in enumerate(hier[0]):
+                    if h_[3] < 0:
+                        continue                       # 구멍(안쪽 윤곽)만
+                    hx, hy, hw, hh = cv2.boundingRect(cnts[ci])
+                    if not (0.3 * il <= hw <= 0.95 * il and 0.15 * il <= hh <= 0.75 * il):
+                        continue
+                    cx, cy = x0 + hx + hw / 2.0, ya + hy + hh / 2.0
+                    if any(abs(cx - (bx + bw / 2.0)) < 0.8 * il for bx, by, bw, bh in boxes):
+                        continue
+                    # 고리: 구멍을 빙 둘러 잉크가 있어야 한다(16분음표 두 꼬리 사이의 구멍은 한쪽이 트여 있다 — 400번 9마디)
+                    ring = 0
+                    for ang in range(0, 360, 30):
+                        a_ = np.deg2rad(ang)
+                        hit = False
+                        for dd in (0.04, 0.12, 0.2):
+                            px_ = int(round(cx + (hw / 2.0 + dd * il) * np.cos(a_)))
+                            py_ = int(round(cy + (hh / 2.0 + dd * il) * np.sin(a_)))
+                            if 0 <= px_ < W and 0 <= py_ < H and gray[py_, px_] < 140:
+                                hit = True
+                                break
+                        ring += hit
+                    if _dbg is not None:
+                        _dbg.append((m.number, int(cx), int(cy), ring))
+                    if ring < 12:
+                        continue
+                    hb = (cx - 0.7 * il, cy - 0.5 * il, cx + 0.7 * il, cy + 0.5 * il)
+                    # 기둥: 머리 오른쪽 끝에서 위로, 또는 왼쪽 끝에서 아래로
+                    def run(xc, y_from, y_to):
+                        xc = int(round(xc))
+                        best = 0
+                        for xx in range(xc - 2, xc + 3):
+                            if not (0 <= xx < W):
+                                continue
+                            ys_ = range(int(y_from), int(y_to), -1 if y_to < y_from else 1)
+                            n = 0
+                            for yy in ys_:
+                                if 0 <= yy < H and gray[yy, xx] < 140:
+                                    n += 1
+                                else:
+                                    break
+                            best = max(best, n)
+                        return best
+                    up = run(hb[2] - 0.12 * il, cy, cy - 4.0 * il)
+                    dn = run(hb[0] + 0.12 * il, cy, cy + 4.0 * il)
+                    # 기둥은 머리에서 시작한다 — 반대쪽으로도 길게 이어지면 머리가 아니라 기둥 옆의 구멍(꼬리 사이)
+                    if up >= 2.5 * il and run(hb[2] - 0.12 * il, cy, cy + 2.0 * il) < 0.8 * il:
+                        pass
+                    elif dn >= 2.5 * il and run(hb[0] + 0.12 * il, cy, cy - 2.0 * il) < 0.8 * il:
+                        pass
+                    else:
+                        continue
+                    out.append({"kind": "head", "box": tuple(int(round(q)) for q in hb), "measure": m.number,
+                                "staff_no": sn, "line": sid, "il": il, "hollow": True})
+    return out
+
+
+def drop_offstaff_rests(score, staff_groups, gray=None):
+    """[v4.70] 오선 바깥 멀리 떨어진 가짜 쉼표 지우기(실사용: 성가 39번 1마디 — 'Maestoso' 글자 조각을 Audiveris가
+    온쉼표로 읽어 두 성부에 넣음. 오선 맨 윗줄보다 2칸 위). 쉼표 상자가 오선에서 1.2칸 넘게 떨어져 있고, 지운 뒤
+    그 마디가 맞을 때만(못갖춘마디 짝 포함) 지운다. 잉크가 거의 없는 자리의 온쉼표·2분쉼표도 같은 조건으로."""
+    from score import editing as ed
+    good = ("ok", "anacrusis", "time_change")
+    out = []
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        st0 = ed.validate(score).get(m.number)
+        if not st0 or st0[0] in good:
+            continue
+        cands = []
+        for r in m.elements:
+            if r.kind != "rest" or not r.src_bbox or r.staff_no - 1 >= len(grp):
+                continue
+            ys = grp[r.staff_no - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            x, y, w, h = r.src_bbox
+            if y + h < ys[0] - 1.2 * il or y > ys[4] + 1.2 * il:
+                cands.append(r)
+            elif gray is not None and r.duration_base in (1, 2) and w > 0 and h > 0:
+                # 잉크가 없는 자리의 온쉼표·2분쉼표(성가 39번 1마디: 박자표 C 옆 빈자리 — 다른 성부에 음표가 있음)
+                sub = gray[int(y):int(y + h), int(x):int(x + w)] < 140
+                for ly in ys:
+                    a_, b_ = int(round(ly - 0.12 * il - y)), int(round(ly + 0.12 * il - y)) + 1
+                    if b_ > 0 and a_ < sub.shape[0]:
+                        sub[max(0, a_):b_, :] = False
+                if sub.size and sub.mean() < 0.12:
+                    cands.append(r)
+        if not cands:
+            continue
+        saved = [(m.elements.index(r), r) for r in cands]
+        for r in cands:
+            m.elements.remove(r)
+        if (ed.validate(score).get(m.number) or ("",))[0] in good:
+            out.append(f"{m.number}마디: 오선 밖 가짜 쉼표 {len(cands)}개를 지웠습니다")
+        else:
+            for i, r in sorted(saved, key=lambda t: t[0]):
+                m.elements.insert(i, r)
     return out

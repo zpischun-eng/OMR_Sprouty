@@ -379,6 +379,23 @@ def detect_anacrusis(score: Score) -> bool:
         return False
     if abs((first + last) - cap) < 0.01:
         return True
+    ms_ = score.measures
+    # [v4.70] D.C.(처음으로)·Fine(끝) 구조의 성가: 못갖춘 첫 마디는 끝 마디가 아니라 Fine 마디(곡 중간의 끝세로줄·
+    # 겹세로줄)가 채운다(성가 418번: 첫 마디 1.5박 + Fine 마디 2.5박, 그 뒤는 낭송 마디)
+    mids = [mm for mm in ms_[1:-1] if mm.end_barline in ("final", "double", "repeat_end")]
+    for mm in mids:
+        if abs(first + _len(mm, _capacity_of(score, mm)) - cap) < 0.01:
+            return True
+    # [v4.70] 첫 마디의 음이 모두 늘임표(곡 머리의 자유로운 도입 — 성가 420번: 늘임표 붙은 4분음표 셋)
+    notes_ = [e for e in first_m.elements if e.kind == "note" and not e.is_grace]
+    if notes_ and all(getattr(e, "fermata", False) for e in notes_) and \
+            all(e.kind == "note" for e in first_m.elements if not e.is_grace):
+        return True
+    # [v4.70] Fine 마디가 꽉 차서 보충하지 않는 D.C. 성가(성가 527번: 첫 마디 1박(2/4), Fine 마디 2분음표 늘임표):
+    # 곡 중간에 끝세로줄·겹세로줄이 있고 첫 마디가 절반 이하이며 음표뿐이면 못갖춘마디로 본다
+    if mids and first <= cap / 2.0 + 0.01 and all(e.kind == "note" for e in first_m.elements) \
+            and not (getattr(first_m, "unexplained_heads", None) or {}):
+        return True
     # [v3.90] 끝 마디가 보충하지 않는 못갖춘마디(후렴이 D.C.로 돌아가는 성가 등): 첫 마디가 아주 짧고(1/3 이하)
     # 쉼표·읽지 못한 머리가 없으면 못갖춘마디로 본다(성가 492번: 6/8에 8분음표 하나로 시작, 끝 마디는 꽉 참)
     return (first <= cap / 3.0 + 0.01 and all(e.kind == "note" for e in first_m.elements)

@@ -218,6 +218,26 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                         m_.free_meter = True
                         _nf += 1
                         break
+        # [v4.70] 낭송 마디 두 가지 더(한 줄 노래 악보):
+        #   · 온음표 하나뿐인 마디가 박자보다 길고 겹세로줄·끝세로줄로 닫힘(성가 318번 1마디: 사제 낭송 F 온음표,
+        #     겹세로줄 뒤 2/4)
+        #   · 온음표가 온음표(또는 2분음표)와 붙임줄로 이어지고 마디가 넘침(성가 420번 12마디: 시편 낭송음)
+        for m_ in score.measures:
+            if getattr(m_, "free_meter", False) or not getattr(score, "time_sig_known", True):
+                continue
+            if len((groups or {}).get(m_.system) or []) != 1 or len({e.voice_no for e in m_.elements}) != 1:
+                continue
+            st_ = ed.validate(score).get(m_.number)
+            if not st_ or st_[0] != "over":
+                continue
+            es_ = [e for e in m_.elements if not e.is_grace]
+            lone_whole = len(es_) == 1 and es_[0].kind == "note" and es_[0].duration_base == 1 \
+                and m_.end_barline in ("double", "final", "repeat_end")
+            tied_whole = any(e.kind == "note" and e.duration_base == 1 and e.tie_start for e in es_) and \
+                any(e.kind == "note" and e.duration_base in (1, 2) and e.tie_stop for e in es_)
+            if lone_whole or tied_whole:
+                m_.free_meter = True
+                _nf += 1
         if _nf:
             notes.append(f"낭송 마디(온음표 뒤에 가락이 이어짐) {_nf}마디는 박자 검사를 하지 않습니다")
         # [v4.00] 낭송 마디에 붙은 박자 바뀜은 다음 마디 것이다(낭송 뒤 세로줄 다음에 찍힌 박자표 — 성가 71번 10→11마디)
@@ -233,6 +253,11 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         # [v4.61] 기둥 위 가짜 쉼표는 빠진 음 넣기 전에 지운다(실수 5마디: 가짜 쉼표가 빠진 16분 둘 자리를 메워
         # 마디가 '맞는' 것처럼 보였다 — 먼저 지워야 빠진 음을 찾아 넣을 수 있다)
         notes += ik.drop_rests_on_stems(score, groups)                                 # [v4.51] 기둥 위 가짜 쉼표
+        notes += ik.drop_offstaff_rests(score, groups, ik._gray(img, up))                                 # [v4.70] 오선 밖 가짜 쉼표
+        try:                                                                         # [v4.70] 통째로 놓친 2분음표
+            blobs.extend(ik.find_hollow_heads(score, ik._gray(img, up), groups, ctx.get("barlines")))
+        except Exception:
+            pass
         notes += ik.recover_dropped_notes(score, blobs, ik._gray(img, up), groups)     # [v3.90]
         notes += ik.recover_arcs(score, ik._gray(img, up), groups)                     # [v4.00] 붙임줄·이음줄
         notes += ik.recover_accidentals(score, ik._gray(img, up), groups)              # [v3.90]
