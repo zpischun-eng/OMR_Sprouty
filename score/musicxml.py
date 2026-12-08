@@ -290,9 +290,9 @@ def score_to_element(score, title="악보 인식 결과"):
     root = ET.Element("score-partwise", version="3.1")
     meta = getattr(score, "meta", None) or {}
     _sub(_sub(root, "work"), "work-title", meta.get("title") or title)
-    if any(meta.get(k) for k in ("lyricist", "composer", "translator", "credit")):
+    if any(meta.get(k) for k in ("lyricist", "composer", "translator", "arranger", "credit")):
         ident = _sub(root, "identification")
-        for k, typ in (("lyricist", "lyricist"), ("composer", "composer"), ("translator", "translator")):
+        for k, typ in (("lyricist", "lyricist"), ("composer", "composer"), ("translator", "translator"), ("arranger", "arranger")):
             if meta.get(k):
                 _sub(ident, "creator", meta[k], type=typ)
         if not (meta.get("lyricist") or meta.get("composer")) and meta.get("credit"):

@@ -572,6 +572,8 @@ def scores_of(item):
 def run_batch(folder, out_dir=None, limit=0, progress=None, cancelled=None, crops_per_file=10, app_version=""):
     """폴더를 일괄 검증한다. progress(i, n, 파일 이름, 단계 글) / cancelled() → True면 멈춤.
     끝난 파일은 items/에 저장해 두고 다시 돌릴 때 건너뛴다. 반환: 결과 요약 dict."""
+    from omr_bridge import ai_text as _ai
+    _ai.no_requests = True          # [v6.00] 일괄 검증은 AI에 새로 묻지 않는다(저장분만) — 수백 곡 비용 방지
     folder = Path(folder)
     out_dir = Path(out_dir) if out_dir else folder / "_sprouty_verify"
     (out_dir / "items").mkdir(parents=True, exist_ok=True)

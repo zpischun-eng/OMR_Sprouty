@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "5.00"
+APP_VERSION = "6.00"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -1544,6 +1544,123 @@ class HelpDialog(QDialog):
         v.addLayout(row)
 
 
+class AiDialog(QDialog):
+    """[v6.00] AI 글자 읽기 설정. 키는 프로그램에 암호문으로 잠겨 들어 있고, 여기서는 암호문만 넣는다."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QCheckBox
+        from omr_bridge import ai_text, ai_key
+        self._ai = ai_text
+        self.setWindowTitle("AI 글자 읽기")
+        self.setModal(True)
+        self.setMinimumWidth(480)
+        self.setStyleSheet(
+            f"QDialog {{ background:{Tokens.CARD}; }}"
+            f"QLabel {{ color:{Tokens.TEXT}; font-size:13px; }}"
+            f"QLineEdit {{ padding:6px 10px; border:1px solid {Tokens.BORDER}; border-radius:6px; }}")
+        v = QVBoxLayout(self)
+        v.setSpacing(8)
+        intro = QLabel("AI가 악보의 <b>글자</b>(제목·작사·작곡·빠르기말·가사·기타 코드)를 읽고, 콩나물지기가 그 글자의 "
+                       "자리를 원본에서 찾아 붙입니다. 음표와 기호는 지금처럼 콩나물지기가 읽습니다.")
+        intro.setWordWrap(True)
+        v.addWidget(intro)
+        s = ai_text.settings()
+        self.cb_on = QCheckBox("AI 글자 읽기 사용")
+        self.cb_on.setChecked(bool(s.get("enabled", True)))
+        v.addWidget(self.cb_on)
+        self.cb_auto = QCheckBox("악보를 열 때 자동으로 읽기")
+        self.cb_auto.setChecked(bool(s.get("auto", True)))
+        v.addWidget(self.cb_auto)
+        v.addWidget(QLabel("암호문"))
+        row = QHBoxLayout()
+        self.ed_pw = QLineEdit()
+        self.ed_pw.setEchoMode(QLineEdit.Password)
+        self.ed_pw.setPlaceholderText("받은 암호문을 넣고 [확인]")
+        self.ed_pw.returnPressed.connect(self._try)
+        row.addWidget(self.ed_pw, 1)
+        b_ok = QPushButton("확인")
+        b_ok.clicked.connect(self._try)
+        row.addWidget(b_ok)
+        self.b_forget = QPushButton("지우기")
+        self.b_forget.setToolTip("이 PC에 기억해 둔 암호문을 지웁니다")
+        self.b_forget.clicked.connect(self._forget)
+        row.addWidget(self.b_forget)
+        v.addLayout(row)
+        self.lb_state = QLabel("")
+        self.lb_state.setWordWrap(True)
+        v.addWidget(self.lb_state)
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel("읽기 품질"))
+        self.cmb = QComboBox()
+        for k in ("fast", "balanced", "best"):
+            self.cmb.addItem(ai_text.label("model." + k), k)
+        self.cmb.setCurrentIndex(max(0, self.cmb.findData(s.get("model") or ai_text.DEFAULT_MODEL)))
+        row2.addWidget(self.cmb)
+        row2.addStretch(1)
+        self.lb_cache = QLabel("")
+        row2.addWidget(self.lb_cache)
+        b_clear = QPushButton("저장분 비우기")
+        b_clear.setToolTip("AI가 읽어 둔 결과를 지웁니다 — 다음에 열 때 다시 읽습니다")
+        b_clear.clicked.connect(self._clear)
+        row2.addWidget(b_clear)
+        v.addLayout(row2)
+        note = QLabel("악보 그림이 Anthropic 서버로 전송되어 글자를 읽습니다. 한 번 읽은 악보는 이 PC에 저장해 두고 "
+                      "다시 보내지 않습니다. 일괄 검증은 저장분만 씁니다.")
+        note.setWordWrap(True)
+        note.setStyleSheet(f"color:{Tokens.TEXT_DIM}; font-size:11.5px;")
+        v.addWidget(note)
+        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        bb.button(QDialogButtonBox.Close).setText("닫기")
+        bb.rejected.connect(self.accept)
+        v.addWidget(bb)
+        self._has_blob = ai_key.has_blob()
+        self._refresh()
+
+    def _refresh(self):
+        ai = self._ai
+        av = ai.availability()
+        text = ai.label("av." + av) + " — " + ai.label("tip." + av)
+        if av == ai.AV_READY:
+            text += f"  (이 PC에서 보낸 요청 {int(ai.settings().get('requests') or 0)}번)"
+        self.lb_state.setText(text)
+        self.ed_pw.setEnabled(self._has_blob)
+        self.b_forget.setEnabled(bool(ai.settings().get("pw")))
+        n, size = ai.cache_stats()
+        self.lb_cache.setText(f"저장분 {n}쪽 · {size / 1024:.0f}KB")
+
+    def _try(self):
+        pw = self.ed_pw.text()
+        if not pw.strip():
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            ok = self._ai.try_passphrase(pw)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.ed_pw.clear()
+        if ok:
+            self._ai.probe_async()
+            self._refresh()
+        else:
+            self._refresh()
+            self.lb_state.setText("암호문이 맞지 않습니다 — 띄어쓰기와 대소문자까지 받은 그대로 넣어 주세요")
+
+    def _forget(self):
+        self._ai.forget_passphrase()
+        self._refresh()
+
+    def _clear(self):
+        self._ai.clear_cache()
+        self._refresh()
+
+    def accept(self):
+        self._ai.save_settings(enabled=self.cb_on.isChecked(), auto=self.cb_auto.isChecked(),
+                               model=self.cmb.currentData())
+        self._ai.availability()
+        super().accept()
+
+
 class AboutDialog(QDialog):
     """[5단계] 프로그램 정보/라이선스 안내.
 
@@ -1726,9 +1843,10 @@ class SongInfoDialog(QDialog):
     채워지고, 이미지(스캔) 입력은 여기서 직접 적는다. 비워 두면 그 항목은 표시하지 않는다.
     [v2.25] 작사/작곡은 '/'로 나누면 원본처럼 여러 줄로, 빠르기말에는 음표(♩ 등)를 넣는 목록."""
 
-    def __init__(self, parent=None, title="", credit="", tempo="", meter=(4, 4)):
+    def __init__(self, parent=None, title="", credit="", tempo="", meter=(4, 4), ai_kinds=()):
         super().__init__(parent)
         self.setWindowTitle("곡 정보")
+        _ai = lambda k: ("  <span style='color:#2f6fde'>● AI가 읽음 — 확인해 주세요</span>" if k in ai_kinds else "")
         self.setModal(True)
         self.setMinimumWidth(460)
         self.setStyleSheet(
@@ -1740,12 +1858,12 @@ class SongInfoDialog(QDialog):
         self.ed_title, self.ed_credit, self.ed_tempo = QLineEdit(title), QLineEdit(credit), QLineEdit(tempo)
         self.ed_credit.setPlaceholderText("예) 작사 염평안 / 작곡 염평안 / 편곡 강태숙  ('/'마다 줄바꿈)")
         self.ed_tempo.setPlaceholderText("예) 밝게, 리듬을 가지고 (♩=82-85)")
-        v.addWidget(QLabel("제목"))
+        v.addWidget(QLabel("제목" + _ai("title")))
         v.addWidget(self.ed_title)
-        v.addWidget(QLabel("작사/작곡  — '/'로 나누면 여러 줄"))
+        v.addWidget(QLabel("작사/작곡  — '/'로 나누면 여러 줄" + _ai("credit")))
         v.addWidget(self.ed_credit)
         row = QHBoxLayout()
-        row.addWidget(QLabel("빠르기말"))
+        row.addWidget(QLabel("빠르기말" + _ai("tempo")))
         row.addStretch(1)
         self.note_combo = QComboBox()
         self.note_combo.setToolTip("고르면 빠르기말의 커서 자리에 음표와 '='를 넣습니다")
@@ -2588,6 +2706,7 @@ class ScoreEditorWindow(QMainWindow):
     _updateResult = Signal(object, bool)       # [v3.50] 새 버전 확인 결과(정보 dict | 예외 | None, 직접 확인?)
     _verifyProgress = Signal(int, int, str, str)   # [v3.60] 일괄 검증 진행(끝난 수, 전체, 파일, 단계)
     _verifyDone = Signal(object)                   # 요약 dict 또는 예외
+    _aiState = Signal(object)                      # [v6.00] AI 글자 읽기 상태(dict) — 작업 스레드 → 화면
 
     def __init__(self):
         super().__init__()
@@ -2686,7 +2805,16 @@ class ScoreEditorWindow(QMainWindow):
         self.status = QLabel("")
         self.status.setStyleSheet(
             f"color:{Tokens.TEXT_DIM}; font-size:11.5px; padding:0 6px;")
-        root.addWidget(self.status)
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(0, 0, 4, 0)
+        status_row.addWidget(self.status, 1)
+        self.ai_badge = QPushButton("")                # [v6.00] AI 글자 읽기 상태 — 누르면 설정
+        self.ai_badge.setCursor(Qt.PointingHandCursor)
+        self.ai_badge.setFlat(True)
+        self.ai_badge.clicked.connect(self.on_ai_settings)
+        status_row.addWidget(self.ai_badge)
+        root.addLayout(status_row)
+        self._init_ai_badge()
 
         # ---- 배선 ----
         self._wire_view_sync()
@@ -2971,6 +3099,8 @@ class ScoreEditorWindow(QMainWindow):
         def work():
             try:
                 doc_ = document.run_document(path)
+                from omr_bridge import ai_apply as _aia     # [v6.00] AI 글자 — 뒤에서 미리 물어 저장분에 넣는다
+                _aia.prefetch(doc_)
                 self._loadFinished.emit(path, doc_, None)
             except document.OmrBridgeError as ex:
                 # [v1.21] 사용자가 고칠 수 있는 문제(엔진 없음 등)는 코드 추적 없이 안내 문구만
@@ -4175,6 +4305,42 @@ class ScoreEditorWindow(QMainWindow):
         elif box.clickedButton() is b_rep:
             QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.join(res["out_dir"], "index.html")))
 
+    # ------------------------------------------------------------- [v6.00] AI 글자 읽기
+    _AI_COLORS = {"off": "#8a8f98", "no_key": "#8a8f98", "locked": "#8a8f98", "unreachable": "#d9822b",
+                  "invalid_key": "#d9822b", "ready": "#2e9e5b", "running": "#2f6fde", "done": "#2e9e5b",
+                  "cached": "#2e9e5b", "partial": "#c79a00", "failed": "#d9822b"}
+
+    def _init_ai_badge(self):
+        from omr_bridge import ai_text
+        self._aiState.connect(self._on_ai_state)
+        ai_text.on_change(lambda st: self._aiState.emit(st))
+        av = ai_text.availability()
+        self._on_ai_state(ai_text.state())
+        if av == ai_text.AV_READY:
+            ai_text.probe_async()                     # 시작할 때 한 번, 뒤에서(5초 제한)
+
+    def _on_ai_state(self, st):
+        from omr_bridge import ai_text
+        av, job = st.get("availability") or ai_text.AV_NO_KEY, st.get("job") or ai_text.JOB_IDLE
+        shown = job in (ai_text.JOB_DONE, ai_text.JOB_CACHED, ai_text.JOB_PARTIAL)   # 저장분은 키가 없어도 쓴다
+        if shown or (av == ai_text.AV_READY and job != ai_text.JOB_IDLE):
+            key, text = job, ai_text.label("job." + job)
+            if st.get("detail") and job != ai_text.JOB_FAILED:
+                text += f" · {st['detail']}"
+            tip = text
+        else:
+            key, text, tip = av, ai_text.label("av." + av), ai_text.label("tip." + av)
+        self.ai_badge.setText("● " + text)
+        self.ai_badge.setToolTip(tip + "\n(누르면 AI 글자 읽기 설정)")
+        self.ai_badge.setStyleSheet(
+            f"QPushButton {{ color:{self._AI_COLORS.get(key, '#8a8f98')}; font-size:11.5px; border:none; "
+            f"padding:0 6px; text-align:right; }}")
+
+    def on_ai_settings(self):
+        AiDialog(self).exec()
+        from omr_bridge import ai_text
+        self._on_ai_state(ai_text.state())
+
     # ------------------------------------------------------------- [v3.50] 새 버전 알림
     def check_update(self, manual=False):
         """GitHub 최신 릴리스를 뒤에서(화면이 멈추지 않게) 확인한다. 자동이면 하루 한 번만."""
@@ -4332,6 +4498,8 @@ class ScoreEditorWindow(QMainWindow):
                         meta["composer"] = re.sub(r"작곡", "", part).strip()
                     elif "역사" in part or "번역" in part:
                         meta["translator"] = re.sub(r"역사|번역", "", part).strip()
+                    elif "편곡" in part:
+                        meta["arranger"] = part.replace("편곡", "").strip()
             elif it["kind"] == "tempo":
                 meta["tempo"] = t
         self.score.meta = meta
@@ -4349,9 +4517,12 @@ class ScoreEditorWindow(QMainWindow):
         meter = (self.score.beats, self.score.beat_type)
         dlg = SongInfoDialog(self, title=titles[0]["text"] if titles else "",
                              credit=" / ".join(it["text"] for it in credits),
-                             tempo=tempos[0]["text"] if tempos else "", meter=meter)
+                             tempo=tempos[0]["text"] if tempos else "", meter=meter,
+                             ai_kinds={it["kind"] for it in self.header_items if it.get("src") == "ai"})
         if dlg.exec() != QDialog.Accepted:
             return
+        for it in self.header_items:                  # [v6.00] 확인(적용)한 값은 더는 'AI가 읽음'으로 표시하지 않는다
+            it.pop("src", None)
         title, credit, tempo = dlg.values()
         top = self.by_sys[0][0]
         il = self.by_sys[0][1] - self.by_sys[0][0]

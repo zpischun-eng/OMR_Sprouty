@@ -340,6 +340,20 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     # 하나도 없는데 머리글이 있어 글자 인식을 건너뛰었고, 글자 층이 빈 2쪽만 코드가 나왔다) → 코드 모양 글자가 없으면 읽는다
     from score.chords import is_chord_text as _is_ch
     # 가사 글자도 '원어:'·'발음:' 같은 줄 이름표만 있으면 가사 글자 층이 없는 것으로 본다
+    # [v6.00] AI 글자 읽기(암호문으로 켠 경우·저장분이 있는 경우만): 가사·코드·곡 정보 — 자리는 원본에서 찾는다
+    _ai = None
+    try:
+        from omr_bridge import ai_apply
+        _n_pdf_ch = sum(1 for it in text_items if (it.get("text") or "").strip()[:1].isupper()
+                        and _is_ch((it.get("text") or "").strip()))
+        _ai = ai_apply.run(score, img, ctx, il, sheet, has_pdf_chords=_n_pdf_ch >= 2)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+    if _ai:
+        text_items = text_items + _ai["chord_items"]
+        notes += _ai["notes"]
+        score.ai_report = _ai["report"]
     _lyr = [t_ for t_ in (ctx.get("lyric_tokens") or []) if not (t_.get("text") or "").rstrip().endswith(":")]
     if len(_lyr) < 6 and not any(_is_ch((it.get("text") or "").strip()) for it in text_items):
         try:
@@ -360,12 +374,14 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                         if (getattr(e_, "harmony", None) or {}).get("src") == "ocr")
             if n_ocr:
                 notes.append(f"그림에서 기타 코드 {n_ocr}개를 읽었습니다(글자 인식) — 틀린 코드는 음을 고르고 K로 고치세요")
-            if n_ch - n_ocr:
-                notes.append(f"PDF 글자에서 기타 코드 {n_ch - n_ocr}개를 읽었습니다")
+            n_aic = sum(1 for m_ in score.measures for e_ in m_.elements
+                        if (getattr(e_, "harmony", None) or {}).get("src") == "ai")
+            if n_ch - n_ocr - n_aic:
+                notes.append(f"PDF 글자에서 기타 코드 {n_ch - n_ocr - n_aic}개를 읽었습니다")
     except Exception:
         import traceback
         traceback.print_exc()
-    header_items = list(ctx.get("header_items") or []) + text_items
+    header_items = list(ctx.get("header_items") or []) + (_ai["header_items"] if _ai else []) + text_items
     if ctx.get("lyric_tokens"):
         score_model.attach_lyrics(score, ctx["lyric_tokens"], il)
     staves = ctx["staves"]
