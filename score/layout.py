@@ -675,6 +675,8 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                                             above=above, kind=arc.kind))
             continue
         pl = getattr(arc, "src_poly", None)
+        if pl and not _poly_is_arc(pl, arc):
+            pl = None           # [v4.81] 원본에서 따낸 선이 활 모양이 아니면(꼬리와 섞인 S자 등) 기본 호로 그린다
         if pl and _pristine(arc.start) and _pristine(arc.stop):
             pts = [(x * sx, y * sy) for x, y in pl]
             mid_y = pts[len(pts) // 2][1]
@@ -954,6 +956,30 @@ def _arc_from_curve(cv, sx, sy, kind):
     mid = 0.125 * (y1 + y2) + 0.375 * (c1y + c2y)
     return ArcShape(x1=x1 * sx, y1=y1 * sy, x2=x2 * sx, y2=y2 * sy, above=mid < (y1 + y2) / 2.0, kind=kind,
                     c1x=c1x * sx, c1y=c1y * sy, c2x=c2x * sx, c2y=c2y * sy)
+
+
+def _poly_is_arc(pts, arc):
+    """[v4.81] 원본에서 따낸 점 목록이 이음줄다운 '한쪽으로만 휜 활'인가. 붙임줄을 손으로 넣을 때 원본 잉크를
+    따라가는데, 작은 음표의 꼬리가 붙임줄과 겹쳐 있으면 꼬리+붙임줄이 이어진 S자 선이 나온다(뭉게구름 2·4마디).
+    조건: 두 음 사이 거리의 절반 이상을 덮고, 양 끝을 이은 직선의 양쪽으로 모두 크게 벗어나지 않는다."""
+    if not pts or len(pts) < 3:
+        return False
+    (xa, ya), (xb, yb) = pts[0], pts[-1]
+    if abs(xb - xa) < 1e-6:
+        return False
+    sb, eb = getattr(arc.start, "src_bbox", None), getattr(arc.stop, "src_bbox", None)
+    if sb and eb:
+        dist = abs((eb[0] + eb[2] / 2.0) - (sb[0] + sb[2] / 2.0))
+        xs = [p[0] for p in pts]
+        if dist > 0 and (max(xs) - min(xs)) < 0.5 * dist:
+            return False
+    pos = neg = 0.0
+    for x, y in pts[1:-1]:
+        t = (x - xa) / (xb - xa)
+        d = y - (ya + (yb - ya) * t)
+        pos, neg = max(pos, d), max(neg, -d)
+    big = max(pos, neg)
+    return big > 0 and min(pos, neg) <= 0.3 * big
 
 
 def _apply_stem_sources(glyphs):

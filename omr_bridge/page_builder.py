@@ -377,6 +377,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                                          ctx.get("staff_groups") or {})               # [v4.53]
         if _n_sa:
             notes.append(f"오선 줄 토막을 이음줄로 잘못 읽은 {_n_sa}곳을 지웠습니다")
+        notes += _ikf.tidy_around_added_notes(score, ctx.get("staff_groups") or {}, score.ink_blobs)   # [v4.81]
         _n_ts = _ikf.drop_tiny_slurs(score, ctx.get("_omr_path"), ctx.get("staff_groups") or {},
                                      getattr(score, "_omr_sheet", 1))                 # [v4.54]
         if _n_ts:

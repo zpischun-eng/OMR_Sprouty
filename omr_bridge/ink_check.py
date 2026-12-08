@@ -815,6 +815,16 @@ def assign_stem_dirs(score, img_bgr, staff_groups, scale=1.0):
             il = (ys[4] - ys[0]) / 4.0
             x, y, w, h = e.src_bbox
             e.stem_dir_img = _stem_dir(gray, (int(x), int(y), int(x + w), int(y + h)), il)
+        # [v4.81] 두 성부가 머리 하나를 함께 쓰는 음(같은 자리, 기둥은 위·아래로 하나씩 — 뭉게구름 4마디):
+        # 그림으로는 두 기둥이 다 보여 둘 다 같은 방향이 된다 → Audiveris가 적은 각자의 기둥 위치로 정한다
+        ns = [e for e in m.elements if e.kind == "note" and e.src_bbox and getattr(e, "src_stem", None)]
+        for i, a in enumerate(ns):
+            for b in ns[i + 1:]:
+                if a.staff_no == b.staff_no and a.voice_no != b.voice_no \
+                        and abs(a.src_bbox[0] - b.src_bbox[0]) <= 3 and abs(a.src_bbox[1] - b.src_bbox[1]) <= 3:
+                    for q in (a, b):
+                        cy = q.src_bbox[1] + q.src_bbox[3] / 2.0
+                        q.stem_dir_img = "up" if (cy - q.src_stem[1]) > (q.src_stem[2] - cy) else "down"
 
 
 def find_graces(score, img_bgr, staff_groups, omr_path=None, scale=1.0, _dbg=None):
@@ -3769,4 +3779,77 @@ def drop_offstaff_rests(score, staff_groups, gray=None):
         else:
             for i, r in sorted(saved, key=lambda t: t[0]):
                 m.elements.insert(i, r)
+    return out
+
+
+def tidy_around_added_notes(score, staff_groups, blobs):
+    """[v4.81] 작은 음표를 채워 넣은 뒤 정리(실사용: 뭉게구름).
+    ① Audiveris가 작은 음의 기둥·꼬리를 다른 기호로 읽은 것 지우기 — 작은 4분음표 기둥을 아래 음의 스타카티시모로
+       (2마디, STACCATISSIMO 0.51), 작은 16분음표 기둥+꼬리를 다음 음의 내림표로(7마디, FLAT 0.37). 그 기호 자리에
+       넣은 음(auto_added)의 머리·기둥이 있으면 기호를 지운다.
+    ② 붓 후보(주황 상자) 정리 — 넣은 음의 머리·기둥·꼬리·점 자리에 남은 덩어리는 이미 설명된 잉크다.
+    반환: 알림 문구 목록. blobs는 제자리에서 고친다."""
+    from score.model import _alter_map
+    out = []
+    n_art = n_acc = 0
+    zones = []                                           # (줄, 보표, x0, y0, x1, y1) — 넣은 음의 기둥·꼬리·점 자리
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        notes = [e for e in m.elements if e.kind == "note" and e.src_bbox and e.staff_no - 1 < len(grp)]
+        added = [e for e in notes if getattr(e, "auto_added", False)]
+        if not added:
+            continue
+        for o in added:
+            il = (grp[o.staff_no - 1][4] - grp[o.staff_no - 1][0]) / 4.0
+            x, y, w, h = o.src_bbox
+            if getattr(o, "stem_dir_img", None) == "down":
+                zones.append((m.system, o.staff_no, x - 0.4 * il, y - 0.3 * il, x + w + 1.3 * il, y + h + 3.8 * il))
+            else:
+                zones.append((m.system, o.staff_no, x - 0.3 * il, y - 3.8 * il, x + w + 1.3 * il, y + h + 0.4 * il))
+        for e in notes:
+            il = (grp[e.staff_no - 1][4] - grp[e.staff_no - 1][0]) / 4.0
+            ex, ey, ew, eh = e.src_bbox
+            ecx, ecy = ex + ew / 2.0, ey + eh / 2.0
+            # ① 아티큘레이션이 넣은 음의 머리·기둥 자리에 있다
+            keep = []
+            for a in (e.articulations or []):
+                if a.get("kind") in ("staccato", "staccatissimo", "tenuto", "accent", "marcato") and "dx" in a:
+                    px, py = ecx + a.get("dx", 0.0), ecy + a.get("dy", 0.0)
+                    if any(o is not e and o.staff_no == e.staff_no
+                           and o.src_bbox[0] - 0.4 * il <= px <= o.src_bbox[0] + o.src_bbox[2] + 0.5 * il
+                           and o.src_bbox[1] - 3.0 * il <= py <= o.src_bbox[1] + o.src_bbox[3] + 0.3 * il
+                           for o in added):
+                        n_art += 1
+                        continue
+                keep.append(a)
+            if len(keep) != len(e.articulations or []):
+                e.articulations = keep
+            # ① 임시표 자리에 넣은 음의 머리가 있다
+            if e.accidental and any(o is not e and o.staff_no == e.staff_no
+                                    and ex - 1.5 * il <= o.src_bbox[0] + o.src_bbox[2] / 2.0 <= ex - 0.25 * il
+                                    and abs((o.src_bbox[1] + o.src_bbox[3] / 2.0) - ecy) <= 1.3 * il for o in added):
+                old = e.alter
+                base = _alter_map(score.key_at(m.number)).get(e.step, 0)
+                e.accidental, e.alter = None, base
+                for o in notes:
+                    if o is not e and (o.src_x or 0) > (e.src_x or 0) and o.staff_no == e.staff_no \
+                            and o.step == e.step and o.octave == e.octave and not o.accidental and o.alter == old:
+                        o.alter = base
+                n_acc += 1
+    if n_art or n_acc:
+        out.append(f"작은 음표의 기둥·꼬리를 다른 기호로 잘못 읽은 {n_art + n_acc}곳을 지웠습니다")
+    # ② 붓 후보 정리
+    if blobs and zones:
+        boxes = [(m.system, e.staff_no, e.src_bbox) for m in score.measures for e in m.elements
+                 if e.kind == "note" and e.src_bbox]
+        def explained(b):
+            x0, y0, x1, y1 = b["box"]
+            cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+            ln, sn = b.get("line"), b.get("staff_no")
+            if b.get("kind") == "head":
+                return any(l_ == ln and s_ == sn and bx - 2 <= cx <= bx + bw + 2 and by - 2 <= cy <= by + bh + 2
+                           for l_, s_, (bx, by, bw, bh) in boxes)
+            return any(l_ == ln and s_ == sn and zx0 <= cx <= zx1 and zy0 <= cy <= zy1
+                       for l_, s_, zx0, zy0, zx1, zy1 in zones)
+        blobs[:] = [b for b in blobs if not explained(b)]
     return out
