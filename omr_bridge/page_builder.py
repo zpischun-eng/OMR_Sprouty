@@ -230,6 +230,9 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                 _ms[i_ + 1].ts_printed = getattr(m_, "ts_printed", None)
                 m_.time_sig_change = None
                 m_.ts_printed = None
+        # [v4.61] 기둥 위 가짜 쉼표는 빠진 음 넣기 전에 지운다(실수 5마디: 가짜 쉼표가 빠진 16분 둘 자리를 메워
+        # 마디가 '맞는' 것처럼 보였다 — 먼저 지워야 빠진 음을 찾아 넣을 수 있다)
+        notes += ik.drop_rests_on_stems(score, groups)                                 # [v4.51] 기둥 위 가짜 쉼표
         notes += ik.recover_dropped_notes(score, blobs, ik._gray(img, up), groups)     # [v3.90]
         notes += ik.recover_arcs(score, ik._gray(img, up), groups)                     # [v4.00] 붙임줄·이음줄
         notes += ik.recover_accidentals(score, ik._gray(img, up), groups)              # [v3.90]
@@ -245,8 +248,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         notes += ik.split_far_unisons(score, blobs)
         notes += ik.apply_orphan_flags(score, omr, sheet)   # [v2.56] 읽은 꼬리를 길이에(4분 → 8분 등)
         notes += ik.fix_durations_by_ink(score, ik._gray(img, up), groups, blobs)   # [v3.62] 머리 속·점 수·꼬리로 길이 확인
-        notes += ik.drop_rests_on_stems(score, groups)                                 # [v4.51] 기둥 위 가짜 쉼표
-        notes += ik.flatten_sequential_voices(score, ik._gray(img, up), groups)  # [v4.50] 앞뒤로 이어지는 두 성부
+        notes += ik.flatten_sequential_voices(score, ik._gray(img, up), groups, blobs)  # [v4.50] 앞뒤로 이어지는 두 성부
+        notes += ik.move_trailing_to_lower_voice(score)                                # [v4.61] 아래 성부 뒷음
         notes += ik.recover_rests(score, ik._gray(img, up), groups)           # [v4.00] 읽히지 않은 쉼표
         # [v2.70 P-1] 숨은 다른 성부 음(머리 반대쪽으로 설명 안 되는 기둥) → 표시 + 그 마디를 '쉼표 생략'으로 봐주지 않음
         hid = ik.find_hidden_voice_stems(score, ik._gray(img, up), groups, ctx.get("barlines"))

@@ -3000,6 +3000,27 @@ def recover_dropped_notes(score, blobs, gray, staff_groups, only=None):
 # 교과서 민요(이어도 사나·밀양아리랑·강원도아리랑·아리랑…)는 박자표를 이렇게 적는다. Audiveris는 숫자는 버리고
 # 아래 음표를 1마디 첫 음으로 읽는다 → 1마디가 넘치고, 박자를 몰라 다른 마디 검사도 틀린다.
 # ---------------------------------------------------------------------------
+def _read_gugak_digit(ink, il):
+    """국악식 박자표 위 숫자(2~16) 읽기 — 맞는 숫자, 또는 확실하지 않으면 None."""
+    from . import brush
+    t = brush._trim(ink) if ink is not None else None
+    if t is None:
+        return None
+    sc = []
+    for n in range(2, 17):
+        best = 0.0
+        for f in (0.85, 0.95, 1.05, 1.15):
+            tt = brush._digits_template(str(n), il * f)
+            if tt is None or not (0.7 <= tt.shape[0] / max(1, t.shape[0]) <= 1.45):
+                continue
+            best = max(best, brush._iou_centered(t, tt))
+        sc.append((best, n))
+    sc.sort(reverse=True)
+    if sc[0][0] >= 0.6 and sc[0][0] - sc[1][0] >= 0.08:
+        return sc[0][1]
+    return None
+
+
 def detect_gugak_time(score, gray, staff_groups):
     """국악식 박자표면 (N, 음표 기본 길이, 점, [박자표로 읽힌 음표들])을, 아니면 None.
     조건: 첫 줄 1마디, 보표마다 맨 앞 요소가 음표이고 그 위(오선 위쪽 절반)에 굵은 숫자 잉크가 있다.
@@ -3049,6 +3070,8 @@ def detect_gugak_time(score, gray, staff_groups):
         if len(cols) < 0.6 * il or len(rows) == 0 or rows[-1] - rows[0] < 1.1 * il:
             return None                                   # 숫자 크기(폭 0.6칸·높이 1.1칸 이상)
         picks.append(first)
+        if len(picks) == 1:
+            digit_ink, digit_il = sub > 0, il
     if not picks:
         return None
     if len({(p.duration_base, bool(p.dotted), bool(getattr(p, "double_dot", False))) for p in picks}) != 1:
@@ -3073,6 +3096,11 @@ def detect_gugak_time(score, gray, staff_groups):
             per[k] = per.get(k, 0.0) + e.quarter_length()
         if per:
             lens[round(max(per.values()) * 8) / 8.0] += 1
+    # [v4.61] 숫자 글자를 먼저 읽는다(옹헤야: 숫자 4인데, 이 단계의 성부가 어지러워 마디 길이 최빈값이 5박으로 나와
+    # 5/4로 정해지고 마디 10개가 '부족'). 글꼴 숫자와 뚜렷하게 맞으면(0.6 이상, 다음 후보보다 0.08 이상) 그 숫자를 쓴다.
+    N_read = _read_gugak_digit(digit_ink, digit_il)
+    if N_read:
+        return N_read, picks[0].duration_base, bool(picks[0].dotted), picks
     if not lens:
         return None
     # 가장 흔한 길이부터, 한 박 음표의 정수 배인 첫 길이(사랑가: 6.5박·6박이 셋씩 — 6박이 4 × 점4분)
@@ -3096,6 +3124,13 @@ def apply_gugak_time(score, det):
         for p in picks:
             if p in m.elements:
                 m.elements.remove(p)
+                # [v4.61] 박자표 숫자를 Audiveris가 쉼표로 읽은 것도 지운다(한오백년 중1: 숫자 12가 8분쉼표로 읽혀 1마디가 넘침)
+                if p.src_bbox:
+                    px, py, pw, ph = p.src_bbox
+                    for r in [e for e in m.elements if e.kind == "rest" and e.src_bbox and e.staff_no == p.staff_no]:
+                        rx, ry, rw, rh = r.src_bbox
+                        if px - 1.2 * pw <= rx + rw / 2.0 <= px + 2.2 * pw and ry + rh / 2.0 < py:
+                            m.elements.remove(r)
     pid = {id(p) for p in picks}
     # [v4.52] 박자표 음표 자리(머리·기둥·점) — 미인식 잉크 찾기(붓 후보)에서 뺀다. 이 음표는 악보에서 지웠으므로
     # 그 잉크(특히 Audiveris가 기둥으로 안 읽은 아래 기둥)가 '원본에만 남은 잉크'로 주황 상자가 되었다.
@@ -3109,12 +3144,19 @@ def apply_gugak_time(score, det):
     score.beats, score.beat_type = beats, beat_type
     score.time_sig_known = True
     score.ts_symbol = f"gugak:{N}:{base}:{1 if dotted else 0}"
+    # [v4.61] 박자표를 몰라 줄마다 짐작해 둔 용량(target_capacity)은 이제 필요 없다(옹헤야 3째 줄: 5박으로 짐작돼
+    # 4박 마디가 '부족'). 국악식 박자표는 곡 전체에 하나뿐이다.
+    cap_ = beats * 4.0 / beat_type
+    for m in score.measures:
+        if m.target_capacity is not None and abs(m.target_capacity - cap_) > 1e-6 and \
+                not getattr(m, "time_sig_change", None):
+            m.target_capacity = None
     first = min(score.measures, key=lambda m: m.number)
     first.ts_printed = (beats, beat_type, score.ts_symbol)
     return beats, beat_type
 
 
-def flatten_sequential_voices(score, gray, staff_groups):
+def flatten_sequential_voices(score, gray, staff_groups, blobs=None):
     """[v4.50] 한 보표의 두 성부가 가로로 겹치지 않고 '앞 성부 다음 뒷 성부'로 이어지면 실은 한 성부다
     (이어도 사나 11마디: Audiveris가 X 머리 일곱을 셋·넷으로 나눠 두 성부로 적고, 둘째 성부의 8분 하나를 4분으로).
     한 줄로 모아 마디가 맞으면 받아들이고, 넘치면 꼬리·빔이 보이는 4분음표 하나를 8분으로 줄여 맞으면 받아들인다.
@@ -3156,6 +3198,14 @@ def flatten_sequential_voices(score, gray, staff_groups):
                             out.append(f"{m.number}마디 4분→8분(꼬리가 있음)")
                             break
                         e.duration_base = 4
+            if not ok and st and st[0] == "under" and blobs:
+                # [v4.61] 한 줄로 모으니 모자라면, Audiveris가 찾고 악보에 안 넣은 머리로 채워 본다(실수 5마디:
+                # E8은 1성부, 나머지는 2성부로 갈렸고 끝의 16분 둘이 빠짐)
+                msg_ = recover_dropped_notes(score, blobs, gray, staff_groups, only=m.number)
+                st = ed.validate(score).get(m.number)
+                ok = bool(msg_) and st and st[0] in ("ok", "anacrusis", "time_change")
+                if ok:
+                    out += msg_
             if ok:
                 out.append(f"{m.number}마디 갈라진 성부를 한 성부로")
             else:
@@ -3496,3 +3546,58 @@ def recover_fermatas(score, gray, staff_groups, _dbg=None):
                     e.fermata = True
                     done += 1
     return [f"Audiveris가 놓친 늘임표 {done}개를 원본에서 찾아 넣었습니다"] if done else []
+
+
+def move_trailing_to_lower_voice(score):
+    """[v4.61] 두 성부 마디에서 아래 성부의 뒷음들이 위 성부로 잘못 붙은 것 옮기기(실사용: 옹헤야 — 메기는소리(위)와
+    받는소리(아래)가 한 오선에 번갈아 나오는데, Audiveris가 받는소리 'G4 A8 G8' 중 G4만 아래 성부로, A8 G8은
+    위 성부로 적어 위 성부가 5박이 됨). 한 보표에 성부가 둘이고 한쪽은 넘치고 다른 쪽은 모자랄 때, 넘치는 성부에서
+    모자란 성부의 첫 음보다 오른쪽에 있고 기둥 방향이 모자란 성부 첫 음과 같은 음들을 옮겨 본다. 마디가 맞을 때만
+    받아들인다(아래 성부 앞쪽 쉼표는 원본이 생략한 것으로 보는 기존 관례가 처리)."""
+    from score import editing as ed
+    out = []
+
+    def stem_down(e):
+        st = getattr(e, "src_stem", None)
+        if not st or not e.src_bbox:
+            return None
+        cy = e.src_bbox[1] + e.src_bbox[3] / 2.0
+        return (st[2] - cy) > (cy - st[1])
+
+    for m in score.measures:
+        st0 = ed.validate(score).get(m.number)
+        if not st0 or st0[0] != "over":
+            continue
+        for sn in sorted({e.staff_no for e in m.elements}):
+            es = [e for e in m.elements if e.staff_no == sn and not e.is_grace and e.src_bbox]
+            vs = sorted({e.voice_no for e in es})
+            if len(vs) != 2:
+                continue
+            cap = ed._capacity_of(score, m)
+            sums = {v: 0.0 for v in vs}
+            for e in es:
+                if e.chord_group != -1 and any(o is not e and o.chord_group == e.chord_group and o.voice_no == e.voice_no
+                                               and id(o) < id(e) for o in es):
+                    continue
+                sums[e.voice_no] += e.quarter_length()
+            over = [v for v in vs if sums[v] > cap + 0.01]
+            under = [v for v in vs if sums[v] < cap - 0.01]
+            if len(over) != 1 or len(under) != 1:
+                continue
+            va, vb = over[0], under[0]
+            b_first = min((e for e in es if e.voice_no == vb), key=lambda e: e.src_bbox[0])
+            dir_b = stem_down(b_first)
+            if b_first.kind != "note" or dir_b is None:
+                continue
+            mv = [e for e in es if e.voice_no == va and e.kind == "note" and e.src_bbox[0] > b_first.src_bbox[0]
+                  and stem_down(e) == dir_b]
+            if not mv:
+                continue
+            for e in mv:
+                e.voice_no = vb
+            if (ed.validate(score).get(m.number) or ("",))[0] in ("ok", "anacrusis", "time_change"):
+                out.append(f"{m.number}마디: 위 성부로 잘못 붙은 아래 성부 음 {len(mv)}개를 옮겼습니다")
+                break
+            for e in mv:
+                e.voice_no = va
+    return out
