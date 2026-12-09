@@ -2597,7 +2597,7 @@ def drop_notes_in_text(score, text_items, staff_groups):
     return n
 
 
-def mark_text_blobs(blobs, text_items, lyric_tokens):
+def mark_text_blobs(blobs, text_items, lyric_tokens, lyric_bands=None):
     """[v4.10] 붓 후보(주황 점선)에서 글자를 뺀다: PDF 글자(코드 이름·제목·이동 기호)와 가사 자리에 있는
     미인식 잉크는 기호가 아니라 글자다 — kind를 "text"로 바꿔 표시에서 제외한다(음표 제안·검산에는 영향 없음).
     글자 층이 없는 그림 악보에서는 아무것도 바꾸지 않는다. 반환: 바꾼 개수."""
@@ -2622,6 +2622,8 @@ def mark_text_blobs(blobs, text_items, lyric_tokens):
             continue
         hw = 0.55 * h * max(1, len(t))
         boxes.append((x - hw, y - 0.3 * h, x + hw, y + 1.3 * h))
+    # [v6.20] 그림에서 찾은 가사 줄 전체(글자층이 없는 가사·AI가 읽는 가사도 — 이어도사나 '노 [를] 저어')
+    boxes += list(lyric_bands or [])
     if not boxes:
         return 0
     n = 0

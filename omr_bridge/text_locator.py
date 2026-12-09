@@ -335,3 +335,51 @@ def page_images(gray, ctx, max_side=1568):
         imgs.append(enc(gray[int(y0):int(y1)]))
         counts.append(len(ss))
     return imgs, counts
+
+
+def lyric_bands(gray, ctx):
+    """[v6.20] 그림에서 찾은 '가사 줄' 상자들 [(x0, y0, x1, y1)] — 글자층이 없어도(그림 가사·스캔) 쓴다.
+    보표 아래, 오선에서 1칸 넘게 떨어진 글자 높이(1~3.5칸)의 줄 가운데 글자 같은 덩어리가 3개 이상인 줄.
+    주황 점선(인식 못 한 잉크)에서 가사를 빼는 데 쓴다 — 글자는 AI 글자 읽기·가사 입력이 맡는다."""
+    ink = (gray < 160).astype(np.uint8)
+    H, W = ink.shape
+    staves = flat_staves(ctx)
+    if not staves:
+        return []
+    sp_all = float(np.median([s["sp"] for s in staves]))
+    txt = text_only(ink, sp_all)
+    out = []
+    for i, st in enumerate(staves):
+        sp = st["sp"]
+        x1 = st["x1"] if st["x1"] else W - 1
+        x0 = max(0, st["x0"])
+        nxt_top = staves[i + 1]["top"] - 0.3 * sp if i + 1 < len(staves) else min(H, st["bot"] + 12 * sp)
+        work = txt[:, x0:x1]
+        for a, b in _bands(work, st["bot"] + 1, nxt_top):
+            if a - st["bot"] <= 1.0 * sp or not _is_text_band(a, b, sp):
+                continue
+            # 글자 줄 판정 — 글자 덩어리(세로 틈으로 묶음, 폭 0.3~2.6칸) 4개 이상이 촘촘히(평균 간격 10칸 이하) 늘어선 줄.
+            # 띄엄띄엄한 코드 이름 줄(D G mp C …)이나 음표 위 점·도돌이 번호는 가사 줄이 아니다(사냥꾼의 합창·황금별).
+            band = work[a:b + 1]
+            cols = band.sum(axis=0) > 0
+            segs = [(p, q) for p, q in _runs(cols, max(2, int(0.25 * sp)))]
+            glyphs, n_ch = [], 0
+            for p, q in segs:
+                # 글자 하나(0.3~2.6칸) 또는 띄어 쓰지 않은 낱말(최대 10칸 — 사랑해의 발음 줄 '운트이히')
+                if not (0.3 * sp <= q - p + 1 <= 10 * sp):
+                    continue
+                ys_ = np.where(band[:, p:q + 1].sum(axis=1) > 0)[0]
+                if len(ys_) and (ys_[-1] - ys_[0] + 1) >= 0.6 * sp:
+                    hh = ys_[-1] - ys_[0] + 1
+                    glyphs.append((p, q, int(ys_[0]), int(ys_[-1])))
+                    n_ch += max(1, int(round((q - p + 1) / max(1.0, 0.9 * hh))))
+            if n_ch < 4 or len(glyphs) < 2:
+                continue
+            span = glyphs[-1][1] - glyphs[0][0]
+            if span / float(max(1, n_ch - 1)) > 10 * sp:
+                continue
+            # 줄 전체가 아니라 글자 덩어리 자리만(글자 사이의 기호는 남긴다)
+            for p, q, y0_, y1_ in glyphs:
+                out.append((float(x0 + p - 0.3 * sp), float(a + y0_ - 0.3 * sp),
+                            float(x0 + q + 0.3 * sp), float(a + y1_ + 0.3 * sp)))
+    return out

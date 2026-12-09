@@ -324,8 +324,13 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         if rest:
             notes.append(f"인식되지 않은 음표 {len(rest)}개를 찾아 주황색 '제안 음표'로 표시했습니다 — "
                          "클릭한 뒤 Enter로 넣기, Delete로 무시: " + ", ".join(q["text"] for q in rest))
+        try:                                                # [v6.20] 그림에서 찾은 가사 줄
+            from omr_bridge import text_locator as _tl
+            _lb = _tl.lyric_bands(ik._gray(img, up), ctx)
+        except Exception:
+            _lb = []
         ik.mark_text_blobs(blobs, list(ctx.get("text_items") or []) + list(ctx.get("header_items") or []),
-                           ctx.get("lyric_tokens"))        # [v4.10] 글자 자리는 붓 후보에서 뺀다
+                           ctx.get("lyric_tokens"), _lb)    # [v4.10] 글자 자리는 붓 후보에서 뺀다
         other = [b for b in blobs if b["kind"] not in ("head", "text") and b.get("measure") is not None]
         if other:
             notes.append(f"그 밖에 인식되지 않은 기호로 보이는 곳 {len(other)}군데를 원본에 주황 점선으로 "
