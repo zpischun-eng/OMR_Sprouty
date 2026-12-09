@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "6.13"
+APP_VERSION = "6.14"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -1861,7 +1861,11 @@ class SongInfoDialog(QDialog):
     채워지고, 이미지(스캔) 입력은 여기서 직접 적는다. 비워 두면 그 항목은 표시하지 않는다.
     [v2.25] 작사/작곡은 '/'로 나누면 원본처럼 여러 줄로, 빠르기말에는 음표(♩ 등)를 넣는 목록."""
 
-    def __init__(self, parent=None, title="", credit="", tempo="", meter=(4, 4), ai_kinds=()):
+    # [v6.14] 가사 글꼴: 내부 키 → 화면 문구
+    LYRIC_FONTS = (("auto", "원본 따라(자동)"), ("myeongjo", "명조"), ("gothic", "고딕"))
+
+    def __init__(self, parent=None, title="", credit="", tempo="", meter=(4, 4), ai_kinds=(),
+                 lyric_font="auto", lyric_font_auto=None):
         super().__init__(parent)
         self.setWindowTitle("곡 정보")
         _ai = lambda k: ("  <span style='color:#2f6fde'>● AI가 읽음 — 확인해 주세요</span>" if k in ai_kinds else "")
@@ -1893,6 +1897,16 @@ class SongInfoDialog(QDialog):
         row.addWidget(self.note_combo)
         v.addLayout(row)
         v.addWidget(self.ed_tempo)
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel("가사 글꼴"))
+        row2.addStretch(1)
+        self.lf_combo = QComboBox()
+        auto_name = dict(self.LYRIC_FONTS).get(lyric_font_auto or "gothic", "고딕")
+        for key, label in self.LYRIC_FONTS:
+            self.lf_combo.addItem(label + (f" — {auto_name}" if key == "auto" else ""), key)
+        self.lf_combo.setCurrentIndex(max(0, self.lf_combo.findData(lyric_font or "auto")))
+        row2.addWidget(self.lf_combo)
+        v.addLayout(row2)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText("적용")
         bb.button(QDialogButtonBox.Cancel).setText("취소")
@@ -1916,6 +1930,9 @@ class SongInfoDialog(QDialog):
     def values(self):
         return (self.ed_title.text().strip(), self.ed_credit.text().strip(),
                 self.ed_tempo.text().strip())
+
+    def lyric_font(self):
+        return self.lf_combo.currentData() or "auto"
 
 
 class TransposeDialog(QDialog):
@@ -4538,12 +4555,18 @@ class ScoreEditorWindow(QMainWindow):
         dlg = SongInfoDialog(self, title=titles[0]["text"] if titles else "",
                              credit=" / ".join(it["text"] for it in credits),
                              tempo=tempos[0]["text"] if tempos else "", meter=meter,
-                             ai_kinds={it["kind"] for it in self.header_items if it.get("src") == "ai"})
+                             ai_kinds={it["kind"] for it in self.header_items if it.get("src") == "ai"},
+                             lyric_font=(getattr(self.score, "engrave", None) or {}).get("lyric_font_user", "auto"),
+                             lyric_font_auto=(getattr(self.score, "engrave", None) or {}).get("lyric_font"))
         if dlg.exec() != QDialog.Accepted:
             return
         for it in self.header_items:                  # [v6.00] 확인(적용)한 값은 더는 'AI가 읽음'으로 표시하지 않는다
             it.pop("src", None)
         title, credit, tempo = dlg.values()
+        if not isinstance(getattr(self.score, "engrave", None), dict):     # [v6.14] 가사 글꼴 선택
+            from score.engrave import DEFAULT as _EDEF
+            self.score.engrave = dict(_EDEF)
+        self.score.engrave["lyric_font_user"] = dlg.lyric_font()
         top = self.by_sys[0][0]
         il = self.by_sys[0][1] - self.by_sys[0][0]
         img1 = self._book_job.page_image(1) if getattr(self, "_book_job", None) is not None else self.original_bgr

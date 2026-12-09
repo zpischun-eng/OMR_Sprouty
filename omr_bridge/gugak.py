@@ -109,6 +109,20 @@ def find_layout(gray, staff_groups, staff_left, f=1.0):
                     if len(thick) >= max(3, 0.2 * il):
                         info["bracket"] = (xa + (min(thick) + max(thick)) / 2.0, float(top), float(top + best[1]),
                                            float(max(thick) - min(thick) + 1))
+        # [v6.14] 줄 머리 세로선: 노래 오선 왼쪽 끝에서 아래 타악기 한 줄까지 이어지는 가는 선(몽금포타령 —
+        #   편집 화면에서 빠져 있었다). 오선 아래~타악기 줄 사이가 거의 다 잉크인 세로 열을 찾는다.
+        info["sysline"] = None
+        if xl is not None and info["perc"]:
+            py = float(info["perc"][0])
+            a_, b_ = int(bot + 0.3 * il), int(py - 0.3 * il)
+            if b_ > a_:
+                best = None
+                for c in range(int(max(0, xl - 0.6 * il)), int(min(W, xl + 0.6 * il)) + 1):
+                    fr = float(ink[a_:b_, c].mean())
+                    if best is None or fr > best[1]:
+                        best = (c, fr)
+                if best and best[1] > 0.92:
+                    info["sysline"] = (float(best[0]), float(top), py)
         if info["perc"] or info["boxes"]:
             out.append(info)
     return out
@@ -275,12 +289,15 @@ def attach(score, img, ctx, up=1.0):
     if not infos:
         return []
     score.janggu_boxes, score.long_brackets, score.perc = [], [], []
+    score.system_lines = []
     score.extra_scale = 1.0 / f                        # 그림 픽셀 → Audiveris 좌표(레이아웃이 sx·sy를 곱한다)
     for info in infos:
         if info["boxes"]:
             score.janggu_boxes += read_boxes(gray, info)
         if info["bracket"]:
             score.long_brackets.append(info["bracket"])
+        if info.get("sysline"):
+            score.system_lines.append(info["sysline"])
     if score.janggu_boxes:
         notes.append(f"장구 장단 네모 칸 {len(score.janggu_boxes)}개를 읽어 그렸습니다")
     for info in infos:

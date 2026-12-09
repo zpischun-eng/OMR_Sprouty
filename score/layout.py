@@ -835,6 +835,7 @@ def _attach_gugak(layout, score, sx, sy):
     layout.extra_k = (sx * ek, sy * ek)
     layout.janggu_boxes = list(getattr(score, "janggu_boxes", None) or [])
     layout.long_brackets = list(getattr(score, "long_brackets", None) or [])
+    layout.system_lines = list(getattr(score, "system_lines", None) or [])
     layout.sub_layouts = []
     for p in (getattr(score, "perc", None) or []):
         try:

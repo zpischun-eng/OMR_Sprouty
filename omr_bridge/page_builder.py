@@ -412,6 +412,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         from score import engrave as _eng
         from omr_bridge import ink_check as _ik2
         score.engrave = _eng.measure(_ik2._gray(img, ctx.get("_upscale_factor") or 1.0), ctx)
+        if ctx.get("hangul_font"):
+            score.engrave["lyric_font"] = ctx["hangul_font"]          # [v6.14] 가사 글꼴 갈래(명조·고딕)
     except Exception:
         pass
     return PageModel(

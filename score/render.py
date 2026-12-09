@@ -608,8 +608,13 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                     d.line([X(ly["x"]) - hw, yy, X(ly["x"]) + hw, yy], fill=INK,
                            width=max(2, int(round(ly["h"] * F * 0.07))))
                 elif ly.get("text"):
+                    # [v6.14] 원본 가사 글꼴이 명조면 명조로(PDF 글꼴 이름으로 판별 — 몽금포타령은 SD명조)
+                    _lk = _ENG.get("lyric_font_user") or "auto"
+                    if _lk == "auto":
+                        _lk = _ENG.get("lyric_font") or "gothic"
+                    _lf = _font_header if _lk == "myeongjo" else _font_ko
                     d.text((X(ly["x"]), Y(ly["y"] - lyric_y_off)), ly["text"], fill=INK,
-                           font=_font_ko(ly["h"] * F / KO_GLYPH_HEIGHT_RATIO), anchor="mm")
+                           font=_lf(ly["h"] * F / KO_GLYPH_HEIGHT_RATIO), anchor="mm")
 
     # [유령 요소 표시 — 실사용 검증 후] Audiveris가 단선율 악보에서 실제로는
     # 없는 쉼표를 보조 성부(voice 2 등)에 혼자 만들어 같은 위치의 음표와
@@ -728,7 +733,8 @@ def _draw_gugak_extras(img, layout, orig_w, orig_h, F, ss, left_margin):
     subs = getattr(layout, "sub_layouts", None) or []
     boxes = getattr(layout, "janggu_boxes", None) or []
     brs = getattr(layout, "long_brackets", None) or []
-    if not (subs or boxes or brs):
+    sls = getattr(layout, "system_lines", None) or []
+    if not (subs or boxes or brs or sls):
         return img
     from PIL import ImageChops
     kx, ky = getattr(layout, "extra_k", (1.0, 1.0))
@@ -783,6 +789,9 @@ def _draw_gugak_extras(img, layout, orig_w, orig_h, F, ss, left_margin):
                 reg = img.crop((px, py, px + tw, py + th))
                 img.paste(ImageChops.darker(reg, piece), (px, py))
                 d = ImageDraw.Draw(img)
+    for (sx_, y0, y1) in sls:                          # [v6.14] 줄 머리 세로선(노래 오선 → 타악기 줄)
+        _bg = int(_ENG.get("bar_gray", 17))
+        d.line([X(sx_), Y(y0), X(sx_), Y(y1)], fill=(_bg, _bg, _bg), width=_ew("bar", ss, 1))
     for (bx, y0, y1, th) in brs:
         bw = max(3, int(round(th * kx * F)))
         xb = X(bx)

@@ -502,3 +502,60 @@ def extract_time_signatures(pdf_path, page_index, dpi, crop_x0, crop_y0):
         out.append({"beats": beats, "beat_type": bt, "x0": min(a["x0"], b["x0"]), "x1": max(a["x1"], b["x1"]),
                     "y0": a["y0"], "y1": b["y1"]})
     return out
+
+
+_SERIF_PAT = ("myeongjo", "myungjo", "batang", "serif", "sinmyeong", "shinmyeong", "mj", "명조", "바탕", "궁서", "gungsuh")
+_SANS_PAT = ("gothic", "dotum", "gulim", "malgun", "sans", "nanumbarun", "go", "고딕", "돋움", "굴림")
+
+
+def hangul_font_style(pdf_path, page_index, dpi=None, crop_y0=0.0, staff_top=None):
+    """[v6.14] 가사 글꼴이 명조('myeongjo')인지 고딕('gothic')인지. 모르면 None.
+    첫 오선보다 아래에 있는 한글 글자(가사·악보 안 글자)의 글꼴 이름만 센다 — 제목·작사·작곡은 다른 글꼴인
+    경우가 많다(대니 보이: 위쪽은 명조, 가사는 고딕). 아래쪽 한글 글자가 없으면(가사가 그림 — 몽금포타령)
+    페이지 전체 한글 글자로 짐작한다."""
+    import ctypes
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as raw
+    pdf = pdfium.PdfDocument(pdf_path)
+    page = pdf[page_index]
+    tp = page.get_textpage()
+    page_h = page.get_size()[1]
+    scale = (dpi or 72.0) / 72.0
+    below = {"myeongjo": 0, "gothic": 0}
+    allc = {"myeongjo": 0, "gothic": 0}
+    cache = {}
+    for i in range(tp.count_chars()):
+        ch = tp.get_text_range(i, 1)
+        if not ch or not _is_hangul(ch):
+            continue
+        n = raw.FPDFText_GetFontInfo(tp.raw, i, None, 0, None)
+        if n <= 0:
+            continue
+        buf = ctypes.create_string_buffer(n)
+        raw.FPDFText_GetFontInfo(tp.raw, i, buf, n, None)
+        name = buf.value.decode("latin1", "replace")
+        if name not in cache:
+            low = name.split("+")[-1].lower()
+            style = None
+            if any(k in low for k in ("myeongjo", "myungjo", "batang", "serif", "sinmyeong", "shinmyeong", "gungsuh")) \
+                    or any(k in name for k in ("명조", "바탕", "궁서")):
+                style = "myeongjo"
+            elif any(k in low for k in ("gothic", "dotum", "gulim", "malgun", "sans")) or \
+                    any(k in name for k in ("고딕", "돋움", "굴림")):
+                style = "gothic"
+            cache[name] = style
+        st = cache[name]
+        if not st:
+            continue
+        allc[st] += 1
+        if staff_top is not None:
+            try:
+                _l, _b, _r, t = tp.get_charbox(i, loose=False)
+                if (page_h - t) * scale - crop_y0 > staff_top:
+                    below[st] += 1
+            except Exception:
+                pass
+    for cnt in (below, allc):
+        if any(cnt.values()):
+            return max(cnt, key=cnt.get)
+    return None

@@ -108,6 +108,9 @@ def place_lyrics(work, band, syl, sp):
         if gap == base:
             first = raw
     boxes = found if found is not None else first
+    label = _split_label(work, boxes, syl) if status != ST_MISMATCH else None
+    if label is not None:
+        boxes = [label[1]] + boxes[1:]
     if status != ST_MISMATCH:
         # 너비 확인: 붙임표가 아닌 음절 덩어리는 글자 높이의 0.25~2.6배(낱말이면 글자 수만큼)
         hgt = float(np.median([bx[3] - bx[1] + 1 for bx in boxes if True])) if boxes else 1.0
@@ -118,7 +121,36 @@ def place_lyrics(work, band, syl, sp):
             if t not in _DASHES and not (0.25 * hgt <= w <= max(2.6, 1.1 * n) * hgt):
                 status = ST_MISMATCH
                 break
-    return boxes, status
+    return boxes, status, (label[0] if label is not None else None)
+
+
+def _split_label(work, boxes, syl):
+    """[v6.14] 줄 맨 앞 덩어리에 절 번호("1.", "2.")가 붙어 있으면 떼어 낸다(몽금포타령: '2.갈'이 한 덩어리라
+    너비 검사에서 떨어져 2절 첫 줄이 빠졌다). 반환: (번호 상자, 음절 상자) 또는 None."""
+    if len(boxes) < 3 or not syl or syl[0] in _DASHES:
+        return None
+    ws = sorted(b[2] - b[0] + 1 for b, t in zip(boxes[1:], syl[1:]) if t not in _DASHES)
+    if not ws:
+        return None
+    med = ws[len(ws) // 2]
+    x0, y0, x1, y1 = boxes[0]
+    if x1 - x0 + 1 < 1.5 * med:
+        return None
+    cols = work[y0:y1 + 1, x0:x1 + 1].sum(axis=0) > 0
+    segs = _runs(cols, 1)
+    best = None
+    for i in range(len(segs) - 1):
+        cut_l, cut_r = segs[i][1], segs[i + 1][0]
+        right_w = x1 - (x0 + cut_r) + 1
+        left_w = cut_l + 1
+        if left_w <= 1.0 * med and 0.6 * med <= right_w <= 1.4 * med:
+            gap = cut_r - cut_l
+            if best is None or gap > best[0]:
+                best = (gap, cut_l, cut_r)
+    if best is None:
+        return None
+    _g, cl, cr = best
+    return (_box(work, y0, y1, x0, x0 + cl), _box(work, y0, y1, x0 + cr, x1))
 
 
 def _glyph_len(chord):
@@ -220,14 +252,15 @@ def locate(gray, ctx, data, il, known_boxes=()):
                 res = []
                 for vi, syl in enumerate(verses):
                     if s0 + vi >= len(bands):
-                        res.append((None, [], ST_NOTFOUND))
+                        res.append((None, [], ST_NOTFOUND, None))
                         continue
-                    boxes, stt = place_lyrics(work, bands[s0 + vi], syl, sp)
-                    res.append((bands[s0 + vi], boxes, stt))
+                    boxes, stt, lab = place_lyrics(work, bands[s0 + vi], syl, sp)
+                    res.append((bands[s0 + vi], boxes, stt, lab))
                 score_ = sum(1 for r in res if r[2] in (ST_OK, ST_ADJUSTED))
                 if best is None or score_ > best[0]:
                     best = (score_, res)
-            for vi, (band, boxes, stt) in enumerate(best[1]):
+            labels = [str(t).strip() for t in (d.get("verse_labels") or []) if str(t).strip()]
+            for vi, (band, boxes, stt, lab) in enumerate(best[1]):
                 syl = verses[vi]
                 rows.append(dict(line=st["line"], staff=st["sn"], kind="lyrics", row=vi, status=stt,
                                  n_found=len(boxes), n_ai=len(syl), texts=syl, band=band))
@@ -238,7 +271,11 @@ def locate(gray, ctx, data, il, known_boxes=()):
                 full = [bx for bx, t in zip(boxes, syl) if t not in _DASHES] or boxes
                 y_a, y_b = float(np.median([bx[1] for bx in full])), float(np.median([bx[3] for bx in full]))
                 cy, h = (y_a + y_b) / 2.0, y_b - y_a + 1
-                for (bx0, by0, bx1, by1), t in zip(boxes, syl):
+                for k_, ((bx0, by0, bx1, by1), t) in enumerate(zip(boxes, syl)):
+                    if k_ == 0 and lab is not None:
+                        # 절 번호: PDF 글자 경로와 같이 '1.장' 한 토큰으로(원본과 같은 자리·모양으로 그려진다)
+                        num = labels[vi] if vi < len(labels) else f"{vi + 1}."
+                        t, bx0 = num + t, min(bx0, lab[0])
                     tk = {"text": t, "x": (bx0 + bx1) / 2.0, "y": cy, "h": h,
                           "line": st["line"], "staff": st["sn"], "row": vi, "src": "ai"}
                     if t in _DASHES:

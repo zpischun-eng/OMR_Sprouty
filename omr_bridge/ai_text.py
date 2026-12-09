@@ -282,6 +282,8 @@ TOOL = {
                         "properties": {
                             "chords": {"type": "array", "items": _STR},
                             "lyrics": {"type": "array", "items": {"type": "array", "items": _STR}},
+                            "verse_labels": {"type": "array", "items": _STR,
+                                             "description": "verse numbers printed before each lyric line, e.g. ['1.', '2.']"},
                             "other_texts": {"type": "array", "items": {
                                 "type": "object", "properties": {"text": _STR, "role": _STR}}},
                         }}},
@@ -302,7 +304,8 @@ of that system, top to bottom (exactly the staff count given above; use empty li
   - lyrics: the lyric lines printed BELOW that staff, one array per verse line (top line first). \
 Each array lists the syllables left to right. Korean: one Hangul syllable block per item. \
 Other languages: one printed syllable per item, keeping a trailing hyphen ("Hap-", "py"). \
-A printed extension dash or line counts as its own item "–". Skip verse numbers ("1.", "2)").
+A printed extension dash or line counts as its own item "–". Verse numbers ("1.", "2)") are not syllables: \
+leave them out of lyrics and list them in verse_labels instead (one per lyric line, same order; empty list if none).
   - chords: the chord symbols printed ABOVE that staff, left to right, exactly as printed but in plain \
 ASCII (use # and b for sharps/flats, e.g. "F#m7", "BbM7", "G/B", "Csus4", "C#dim"). No measure numbers, \
 no rehearsal letters, no dynamics, no "N.C.".

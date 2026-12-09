@@ -213,6 +213,15 @@ def attach_pdf_text(ctx, pdf_meta, pdf_page_warnings):
                 ctx["staves"][1] - ctx["staves"][0])
         except Exception:
             ctx["header_items"] = []   # 곡 정보는 부가 기능 — 실패해도 인식 결과는 정상 제공
+    # [v6.14] 한글 글꼴(명조·고딕) — 가사를 원본과 같은 갈래의 글꼴로 그리려고
+    ctx["hangul_font"] = None
+    if pdf_meta:
+        try:
+            from omr_bridge.pdf_header import hangul_font_style
+            ctx["hangul_font"] = hangul_font_style(pdf_meta["pdf"], pdf_meta["page"], pdf_meta["dpi"],
+                                                   pdf_meta["y0"], ctx["staves"][0] if ctx["staves"] else None)
+        except Exception:
+            ctx["hangul_font"] = None
     # [가사 — PDF 인식분만] 각 시스템(줄) 오선 아래 글자를 절별 토큰으로 뽑는다.
     # 음표에 붙이는 일은 Score가 만들어진 뒤 편집기에서 한다(model.attach_lyrics).
     # [v3.80] 박자표: 악보 글꼴로 찍힌 숫자가 글자 층에 있으면 그대로 읽는다(그림 인식보다 정확)
