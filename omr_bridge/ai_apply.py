@@ -103,6 +103,9 @@ def header_from_info(gray, ctx, il, info, existing):
     return out
 
 
+last_keys = {}                   # [v6.40] {쪽: 저장분 키} — 지금 연 악보의 AI 저장분('AI로 다시 읽기'가 지운다)
+
+
 def run(score, img, ctx, il, sheet=1, has_pdf_chords=False):
     """한 페이지에 AI 글자를 적용. 반환: dict(chord_items, header_items, notes, report) 또는 None(AI 안 씀)."""
     if not ai_text.settings().get("enabled", True):
@@ -116,12 +119,16 @@ def run(score, img, ctx, il, sheet=1, has_pdf_chords=False):
     if not counts:
         return None
     key = ai_text.cache_key([imgs[0], repr(counts).encode("ascii")])
+    if sheet == 1:
+        last_keys.clear()
+    last_keys[sheet] = key
     data = ai_text.cache_get(key)
     job = ai_text.JOB_CACHED
     if data is None:
         import os
         import threading
-        if ai_text.no_requests or not ai_text.settings().get("auto", True) or not ai_text.api_key():
+        if ai_text.no_requests or not (ai_text.settings().get("auto", True) or ai_text.force_next) \
+                or not ai_text.api_key():
             return None
         if threading.current_thread() is threading.main_thread() and not os.environ.get("SPROUTY_AI_SYNC"):
             if ctx.get("_ai_error"):                   # 뒤에서 미리 물었다가 실패 — 이유를 '정보'에 남긴다
@@ -207,7 +214,7 @@ def prefetch(doc, sheet=1):
     """작업 스레드에서 미리 AI에 물어 저장분에 넣어 둔다(한 페이지 악보: 화면 스레드의 build_page는 저장분만 쓴다)."""
     try:
         if (ai_text.no_requests or not ai_text.settings().get("enabled", True)
-                or not ai_text.settings().get("auto", True) or not ai_text.api_key()
+                or not (ai_text.settings().get("auto", True) or ai_text.force_next) or not ai_text.api_key()
                 or ai_text.state().get("availability") in (ai_text.AV_INVALID, ai_text.AV_UNREACHABLE)):
             return
         from omr_bridge import ink_check as ik

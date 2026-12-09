@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "6.30"
+APP_VERSION = "6.40"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -2245,6 +2245,7 @@ class BottomEditBar(QFrame):
     articulationRequested = Signal(str)  # [v2.20] 아티큘레이션 종류(내부 키)
     graceRequested = Signal()            # [v2.21] 앞꾸밈음 넣기
     lyricsFillRequested = Signal()       # [v3.10] 가사 흘려 넣기
+    aiLyricsRequested = Signal()         # [v6.40] AI로 가사 다시 읽기
     beamGroupCycleRequested = Signal()  # [UI 재구성] 8→16→32→8... 순환 토글
     bondToggleRequested = Signal()
     dynamicActionRequested = Signal(str)   # [셈여림] 내부 키(pp…/cresc/decresc/clear/clear_auto)
@@ -2432,7 +2433,8 @@ class BottomEditBar(QFrame):
                 b.setText("")
                 b.setIcon(ic)
         self.lyrics_btn = flat_button("가사", tip=tip("lyrics", HC.tip("lyrics_shift").replace("<qt>", "").replace("</qt>", "")))
-        self.lyrics_btn.clicked.connect(self.lyricsFillRequested.emit)
+        self.lyrics_btn.clicked.connect(self._on_lyrics_btn)
+        self._ai_lyrics = False                       # [v6.40] AI 글자 읽기가 준비되면 '가사'는 고르는 메뉴
         action_btns = [note_rest_btn, delete_btn, self.insert_before_btn, self.insert_btn, self.grace_btn,
                        self.lyrics_btn]
         for b in action_btns:
@@ -2446,6 +2448,31 @@ class BottomEditBar(QFrame):
         outer.addStretch(1)
         outer.addLayout(groups, 0)
         outer.addStretch(1)
+
+    def set_ai_lyrics(self, on):
+        """[v6.40] AI 글자 읽기가 쓸 수 있으면 '가사' 단추가 'AI로 다시 읽기 / 직접 넣기' 메뉴를 연다."""
+        self._ai_lyrics = bool(on)
+        shift = HC.tip("lyrics_shift").replace("<qt>", "").replace("</qt>", "")
+        if on:
+            shift = "누르면 'AI로 가사 다시 읽기'와 '가사 직접 넣기' 중에서 고릅니다.<br>" + shift
+        self.lyrics_btn.setToolTip(HC.tip("lyrics", shift))
+
+    def _on_lyrics_btn(self):
+        if not self._ai_lyrics:
+            self.lyricsFillRequested.emit()
+            return
+        menu = QMenu(self.lyrics_btn)
+        a_ai = menu.addAction("AI로 가사 다시 읽기")
+        a_ai.setToolTip("원본 그림을 AI에게 다시 보내 가사·코드를 새로 읽습니다")
+        a_fill = menu.addAction("가사 직접 넣기  (L)")
+        menu.addSeparator()
+        hint = menu.addAction("한 칸 밀기·당기기: Alt+→ / Alt+←")
+        hint.setEnabled(False)
+        act = menu.exec(self.lyrics_btn.mapToGlobal(self.lyrics_btn.rect().bottomLeft()))
+        if act is a_ai:
+            self.aiLyricsRequested.emit()
+        elif act is a_fill:
+            self.lyricsFillRequested.emit()
 
     # 선택 상태를 버튼(체크 표시)에 반영
     def set_dyn_context(self, n_selected: int, can_hairpin: bool):
@@ -2919,6 +2946,7 @@ class ScoreEditorWindow(QMainWindow):
         bar.articulationRequested.connect(self._toggle_articulation)
         bar.graceRequested.connect(self._add_grace)
         bar.lyricsFillRequested.connect(self._lyrics_fill)
+        bar.aiLyricsRequested.connect(self._ai_lyrics_reread)
         bar.beamGroupCycleRequested.connect(self._edit_group_cycle)
         bar.bondToggleRequested.connect(self._toggle_bond)
         bar.dynamicActionRequested.connect(self._dynamic_action)
@@ -3146,6 +3174,11 @@ class ScoreEditorWindow(QMainWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def _on_load_finished(self, path, doc, tb):
+        try:
+            from omr_bridge import ai_text as _at
+            _at.force_next = False                     # [v6.40] 'AI로 다시 읽기'는 한 번만
+        except Exception:
+            pass
         self._load_timer.stop()
         if hasattr(self, "_busy"):
             self._busy.stop()
@@ -4367,6 +4400,14 @@ class ScoreEditorWindow(QMainWindow):
                 tip = f"{text}: {st['detail']}"            # [v6.13] 서버가 알려 준 이유
         else:
             key, text, tip = av, ai_text.label("av." + av), ai_text.label("tip." + av)
+        try:                                           # [v6.40] '가사' 단추: AI가 쓸 수 있으면 고르는 메뉴로
+            ok_ai = (av == ai_text.AV_READY and ai_text.settings().get("enabled", True)
+                     and bool(ai_text.api_key()))
+            for bar_ in self.findChildren(QWidget):
+                if hasattr(bar_, "set_ai_lyrics"):
+                    bar_.set_ai_lyrics(ok_ai)
+        except Exception:
+            pass
         self.ai_badge.setText("● " + text)
         self.ai_badge.setToolTip(tip + "\n(누르면 AI 글자 읽기 설정)")
         self.ai_badge.setStyleSheet(
@@ -5874,6 +5915,31 @@ class ScoreEditorWindow(QMainWindow):
             if t:
                 out.append(t)
         return "\n".join(out)
+
+    def _ai_lyrics_reread(self):
+        """[v6.40] 가사 → AI로 다시 읽기: 이 악보의 AI 저장분을 지우고 다시 불러온다(악보 인식은 저장분 그대로라
+        금방 열린다). 저장하지 않은 편집이 있으면 먼저 묻는다(_confirm_discard)."""
+        from omr_bridge import ai_text, ai_apply
+        path = getattr(self, "_source_path", None)
+        if not path or self.score is None:
+            self._set_status("AI로 가사 다시 읽기: 먼저 악보를 여세요")
+            return
+        if QMessageBox.question(
+                self, "AI로 가사 다시 읽기",
+                "원본 그림을 AI에게 다시 보내 가사·코드를 새로 읽고 악보를 다시 불러옵니다.\n"
+                "지금 화면에서 고친 내용은 다시 불러올 때 사라집니다(저장한 프로젝트 파일은 그대로).\n\n계속할까요?"
+        ) != QMessageBox.Yes:
+            return
+        for k in list(ai_apply.last_keys.values()):
+            ai_text.cache_drop(k)
+        ai_text.force_next = True
+        self._dirty = False                            # 위에서 이미 물었다
+        prev = getattr(self, "_ask_resume_enabled", True)
+        self._ask_resume_enabled = False
+        try:
+            self.load_image(path)
+        finally:
+            self._ask_resume_enabled = prev
 
     def _lyrics_fill(self):
         """[v3.10] L: 고른 음부터 붙여 넣은 가사를 차례로."""

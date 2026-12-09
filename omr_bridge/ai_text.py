@@ -61,6 +61,7 @@ _settings = None
 _key = None                      # 풀린 키(메모리에만)
 _state = {"availability": None, "job": JOB_IDLE, "detail": ""}
 _listeners = []
+force_next = False               # [v6.40] '가사 → AI로 다시 읽기': 자동 읽기가 꺼져 있어도 이번 한 번은 묻는다
 no_requests = False              # True면 저장분만 쓴다(일괄 검증 — 수백 곡을 한꺼번에 API로 보내지 않는다)
 
 
@@ -221,6 +222,14 @@ def cache_get(key: str):
         return d if d.get("schema") == SCHEMA else None
     except Exception:
         return None
+
+
+def cache_drop(key: str):
+    """[v6.40] 저장분 하나를 지운다('AI로 다시 읽기')."""
+    try:
+        (_cache_dir() / f"{key}.json").unlink()
+    except Exception:
+        pass
 
 
 def cache_put(key: str, data: dict):
