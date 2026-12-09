@@ -7,6 +7,15 @@
 # ---------------------------------------------------------------------------
 import numpy as np
 
+
+def _ccs(img, conn=8, *a, **k):
+    """[v6.30] 빈 그림이면 cv2가 죽으므로 '덩어리 없음'을 돌려준다."""
+    import numpy as _np, cv2 as _cv2
+    if img is None or img.size == 0 or img.shape[0] < 1 or img.shape[1] < 1:
+        return 1, _np.zeros((0, 0), _np.int32), _np.zeros((1, 5), _np.int32), _np.zeros((1, 2), _np.float64)
+    return _cv2.connectedComponentsWithStats(_np.ascontiguousarray(img), conn, *a, **k)
+
+
 # 기본값: 표준 악보 조판 굵기보다 살짝 가늘게(SMuFL 권장 오선 0.13·기둥 0.12 — 교과서·성가 PDF는 더 가늘다)
 DEFAULT = dict(staff=0.07, staff_gray=60, stem=0.10, bar=0.12, bar_gray=17, ledger=0.11)
 LIMITS = dict(staff=(0.035, 0.13), staff_gray=(17, 120), bar_gray=(17, 120), stem=(0.065, 0.15), bar=(0.07, 0.18),
@@ -84,7 +93,7 @@ def measure(gray, ctx):
         ink = (g < 140).astype(np.uint8)
         k = cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(3, int(2.6 * sp))))
         v = cv2.morphologyEx(ink, cv2.MORPH_OPEN, k)
-        n, lab, stats, _ = cv2.connectedComponentsWithStats(v, connectivity=8)
+        n, lab, stats, _ = _ccs(v, connectivity=8)
         stems, barw = [], []
         for i in range(1, n):
             x, y, w, h, area = stats[i]

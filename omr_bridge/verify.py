@@ -29,6 +29,15 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+
+def _ccs(img, conn=8, *a, **k):
+    """[v6.30] 빈 그림이면 cv2가 죽으므로 '덩어리 없음'을 돌려준다."""
+    import numpy as _np, cv2 as _cv2
+    if img is None or img.size == 0 or img.shape[0] < 1 or img.shape[1] < 1:
+        return 1, _np.zeros((0, 0), _np.int32), _np.zeros((1, 5), _np.int32), _np.zeros((1, 2), _np.float64)
+    return _cv2.connectedComponentsWithStats(_np.ascontiguousarray(img), conn, *a, **k)
+
+
 EXTS = (".pdf", ".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff")
 VERIFY_VERSION = "4"                    # 비교 방법이 바뀌면 올린다(예전 items 결과를 다시 계산)
 GOOD = ("ok", "anacrusis", "time_change")
@@ -257,7 +266,7 @@ def _find_text(miss, staves, il):
     """원본에만 있는 잉크 중 '글자 줄'로 보이는 것(부울 마스크).
     오선 밖(위아래 0.6칸 여유)에 있고, 글자만 한 조각(높이 0.5~3칸)이 같은 높이에 5개 이상 늘어서 있으면 글자 줄."""
     h, w = miss.shape
-    n, lab, st, cen = cv2.connectedComponentsWithStats(miss.astype(np.uint8), 8)
+    n, lab, st, cen = _ccs(miss.astype(np.uint8), 8)
     cand = []
     for j in range(1, n):
         x, y, cw, ch, a = st[j]
@@ -299,7 +308,7 @@ def _text_bands(ink, staves, il):
     """잉크에서 글자 줄 띠(부울 마스크). 오선 밖에서 글자만 한 조각이 같은 높이에 5개 이상, 6칸 넘게 늘어서 있고
     속이 덜 찬(음표 머리처럼 꽉 찬 타원이 아닌 — 덧줄 음표 줄을 글자로 오인하지 않게) 줄."""
     h, w = ink.shape
-    n, lab, st, _c = cv2.connectedComponentsWithStats(ink.astype(np.uint8), 8)
+    n, lab, st, _c = _ccs(ink.astype(np.uint8), 8)
     cand = []
     for j in range(1, n):
         x, y, cw, ch, a = st[j]
@@ -427,7 +436,7 @@ def diff_page(pd):
     union = (miss_m | extra).astype(np.uint8)
     km = max(3, int(round(il * 0.6))) | 1
     merged = cv2.dilate(union, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (km, km)))
-    n, lab, st, _c = cv2.connectedComponentsWithStats(merged, 8)
+    n, lab, st, _c = _ccs(merged, 8)
     blobs = []
     lab_u = lab * union                                     # 실제 차이 픽셀에만 덩어리 번호
     miss_cnt = np.bincount(lab_u[miss_m].ravel(), minlength=n)

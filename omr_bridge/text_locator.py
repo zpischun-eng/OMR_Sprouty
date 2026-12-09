@@ -13,6 +13,15 @@
 import cv2
 import numpy as np
 
+
+def _ccs(img, conn=8, *a, **k):
+    """[v6.30] 빈 그림이면 cv2가 죽으므로 '덩어리 없음'을 돌려준다."""
+    import numpy as _np, cv2 as _cv2
+    if img is None or img.size == 0 or img.shape[0] < 1 or img.shape[1] < 1:
+        return 1, _np.zeros((0, 0), _np.int32), _np.zeros((1, 5), _np.int32), _np.zeros((1, 2), _np.float64)
+    return _cv2.connectedComponentsWithStats(_np.ascontiguousarray(img), conn, *a, **k)
+
+
 ST_OK, ST_ADJUSTED, ST_MISMATCH, ST_NOTFOUND = "ok", "adjusted", "mismatch", "not_found"
 _DASHES = "–—―ㅡ-_~"
 
@@ -36,7 +45,7 @@ def _runs(mask, min_gap=1):
 
 def text_only(ink, sp):
     """글자가 될 수 없는 덩어리를 지운 잉크."""
-    n, lab, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    n, lab, stats, _ = _ccs(ink, connectivity=8)
     keep = np.zeros(n, dtype=np.uint8)
     ok = (stats[:, cv2.CC_STAT_HEIGHT] <= 2.6 * sp) & (stats[:, cv2.CC_STAT_WIDTH] <= 4 * sp)
     keep[ok] = 1

@@ -20,6 +20,15 @@ import xml.etree.ElementTree as ET
 import cv2
 import numpy as np
 
+
+def _ccs(img, conn=8, *a, **k):
+    """[v6.30] 빈 그림이면 cv2가 죽으므로 '덩어리 없음'을 돌려준다."""
+    import numpy as _np, cv2 as _cv2
+    if img is None or img.size == 0 or img.shape[0] < 1 or img.shape[1] < 1:
+        return 1, _np.zeros((0, 0), _np.int32), _np.zeros((1, 5), _np.int32), _np.zeros((1, 2), _np.float64)
+    return _cv2.connectedComponentsWithStats(_np.ascontiguousarray(img), conn, *a, **k)
+
+
 # 덮는 영역이 넓어 그 안의 빠진 기호를 가리는 묶음·곡선 inter는 '인식됨'으로 치지 않는다
 _SKIP = {"head-chord", "rest-chord", "beam-group", "key", "time-pair", "slur", "wedge", "sheet", "ledger",
          "page", "system", "staff", "part", "measure", "stack", "bounds", "lyric-line", "sentence",
@@ -100,7 +109,9 @@ def _omr_boxes(omr_path, sheet=1):
 def _gray(img_bgr, scale):
     gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY) if img_bgr.ndim == 3 else img_bgr
     if scale != 1.0:
-        gray = cv2.resize(gray, None, fx=1.0 / scale, fy=1.0 / scale, interpolation=cv2.INTER_LINEAR)
+        # [v6.30] ctx 좌표는 Audiveris에 넣은 그림 기준(원본 × 배율)이다. 예전엔 1/배율로 줄여서 배율 재시도
+        # 악보(즐거운봄 등)에서 좌표가 어긋나고, 빈 띠를 넘겨 cv2가 죽었다.
+        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
     return gray
 
 
@@ -212,7 +223,9 @@ def find_unrecognized(img_bgr, omr_path, staff_groups, score, scale=1.0):
                 continue
             y0, y1 = max(0, int(ys[0] - 2.5 * il)), min(H, int(ys[4] + 2.5 * il))
             band = resid[y0:y1, xl:W]
-            n, _lab, st, _c = cv2.connectedComponentsWithStats(band, 8)
+            if band.size == 0 or band.shape[0] < 2 or band.shape[1] < 2:
+                continue                               # [v6.30] 빈 띠는 건너뛴다(cv2가 죽는다)
+            n, _lab, st, _c = _ccs(np.ascontiguousarray(band), 8)
             for j in range(1, n):
                 bx, by, bw, bh, area = st[j]
                 if area < 0.08 * il * il:
@@ -495,6 +508,16 @@ def make_suggestions(score, blobs, img_bgr, staff_groups, scale=1.0, y_off=0.0):
                     clef = e.clef_change
         top = grp[sn - 1][0]
         sp = (grp[sn - 1][4] - grp[sn - 1][0]) / 4.0
+        # [v6.30] 작은 머리 + 바로 오른쪽(2.2칸 안)에 보통 음표 = 앞꾸밈음 — 화음·새 음으로 넣지 않는다
+        # (편수대엽: 꾸밈음 셋이 '화음에 추가'로 들어갔다). 꾸밈음은 뒤의 꾸밈음 찾기가 맡는다.
+        if (y1 - y0) < 0.8 * sp and any(
+                e.staff_no == sn and e.kind == "note" and not e.is_grace and e.src_bbox
+                and 0 < e.src_bbox[0] - x1 <= 2.2 * sp
+                and e.src_bbox[3] >= 0.85 * sp for e in m.elements) \
+                and not any(e.staff_no == sn and e.src_bbox and e.src_bbox[0] < x1 and e.src_bbox[0] + e.src_bbox[2] > x0
+                            and not e.is_grace for e in m.elements):
+            # (같은 x에 다른 음표가 겹쳐 있으면 화음 자리 — 뭉게구름 7마디: 두 성부가 겹쳐 머리가 작게 잡힘)
+            continue
         steps = int(round((cy - top) / (sp / 2.0)))
         dia = _DIA_TOP.get(clef, 38) - steps
         step, octave = _STEP[dia % 7], dia // 7
@@ -882,7 +905,7 @@ def find_graces(score, img_bgr, staff_groups, omr_path=None, scale=1.0, _dbg=Non
                                     cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(3, int(il * 0.3)))))
             rest = cv2.morphologyEx(rest, cv2.MORPH_OPEN,
                                     cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (max(3, int(il * 0.3)),) * 2))
-            n, _lab, st, _c = cv2.connectedComponentsWithStats(rest, 8)
+            n, _lab, st, _c = _ccs(rest, 8)
             best = None
             for j in range(1, n):
                 bx, by, bw, bh, area = st[j]
@@ -1215,7 +1238,7 @@ def trace_arc_between(img_bgr, a, b, staff_ys, dy=0.0, prefer_above=None, heads=
         vl = cv2.morphologyEx(rest, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(3, int(il)))))
         rest = rest & (1 - vl)                   # 기둥(세로로 긴 선)
         rest = cv2.morphologyEx(rest, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5)))
-        n, lab, st, _c = cv2.connectedComponentsWithStats(rest, 8)
+        n, lab, st, _c = _ccs(rest, 8)
         # 오선을 따라 지나가는 곡선은 오선을 지우면 여러 조각으로 끊긴다 — 얇은 곡선 조각을 모두 모아 함께 본다
         keep = np.zeros(n, dtype=bool)
         for j in range(1, n):
@@ -1230,7 +1253,7 @@ def trace_arc_between(img_bgr, a, b, staff_ys, dy=0.0, prefer_above=None, heads=
             kmask = keep[lab].astype(np.uint8)
             link = cv2.dilate(kmask, cv2.getStructuringElement(cv2.MORPH_RECT, (max(3, int(0.9 * il)),
                                                                                  max(3, int(0.5 * il)))))
-            nc, clab, cst, _cc = cv2.connectedComponentsWithStats(link, 8)
+            nc, clab, cst, _cc = _ccs(link, 8)
             span = float(xb - xa)
             best = None
             ey = _expect_y(side) - y0
@@ -1299,7 +1322,7 @@ def mark_unexplained_stems(score, gray, staff_groups):
             reg = (gray[y0:y1, x0:x1] < 140).astype(np.uint8)
             vl = cv2.morphologyEx(reg, cv2.MORPH_OPEN,
                                   cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(5, int(2.5 * il)))))
-            n, _lab, st, _c = cv2.connectedComponentsWithStats(vl, 8)
+            n, _lab, st, _c = _ccs(vl, 8)
             stems = [getattr(e, "src_stem", None) for e in m.elements if getattr(e, "src_stem", None)]
             found = []
             for j in range(1, n):
@@ -1508,7 +1531,7 @@ def _dot_count_up(gray, e, il):
     if xb - xa < 3 or yb - ya < 3:
         return 0
     reg = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
-    n, _l, st, _c = cv2.connectedComponentsWithStats(reg, 8)
+    n, _l, st, _c = _ccs(reg, 8)
     return sum(1 for j in range(1, n)
                if 0.15 * il <= st[j][2] <= 0.6 * il and 0.15 * il <= st[j][3] <= 0.6 * il
                and abs(st[j][2] - st[j][3]) <= 0.3 * il
@@ -1535,6 +1558,49 @@ def _add_visible_dots(m, gray, il_of):
     return changed
 
 def fix_durations_by_ink(score, gray, staff_groups, blobs=None):
+    """[v6.30] 단락 세로줄(겹·끝·도돌이) 뒤 새 단락의 못갖춘마디는 '앞 마디가 모자란 만큼'이 용량이다.
+    그보다 길게 읽힌 마디(성가 259번 13마디: 점8분+16분인데 꼬리를 놓쳐 점4분+16분)는 그 용량으로
+    '넘침' 검사를 받게 해서 꼬리·빔 근거로 길이를 고친다. 끝나면 용량 표시를 원래대로 돌린다."""
+    from score import editing as _ed
+    tmp = []
+    if getattr(score, "time_sig_known", True):
+        ms = sorted(score.measures, key=lambda q: q.number)
+        st_all = _ed.validate(score)
+        for prv, m in zip(ms, ms[1:]):
+            if m.target_capacity is not None or prv.end_barline not in ("double", "repeat_end", "final", "repeat_start"):
+                continue
+            st = st_all.get(m.number)
+            if not st or st[0] != "under" or any(e.kind != "note" for e in m.elements):
+                continue
+            cap = _ed._capacity_of(score, m)
+            pt = prv.quarter_sum(_ed._capacity_of(score, prv))
+            need = cap - pt
+            if 0 < pt < cap - 0.01 and need > 0.01 and st[1] > need + 0.01:
+                tmp.append(m)
+                m.target_capacity = need
+    pre = []
+    st_all = _ed.validate(score)
+    for m in score.measures:
+        if (st_all.get(m.number) or ("ok",))[0] in ("ok", "anacrusis", "time_change"):
+            continue
+        for e in m.elements:
+            if e.kind == "note" and e.duration_base == 2 and not e.is_grace and e.src_bbox \
+                    and getattr(e, "chord_group", -1) in (-1, None):
+                inner, _r = _head_ink(gray, (e.src_bbox[0], e.src_bbox[1], e.src_bbox[0] + e.src_bbox[2],
+                                             e.src_bbox[1] + e.src_bbox[3]))
+                if inner < 0.95 and _fix_ledger_half(score, m, e, gray, staff_groups):
+                    pre.append(f"{m.number}마디 덧줄 머리 자리·길이(2분→4분)")
+    try:
+        res = _fix_durations_by_ink_core(score, gray, staff_groups, blobs)
+        if pre:
+            res = [f"원본 잉크로 확인해 바로잡았습니다: {', '.join(pre)}"] + list(res)
+        return res
+    finally:
+        for m in tmp:
+            m.target_capacity = None
+
+
+def _fix_durations_by_ink_core(score, gray, staff_groups, blobs=None):
     """[v3.62] 길이를 잘못 읽어 마디가 '넘침'인 곳을 원본 잉크로 확인해 고친다. 고친 뒤 그 마디가 정확히 맞을
     때만 바꾼다(일괄 검증 — 가톨릭 성가 20곡에서 나온 Audiveris 오인식 유형).
       ① 2분음표인데 머리 속이 꽉 찼다 → 4분음표 (덧줄이 머리를 가로지르는 낮은 C4 등을 빈 머리로 읽음, 54번 7마디)
@@ -1560,7 +1626,7 @@ def fix_durations_by_ink(score, gray, staff_groups, blobs=None):
         if xb - xa < 3 or yb - ya < 3:
             return None
         reg = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
-        n, _l, st, _c = cv2.connectedComponentsWithStats(reg, 8)
+        n, _l, st, _c = _ccs(reg, 8)
         return sum(1 for j in range(1, n)
                    if 0.15 * il <= st[j][2] <= 0.6 * il and 0.15 * il <= st[j][3] <= 0.6 * il
                    and abs(st[j][2] - st[j][3]) <= 0.3 * il
@@ -2017,7 +2083,7 @@ def recover_accidentals(score, gray, staff_groups, _dbg=None):
             vk = cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(2, int(0.28 * il))))
             thick = cv2.morphologyEx(reg, cv2.MORPH_OPEN, vk)
             clean = reg & ~(wide & ~thick & 1)
-            n, lab, st, _c = cv2.connectedComponentsWithStats(clean, 8)
+            n, lab, st, _c = _ccs(clean, 8)
             keep = np.zeros_like(clean)
             for j in range(1, n):
                 bx, by, bw, bh, ar = st[j]
@@ -2073,7 +2139,7 @@ def recover_breath_marks(score, gray, staff_groups, _dbg=None):
             if yb - ya < il:
                 continue
             band = (gray[ya:yb] < 140).astype(np.uint8)
-            n, lab, st, _c = cv2.connectedComponentsWithStats(band, 8)
+            n, lab, st, _c = _ccs(band, 8)
             notes = [(e, e.src_bbox[0] + e.src_bbox[2] / 2.0, e.src_bbox[1] + e.src_bbox[3] / 2.0)
                      for m in by_sys.get(sid, []) for e in m.elements
                      if e.kind == "note" and e.src_bbox and e.staff_no == si + 1 and not e.is_grace]
@@ -2359,7 +2425,7 @@ def _part_of_tall_glyph(gray, box, il, notes):
         # 오선을 먼저 지운다 — 오선에 닿은 붙임줄이 오선과 한 덩어리가 되어 '키 큰 덩어리'로 보이지 않게
         lines = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(5, int(il * 2)), 1)))
         bw = bw & (1 - lines)
-        n, lab, st, _c = cv2.connectedComponentsWithStats(bw, 8)
+        n, lab, st, _c = _ccs(bw, 8)
         inner = lab[y - y0:y - y0 + h, x - x0:x - x0 + w]
         stem_xs = [e.src_stem[0] for e in notes if getattr(e, "src_stem", None)]
         for k in set(np.unique(inner)) - {0}:
@@ -2464,7 +2530,7 @@ def recover_arcs(score, gray, staff_groups, _dbg=None):
                         clear = (up_ == 0) & (dn_ == 0) & (bsum <= lth + 1)
                         reg[r0c:r1c + 1, clear] = 0
                     regd = cv2.dilate(reg, np.ones((1, 5), np.uint8))          # 줄을 지나며 생긴 틈 잇기
-                    n, lab, st, _c = cv2.connectedComponentsWithStats(regd, 8)
+                    n, lab, st, _c = _ccs(regd, 8)
                     span = reg.shape[1]
                     # 후보 덩어리: 하나로 이어진 것 + (오선을 비스듬히 지나며 끊긴) 얇은 조각들을 이은 것
                     thin = []
@@ -2653,6 +2719,28 @@ def _text_boxes(text_items, min_chars=3):
     return boxes
 
 
+def _fix_ledger_half(score, m, e, gray, staff_groups):
+    """[v6.30] 덧줄에 걸린 꽉 찬 머리를 한 칸 위 빈 머리(2분)로 읽음(성가 195번 아멘: C#4 4분 → D4 2분 + 이음줄을
+    붙임줄로). 깎아 낸 몸통이 남으면 꽉 찬 머리다 → 자리·길이를 고치고, 음높이가 달라졌으면 붙임줄을 이음줄로."""
+    if not _repitch_by_ink(score, m, e, gray, staff_groups):
+        return False
+    e.duration_base = 4
+    for a in getattr(score, "arcs", []) or []:
+        if (a.start is e or a.stop is e) and a.kind == "tie" and a.start.step != a.stop.step:
+            a.kind = "slur"
+            a.start.tie_start = a.stop.tie_stop = False
+            a.start.slur_start = a.stop.slur_stop = True
+    if e.tie_start:
+        nx_ = [o for o in m.elements if o.kind == "note" and o.src_x and e.src_x
+               and o.src_x > e.src_x and o.staff_no == e.staff_no]
+        if nx_:
+            nn_ = min(nx_, key=lambda o: o.src_x)
+            if nn_.step != e.step:
+                nn_.tie_stop = False
+                e.tie_start = False
+    return True
+
+
 def _repitch_by_ink(score, m, e, gray, staff_groups):
     """[v4.00] 꽉 찬 머리의 실제 세로 자리를 원본에서 다시 재서, 적힌 음높이와 한 칸(2도) 어긋나 있으면 바로잡는다.
     (성가 480번 끝 음: 덧줄에 걸린 C4를 Audiveris가 D4 2분음표로 — 덧줄 때문에 머리 상자가 위로 밀림)"""
@@ -2737,7 +2825,7 @@ def recover_rests(score, gray, staff_groups, _dbg=None, only=None):
             thick = cv2.morphologyEx(reg, cv2.MORPH_OPEN, vk)
             clean = reg & ~(wide & ~thick & 1)
             clean = cv2.morphologyEx(clean, cv2.MORPH_CLOSE, np.ones((3, 1), np.uint8))   # 오선 자리에서 끊긴 것 잇기
-            n, lab, stt, _c = cv2.connectedComponentsWithStats(clean, 8)
+            n, lab, stt, _c = _ccs(clean, 8)
             found = []
             for j in range(1, n):
                 bx, by, bw, bh, ar = (int(v) for v in stt[j])
@@ -2851,7 +2939,7 @@ def recover_dropped_notes(score, blobs, gray, staff_groups, only=None):
         if xb - xa < 3 or yb - ya < 3:
             return 0
         reg = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
-        n, _l, st, _c = cv2.connectedComponentsWithStats(reg, 8)
+        n, _l, st, _c = _ccs(reg, 8)
         return sum(1 for j in range(1, n)
                    if 0.15 * il <= st[j][2] <= 0.6 * il and 0.15 * il <= st[j][3] <= 0.6 * il
                    and abs(st[j][2] - st[j][3]) <= 0.3 * il
@@ -2899,7 +2987,7 @@ def recover_dropped_notes(score, blobs, gray, staff_groups, only=None):
             ea = int(max(0, sx_ - 0.2 * il))
             if ea < xa:
                 ext = (gray[ya:yb, ea:xb] < 140).astype(np.uint8)
-                n_, lab_, _s, _c = cv2.connectedComponentsWithStats(ext, 8)
+                n_, lab_, _s, _c = _ccs(ext, 8)
                 edge = int(min(ext.shape[1], max(2, round(0.45 * il))))
                 keep_ids = set(np.unique(lab_[:, :edge])) - {0}
                 if keep_ids:
@@ -3583,7 +3671,7 @@ def recover_fermatas(score, gray, staff_groups, _dbg=None):
                 if yb - ya < il:
                     continue
                 band = (gray[ya:yb] < 140).astype(np.uint8)
-                n, lab, st, _c = cv2.connectedComponentsWithStats(band, 8)
+                n, lab, st, _c = _ccs(band, 8)
                 for j in range(1, n):
                     bx, by, bw, bh, ar = (int(v) for v in st[j])
                     if above and 1.2 * il <= bw <= 2.8 * il and bh > 1.5 * il:
@@ -3936,6 +4024,14 @@ def recover_triplets(score, gray, staff_groups):
             if xb - xa < 2 * il or yb - ya < il:
                 continue
             ink = (gray[ya:yb, xa:xb] < 140)
+            # [v6.30] 이미 셋잇단으로 읽힌 음들 위의 '3'은 가린다 — 그 3이 가장 닮아 보여 놓친 셋잇단의 3을 가렸다
+            # (성가 057번 13·18마디: 셋잇단 두 묶음 중 둘째만 읽힘, 첫째의 3은 코드 글자 'Am'과 겹침)
+            ink = ink.copy()
+            for e in es:
+                if e.in_triplet:
+                    c0 = int(max(0, e.src_bbox[0] - 0.7 * il - xa))
+                    c1 = int(min(ink.shape[1], e.src_bbox[0] + e.src_bbox[2] + 0.7 * il - xa))
+                    ink[:, c0:c1] = False
             hit = brush.find_tuplet3(ink, il)
             if not hit or hit[0] < 0.6:
                 continue
@@ -4098,7 +4194,7 @@ def fix_under_dots(score, gray, staff_groups, text_items=()):
         if xb - xa < 3 or yb - ya < 3:
             return 0
         reg = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
-        n, _l, st, _c = cv2.connectedComponentsWithStats(reg, 8)
+        n, _l, st, _c = _ccs(reg, 8)
         return sum(1 for j in range(1, n)
                    if 0.15 * il <= st[j][2] <= 0.6 * il and 0.15 * il <= st[j][3] <= 0.6 * il
                    and abs(st[j][2] - st[j][3]) <= 0.3 * il

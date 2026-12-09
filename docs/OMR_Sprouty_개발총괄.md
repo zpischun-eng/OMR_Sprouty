@@ -2,7 +2,7 @@
 
 > 광학 악보 인식기 **콩나물지기(OMR_Sprouty)** 의 지금까지 개발 내용과 앞으로의 계획을 한 곳에 정리한 문서입니다.
 > 새 대화(채팅)에서 작업을 이어갈 때 **이 문서와 최신 코드 묶음(OMR_Sprouty_vX.XX.zip)** 을 함께 올리면 됩니다.
-> 기준 버전: **v6.20** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-09
+> 기준 버전: **v6.30** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-09
 
 ---
 
@@ -318,6 +318,16 @@ OMR_Sprouty_v1.00/
 ### v2.02 — 볼타 그리기·배포 zip
 - **볼타 꺾쇠**: 번호 글자가 옛 엔진 기준 크기(ss×2.6×3 ≈ 7칸)로 남아 오선을 덮었다 → 숫자 높이 약 2칸(_font(ss×2.7)). 다리 2칸, 선 굵기 0.1칸, 가로선은 왼쪽 다리에서 시작(마디선 쪽으로 삐져나오지 않게). 높이는 오선 위 4칸(원본과 같게). 줄 첫 마디의 볼타는 음자리표·조표 뒤(첫 음 1.2칸 앞)에서 시작. 오른쪽 다리는 되돌이(:|)로 끝나는 볼타만(마지막 볼타·줄을 넘는 볼타는 열린 끝).
 - **배포 zip 한글 파일명**: 리눅스 `zip` 명령은 파일명을 UTF-8로 넣으면서 'UTF-8 표시(일반 목적 플래그 11번)'를 켜지 않아, Windows가 CP949로 읽어 `OMR_Sprouty_媛쒕컻珥앷큵.md`처럼 깨졌다. 이제 파이썬 `zipfile`로 묶는다(한글 이름에 UTF-8 표시가 자동으로 켜짐). 개발총괄 문서는 소스의 `docs/`에 들어 있다.
+
+### v6.30 — 인식률 낮은 9곡 점검(자유 박자 재시도·배율 좌표·쐐기·나뉜 마디)
+- 새 파일 `omr_bridge/free_meter.py`: Audiveris가 머리는 찾고 박자 실패로 음표를 버린 악보(화음 ≥ 12, 내보낸 수 < 0.75배)를 박자표 지우기 + 임시 마디줄(약 10칸마다, 빔 사이 피함) 그림으로 다시 읽고, 결과가 max(이전+3, 1.2배) 이상일 때만 받는다. 임시 마디줄은 `drop_virtual_bars`로 지움. document_adapter의 build_ctx 다음에 연결, 알림은 ctx["_bridge_notes"].
+- `ink_check._gray(img, uf)`: 1/uf로 줄이던 것을 ×uf로(ctx는 Audiveris 그림 기준 = 원본×uf). v3.30부터 있던 잠복 버그 — 배율 재시도된 악보(즐거운 봄 uf 1.75)에서 cv2 segfault. 모든 connectedComponentsWithStats는 `_ccs`(빈 그림 안전)로.
+- merge: 끝(stop) 없이 다음 쐐기에 밀린 쐐기(orphan_wedges)도 .omr 쐐기 길이로 닫고 종류는 .omr 모양을 따름. 줄 용량 덮어쓰기는 그 줄에 표기 박자 그대로인 마디가 하나라도 있으면 하지 않음.
+- geometry/mxl_reader: 접미사 마디 번호("X18")는 18.5(본 마디 18을 덮지 않게).
+- editing.validate: 단락 세로줄 짝(앞 짧은 마디 + 뒤 채움 마디)을 double/repeat_end/final/repeat_start 모두, 앞·뒤 양쪽, 쉼표 섞여도 ok.
+- fix_durations_by_ink: 단락 뒤 못갖춘마디는 임시로 target_capacity = 남은 박으로 두고 '넘침' 고치기 실행 → 원래대로. 앞 단계로 `_fix_ledger_half`(덧줄 머리 한 칸 어긋난 2분 → 자리 재고 4분, 붙임줄→이음줄).
+- recover_triplets: 이미 셋잇단인 음 위는 가리고 '3'을 찾음. recover_dropped_notes: 작은 머리 + 오른쪽 2.2칸 안 보통 음 = 꾸밈음(같은 x에 다른 음이 겹치면 제외).
+- 시험: 85곡 틀린 마디 44 → 39, 회귀 72/84, 합성 83.2/90.9.
 
 ### v6.20 — 주황 점선에서 가사 자리 빼기 · **정식 배포**(STABLE_VERSION 4.21 → 6.20)
 
@@ -1105,4 +1115,4 @@ QT_QPA_PLATFORM=offscreen python3 ...      # 실행 후 win._loading 이 False �
 
 ## 14. 새 대화 첫 메시지 예시
 
-> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v6.20.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.
+> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v6.30.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.

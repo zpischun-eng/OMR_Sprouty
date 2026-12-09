@@ -172,7 +172,7 @@ def load_score_music(mxl_path: str) -> ScoreMusic:
                 digits = _re.sub(r"[^0-9]", "", raw_num)
                 if not digits:
                     continue
-                mnum = int(digits)
+                mnum = int(digits) + 0.5          # [v6.30] geometry.py와 같게("X18" → 18.5, 18마디를 덮지 않게)
             mm = MeasureMusic(number=mnum)
 
             attrs = meas_el.find("attributes")

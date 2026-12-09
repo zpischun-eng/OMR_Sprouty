@@ -12,6 +12,15 @@ import cv2
 import numpy as np
 
 
+def _ccs(img, conn=8, *a, **k):
+    """[v6.30] 빈 그림이면 cv2가 죽으므로 '덩어리 없음'을 돌려준다."""
+    import numpy as _np, cv2 as _cv2
+    if img is None or img.size == 0 or img.shape[0] < 1 or img.shape[1] < 1:
+        return 1, _np.zeros((0, 0), _np.int32), _np.zeros((1, 5), _np.int32), _np.zeros((1, 2), _np.float64)
+    return _cv2.connectedComponentsWithStats(_np.ascontiguousarray(img), conn, *a, **k)
+
+
+
 def find_header_blocks(img_bgr, staff_top, x_left, x_right, il):
     if img_bgr is None or staff_top is None or il <= 0:
         return {}
@@ -24,7 +33,7 @@ def find_header_blocks(img_bgr, staff_top, x_left, x_right, il):
     kx = max(3, int(il * 1.2))
     ky = max(1, int(il * 0.25))
     merged = cv2.dilate(reg, cv2.getStructuringElement(cv2.MORPH_RECT, (kx, ky)))
-    n, _lab, st, _c = cv2.connectedComponentsWithStats(merged, 8)
+    n, _lab, st, _c = _ccs(merged, 8)
     lines = []
     for j in range(1, n):
         x, y, w, h, area = st[j]

@@ -375,6 +375,22 @@ def run_document(source, target_width: int = None, page_range=None,
 
     merge_result = build_ctx(res.omr_path, res.mxl_path, ow, oh, res.upscale_factor)
     ctx = merge_result.ctx
+    # [v6.30] 마디줄 없는 긴 줄(가곡 등)에서 Audiveris가 박자 위치를 못 정해 음표를 버렸으면 가상 마디줄로 다시 읽는다
+    fm_note = None
+    try:
+        from omr_bridge import free_meter
+        fm = free_meter.retry(path, img_bgr, res, ctx, work_dir, run_single, _cache_get, _cache_put, _cache_key)
+        if fm:
+            res, cuts, fm_note = fm
+            merge_result = build_ctx(res.omr_path, res.mxl_path, ow, oh, res.upscale_factor)
+            ctx = merge_result.ctx
+            free_meter.drop_virtual_bars(ctx, cuts)
+            ctx["_free_meter_cuts"] = cuts
+    except Exception:
+        import traceback
+        traceback.print_exc()
+    if fm_note:
+        ctx["_bridge_notes"] = [fm_note]
     ctx["_omr_path"] = res.omr_path       # [v1.40] 미인식 잉크 찾기에서 인식된 기호 상자를 읽는다
 
     # editor_app_qt.py가 ctx["image_clean"].shape[:2] 로 (cw,ch)를 읽어

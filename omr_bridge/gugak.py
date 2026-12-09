@@ -15,6 +15,15 @@ import tempfile
 import cv2
 import numpy as np
 
+
+def _ccs(img, conn=8, *a, **k):
+    """[v6.30] 빈 그림이면 cv2가 죽으므로 '덩어리 없음'을 돌려준다."""
+    import numpy as _np, cv2 as _cv2
+    if img is None or img.size == 0 or img.shape[0] < 1 or img.shape[1] < 1:
+        return 1, _np.zeros((0, 0), _np.int32), _np.zeros((1, 5), _np.int32), _np.zeros((1, 2), _np.float64)
+    return _cv2.connectedComponentsWithStats(_np.ascontiguousarray(img), conn, *a, **k)
+
+
 _BUSY = False
 
 
@@ -231,7 +240,7 @@ def read_boxes(gray, info):
         # 칸 위의 작은 표시((>) 등): 모양 그대로
         ya = int(y0 - 1.9 * il)
         up_ = (gray[ya:y0 - 3, x0:x1 + 1] < 150).astype(np.uint8)
-        n, lab, st, _c = cv2.connectedComponentsWithStats(cv2.dilate(up_, np.ones((3, int(0.5 * il)), np.uint8)), 8)
+        n, lab, st, _c = _ccs(cv2.dilate(up_, np.ones((3, int(0.5 * il)), np.uint8)), 8)
         for j in range(1, n):
             bx, by, bw, bh, ar = (int(v) for v in st[j])
             # 창 위쪽 끝에 걸린 조각은 위 가사 글자의 아랫부분이다(옹헤야) — 통째로 창 안에 든 작은 표시만
@@ -246,7 +255,7 @@ def read_boxes(gray, info):
 
 def _items(inner, graybox, x0, y0, il):
     items = []
-    n, lab, st, _c = cv2.connectedComponentsWithStats(inner, 8)
+    n, lab, st, _c = _ccs(inner, 8)
     for j in range(1, n):
         bx, by, bw, bh, ar = (int(v) for v in st[j])
         if ar < 4:

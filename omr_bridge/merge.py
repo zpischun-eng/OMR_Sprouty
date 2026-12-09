@@ -151,6 +151,7 @@ def build_ctx(omr_path: str, mxl_path: str, original_w: int, original_h: int,
     harm_raw = []            # [v3.00] Audiveris가 읽은 기타 코드 [{elem_id, text}]
     wedges = []              # [쐐기] [{start_id, stop_id, kind}]
     open_wedge = {}          # {staff: (elem_id, kind)} — 쐐기는 줄을 넘어갈 수 있어 마디·줄과 무관하게 유지
+    orphan_wedges = []       # [v6.30] 끝 없이 다음 쐐기에 밀려난 쐐기 [(staff, (elem_id, kind))]
     elem_pos = {}            # {elem_id: (x, y중심, line_idx)} — 붙임줄 곡선과 위치 대조용
     elem_mid = {}            # [v1.43] {elem_id: 마디 번호}
     src_geo = {}             # [v2.30] {elem_id: ((기둥 x, y위, y아래), [빔 (x1,y1,x2,y2,두께)] 또는 None)}
@@ -265,6 +266,11 @@ def build_ctx(omr_path: str, mxl_path: str, original_w: int, original_h: int,
             if not durations:
                 continue
             most_common_val, count = Counter(durations).most_common(1)[0]
+            # [v6.30] 표기 박자보다 짧은 값이 많아도, 표기 박자 그대로인 마디가 한 줄에 하나라도 있으면
+            # 짧은 마디들은 나뉜 마디(도돌이·1·2번 괄호)거나 잘못 읽은 마디다(성가 300: 1·2번 괄호 줄 [3,3,4,3]
+            # → 줄 전체를 3박으로 검사해 맞는 4박 마디가 '박자 넘침'이 됐다).
+            if abs(float(most_common_val) - nc) > 0.01 and any(abs(float(d) - nc) < 0.01 for d in durations):
+                count = 0
             # [v4.22] 박자로 흔한 길이일 때만 받는다 — 피아노 반주가 붙은 2/4 곡의 한 줄이 반주 오독 때문에
             # 2.5박(5/8)으로 굳어, 맞게 읽힌 마디까지 '박자 부족'이 됐다(그대를 사랑해 31·32마디).
             # 5/8·7/8처럼 드문 박자는 박자표가 인쇄되어 있으면 위의 nc 쪽으로 처리된다.
@@ -520,6 +526,10 @@ def build_ctx(omr_path: str, mxl_path: str, original_w: int, original_h: int,
                                         wedges.append({"start_id": w_start, "stop_id": elem_id,
                                                        "kind": w_kind})
                                 if g_wstart:
+                                    if gb_staff in open_wedge:
+                                        # [v6.30] 끝(stop) 없이 다음 쐐기가 시작됨(즐거운봄: 12개 중 10개) —
+                                        # 버리지 말고 아래 '끝 없는 쐐기 보완'에서 실제 길이로 닫는다.
+                                        orphan_wedges.append((gb_staff, open_wedge[gb_staff]))
                                     open_wedge[gb_staff] = (elem_id, g_wstart)
                                 if g_sstart:
                                     open_slur_by_voice[(pi, voice_id)] = elem_id
@@ -679,15 +689,17 @@ def build_ctx(omr_path: str, mxl_path: str, original_w: int, original_h: int,
     # 경우("봄이 오면" 22마디 노래 보표)는 .omr의 실제 쐐기 길이 안에 있는 같은 보표의 마지막
     # 음표를 끝으로 잡는다.
     il_w = geo.interline_px or 20.0
-    for st_key, (w_start, w_kind) in list(open_wedge.items()):
+    for st_key, (w_start, w_kind) in orphan_wedges + list(open_wedge.items()):
         ps = elem_pos.get(w_start)
         if ps is None:
             continue
-        cands = [g for g in geo.wedges if g["kind"] == w_kind
-                 and abs(g["x"] - ps[0]) < 3 * il_w and abs(g["y"] + g["h"] / 2 - ps[1]) < 9 * il_w]
+        cands = [g for g in geo.wedges
+                 if abs(g["x"] - ps[0]) < 3 * il_w and abs(g["y"] + g["h"] / 2 - ps[1]) < 9 * il_w]
         if not cands:
             continue
-        g = min(cands, key=lambda g: abs(g["x"] - ps[0]))
+        # 같은 종류를 먼저, 종류가 달라도(MXL이 종류를 틀리게 적음) .omr 쐐기 모양을 따른다
+        g = min(cands, key=lambda g: abs(g["x"] - ps[0]) + (0 if g["kind"] == w_kind else 2 * il_w))
+        w_kind = g["kind"]
         inside = [(p[0], eid) for eid, p in elem_pos.items()
                   if p[2] == ps[2] and len(p) > 4 and p[4] == st_key and ps[0] < p[0] <= g["x"] + g["w"] + il_w]
         if inside:

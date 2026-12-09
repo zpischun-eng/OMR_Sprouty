@@ -10,6 +10,15 @@
 import cv2
 import numpy as np
 
+
+def _ccs(img, conn=8, *a, **k):
+    """[v6.30] 빈 그림이면 cv2가 죽으므로 '덩어리 없음'을 돌려준다."""
+    import numpy as _np, cv2 as _cv2
+    if img is None or img.size == 0 or img.shape[0] < 1 or img.shape[1] < 1:
+        return 1, _np.zeros((0, 0), _np.int32), _np.zeros((1, 5), _np.int32), _np.zeros((1, 2), _np.float64)
+    return _cv2.connectedComponentsWithStats(_np.ascontiguousarray(img), conn, *a, **k)
+
+
 KINDS = ("slur", "tie", "cresc", "decresc", "staccato", "tenuto", "dot")
 
 # [v2.70] 악보 글꼴(SMuFL·Bravura) 모양과 비교해 고르는 기호들: 내부 키 → 글리프(위·아래 변형)
@@ -133,7 +142,7 @@ def find_tuplet3(ink, il):
     괄호: 숫자 양쪽으로 뻗은 가로선(폭의 절반 이상)."""
     if ink is None or ink.sum() < 6:
         return None
-    n, lab, st, _c = cv2.connectedComponentsWithStats(ink.astype(np.uint8), 8)
+    n, lab, st, _c = _ccs(ink.astype(np.uint8), 8)
     best = None
     for j in range(1, n):
         x, y, w, h, a = st[j]
@@ -179,7 +188,7 @@ def match_texts(ink, il=20.0):
     out = {}
     if ink is None or ink.shape[1] < 8 or ink.shape[0] < 0.55 * il:
         return out
-    n_, _l, st_, _c = cv2.connectedComponentsWithStats(ink.astype(np.uint8), 8)
+    n_, _l, st_, _c = _ccs(ink.astype(np.uint8), 8)
     n_ink = sum(1 for j in range(1, n_) if st_[j][4] >= 4)
     if n_ink < 2:
         return out
@@ -313,7 +322,7 @@ def analyze(gray, strokes, radius, staff_ys_all, heads, il):
     vl = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(5, int(1.2 * il)))))
     has_vertical = bool(vl.any())             # 세로 획(임시표·f의 기둥 등)이 있으면 이음줄·쐐기·테누토가 아니다
     ink = ink & (1 - vl)
-    n, lab, st, _c = cv2.connectedComponentsWithStats(ink, 8)
+    n, lab, st, _c = _ccs(ink, 8)
     keep = np.zeros(n, bool)
     for j in range(1, n):
         if st[j][4] >= 4:
@@ -491,7 +500,7 @@ def analyze(gray, strokes, radius, staff_ys_all, heads, il):
     # [v2.80] 글자 줄(따로 떨어진 비슷한 높이의 조각 3개 이상이 가로로) → 선 기호(이음줄·쐐기)는 물러서고
     # 글자 이동 기호를 앞으로, 단일 글꼴 기호는 조금 낮춘다
     if len(tx) >= 6:
-        nc_, lab_, st_, _cc = cv2.connectedComponentsWithStats((tink > 0).astype(np.uint8), 8)
+        nc_, lab_, st_, _cc = _ccs((tink > 0).astype(np.uint8), 8)
         parts = [st_[j] for j in range(1, nc_) if st_[j][4] >= 6]
         if len(parts) >= 3:
             hs_ = sorted(p_[3] for p_ in parts)

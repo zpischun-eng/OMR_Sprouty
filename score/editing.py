@@ -487,12 +487,22 @@ def validate(score: Score) -> dict:
                 if status == "under" and prv is not None and getattr(prv, "free_meter", False) \
                         and 0 < total <= cap / 3.0 + 0.01:
                     status = "ok"
-                # [v6.15] 겹세로줄·끝세로줄 뒤 새 단락의 못갖춘마디: 앞 마디가 그 세로줄로 짧게 끝나고, 이 마디가
-                # 모자란 만큼을 정확히 채운다(성가 012·404·453번 9·10마디: 3박 + 1박, 2.5박 + 0.5박)
-                if status == "under" and prv is not None and prv.end_barline in ("double", "repeat_end", "final"):
-                    pt = prv.quarter_sum(_capacity_of(score, prv))
-                    if 0 < pt < cap - 0.01 and abs(pt + total - cap) < 0.01:
-                        status = "ok"
+            # [v6.30] 아래 단락 짝 검사는 쉼표가 섞여도 한다(성가 177 코다: 8분쉼표 + 4분음표 = 1.5박)
+            nxt = score.measures[idx + 1] if idx + 1 < n else None
+            prv = score.measures[idx - 1] if idx > 0 else None
+            # [v6.15] 겹세로줄·끝세로줄 뒤 새 단락의 못갖춘마디: 앞 마디가 그 세로줄로 짧게 끝나고, 이 마디가
+            # 모자란 만큼을 정확히 채운다(성가 012·404·453번 9·10마디: 3박 + 1박, 2.5박 + 0.5박)
+            _SEC = ("double", "repeat_end", "final", "repeat_start")     # [v6.30] 도돌이 시작도(성가 300 13·14마디)
+            if status == "under" and len(by_voice) <= 1 and prv is not None and prv.end_barline in _SEC:
+                pt = prv.quarter_sum(_capacity_of(score, prv))
+                if 0 < pt < cap - 0.01 and abs(pt + total - cap) < 0.01:
+                    status = "ok"
+            # [v6.30] 같은 짝의 앞쪽: 이 마디가 단락 세로줄로 짧게 끝나고 다음 마디가 모자란 만큼을 정확히 채운다
+            if status == "under" and nxt is not None and m.end_barline in _SEC \
+                    and len(by_voice) <= 1:
+                nt = nxt.quarter_sum(_capacity_of(score, nxt))
+                if 0 < nt < cap - 0.01 and abs(nt + total - cap) < 0.01:
+                    status = "ok"
         result[m.number] = (status, round(total, 3), cap)
     return result
 

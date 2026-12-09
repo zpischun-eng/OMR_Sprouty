@@ -413,7 +413,9 @@ def _parse_staff(staff_el, part_el, geo: SheetGeometry, stack_repeats=None,
             digits = _re.sub(r"[^0-9]", "", raw_id)
             if not digits:
                 continue
-            mid = int(digits)
+            # [v6.30] 같은 숫자의 본 마디(18)와 겹치지 않게 반 칸 뒤 번호를 준다(성가 177: "X18" = 코다의
+            # 못갖춘마디가 18마디를 덮어써서 18마디가 쉼표·8분음표로 바뀌었다). 순서·박자 구간 비교는 그대로 맞다.
+            mid = int(digits) + 0.5
         mg = MeasureGeometry(measure_id=mid)
         if stack_repeats and i - 1 < len(stack_repeats):
             mg.repeat = stack_repeats[i - 1]

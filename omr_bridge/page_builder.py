@@ -37,7 +37,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     없을 때 그 박자를 잇는다(book.carry_time(state))."""
     img = doc.stacked_bgr
     ctx = doc.ctx
-    notes = []
+    notes = list(ctx.get("_bridge_notes") or [])          # [v6.30] 문서 읽기 단계의 알림(가상 마디줄 다시 읽기 등)
     barlines = ctx.get("barlines") or {}
     barline_types = ctx.get("barline_types") or {}
     score = score_model.build_from_context(ctx, barlines, barline_types)
