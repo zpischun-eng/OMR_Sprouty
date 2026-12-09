@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "6.11"
+APP_VERSION = "6.12"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -1558,6 +1558,8 @@ class AiDialog(QDialog):
         self.setStyleSheet(
             f"QDialog {{ background:{Tokens.CARD}; }}"
             f"QLabel {{ color:{Tokens.TEXT}; font-size:13px; }}"
+            # [v6.12] 체크 상자 글자색을 지정하지 않아 어두운 화면 설정에서 글자가 묻혔다
+            f"QCheckBox {{ color:{Tokens.TEXT}; font-size:13px; spacing:8px; }}"
             f"QLineEdit {{ padding:6px 10px; border:1px solid {Tokens.BORDER}; border-radius:6px; }}")
         v = QVBoxLayout(self)
         v.setSpacing(8)
