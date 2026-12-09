@@ -292,6 +292,10 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         notes += ik.flatten_sequential_voices(score, ik._gray(img, up), groups, blobs)  # [v4.50] 앞뒤로 이어지는 두 성부
         notes += ik.move_trailing_to_lower_voice(score)                                # [v4.61] 아래 성부 뒷음
         notes += ik.recover_triplets(score, ik._gray(img, up), groups)                 # [v5.00] 놓친 셋잇단 3
+        _fud = ik.fix_under_dots(score, ik._gray(img, up), groups, ctx.get("text_items"))    # [v6.15] 셈점 놓침
+        notes += _fud
+        if any("코드 글자" in t for t in _fud):        # 가짜 머리를 지운 자리의 늘임표(231번 30마디)
+            notes += ik.recover_fermatas(score, ik._gray(img, up), groups)
         notes += ik.recover_rests(score, ik._gray(img, up), groups)           # [v4.00] 읽히지 않은 쉼표
         # [v2.70 P-1] 숨은 다른 성부 음(머리 반대쪽으로 설명 안 되는 기둥) → 표시 + 그 마디를 '쉼표 생략'으로 봐주지 않음
         hid = ik.find_hidden_voice_stems(score, ik._gray(img, up), groups, ctx.get("barlines"))

@@ -1496,6 +1496,44 @@ def find_hidden_voice_stems(score, gray, staff_groups, barlines=None):
 
 
 
+
+def _dot_count_up(gray, e, il):
+    """[v6.15] 머리 오른쪽 셈점 수 — 위 칸까지(머리 가운데 −1.0칸 ~ +0.45칸). 줄 위 머리의 점은 위 칸에 찍힌다
+    (예전 창 −0.75칸은 점 윗부분을 잘라 '창 가장자리 조각'으로 버렸다 — 성가 466·023·336번)."""
+    H, W = gray.shape[:2]
+    x0, y0, w, h = e.src_bbox
+    cy = y0 + h / 2.0
+    xa, xb = int(x0 + w + 0.1 * il), int(min(W, x0 + w + 1.6 * il))
+    ya, yb = int(max(0, cy - 1.0 * il)), int(min(H, cy + 0.45 * il))
+    if xb - xa < 3 or yb - ya < 3:
+        return 0
+    reg = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
+    n, _l, st, _c = cv2.connectedComponentsWithStats(reg, 8)
+    return sum(1 for j in range(1, n)
+               if 0.15 * il <= st[j][2] <= 0.6 * il and 0.15 * il <= st[j][3] <= 0.6 * il
+               and abs(st[j][2] - st[j][3]) <= 0.3 * il
+               and st[j][0] > 0 and st[j][1] > 0
+               and st[j][0] + st[j][2] < reg.shape[1] and st[j][1] + st[j][3] < reg.shape[0])
+
+
+def _add_visible_dots(m, gray, il_of):
+    """[v6.15] 점이 보이는데 점 없는 음표(화음은 묶어서)에 점을 붙인다. 붙인 음표 목록(되돌리기용)."""
+    groups = []
+    for e in m.elements:
+        if e.kind != "note" or e.is_grace or not e.src_bbox or e.dotted:
+            continue
+        il = il_of(m, e.staff_no)
+        if not il or _dot_count_up(gray, e, il) != 1:
+            continue
+        cg = getattr(e, "chord_group", -1)
+        grp = [x for x in m.elements if x is e or (cg not in (-1, None) and getattr(x, "chord_group", -2) == cg)]
+        if not any(e in g for g in groups):
+            groups.append(grp)
+    changed = [x for g in groups for x in g]
+    for x in changed:
+        x.dotted = True
+    return changed
+
 def fix_durations_by_ink(score, gray, staff_groups, blobs=None):
     """[v3.62] 길이를 잘못 읽어 마디가 '넘침'인 곳을 원본 잉크로 확인해 고친다. 고친 뒤 그 마디가 정확히 맞을
     때만 바꾼다(일괄 검증 — 가톨릭 성가 20곡에서 나온 Audiveris 오인식 유형).
@@ -1828,25 +1866,40 @@ def fix_durations_by_ink(score, gray, staff_groups, blobs=None):
                     continue
                 lv = _beam_at_stem(gray, e, il)
                 nobeam = getattr(e, "beam_group", -1) == -1
-                if e.duration_base == 4 and nobeam and (lv >= 1 or flag_ink(e, il) >= 0.16):
-                    hv.append((e, 16 if lv >= 2 else 8))
+                fs_ = _flag_strokes(gray, e, il) if (e.duration_base == 4 and nobeam) else 0
+                if e.duration_base == 4 and nobeam and (lv >= 1 or flag_ink(e, il) >= 0.16 or fs_ >= 1):
+                    hv.append((e, 16 if (lv >= 2 or fs_ >= 2) else 8))
                 elif e.duration_base == 8 and (lv >= 2 or (nobeam and _flag_strokes(gray, e, il) >= 2)):
                     hv.append((e, 16))
             done_c = False
-            if 2 <= len(hv) <= 6:
-                for size in (2, 3):
+            if 2 <= len(hv) <= 12:
+                # [v6.15] 근거가 있는 음을 한꺼번에 모두 고치는 경우를 먼저(홍보가 7마디: 꼬리 달린 8분음표 8개 중
+                # 6개를 4분으로 읽음 — 2~3개 조합으로는 맞출 수 없었다)
+                sizes = [len(hv)] + [k for k in (2, 3) if k < len(hv)]
+                for size in sizes:
                     for combo in itertools.combinations(hv, size):
                         saved_c = [(e, e.duration_base) for e, _d in combo]
                         n_before = len(m.elements)
                         for e, d_ in combo:
                             e.duration_base = d_
                         st2 = ed.validate(score).get(m.number)
+                        dotted_ = []
+                        if st2 and st2[0] == "under":
+                            # [v6.15] 줄였더니 모자라면 보이는 셈점부터(나라 12마디: 점8분 + 16분 셋을 4분·4분으로 읽음)
+                            dotted_ = _add_visible_dots(m, gray, il_of)
+                            st2 = ed.validate(score).get(m.number)
+                            if not (st2 and st2[0] in ("ok", "anacrusis", "time_change")):
+                                for x in dotted_:
+                                    x.dotted = False
+                                dotted_ = []
+                                st2 = ed.validate(score).get(m.number)
                         if st2 and st2[0] == "under" and blobs:
                             recover_dropped_notes(score, blobs, gray, staff_groups, only=m.number)
                             st2 = ed.validate(score).get(m.number)
                         if st2 and st2[0] in ("ok", "anacrusis", "time_change"):
                             fixed.append(f"{m.number}마디 음표 {size}개 길이 줄임(빔·꼬리 확인)"
-                                         + (" + 빠진 음표" if len(m.elements) > n_before else ""))
+                                         + (" + 빠진 음표" if len(m.elements) > n_before else "")
+                                         + (f" + 점 {len(dotted_)}개" if dotted_ else ""))
                             done_c = True
                             break
                         for e, d0 in saved_c:
@@ -4004,4 +4057,145 @@ def fix_slurs_from_omr(score, omr_path, staff_groups, sheet=1):
         out.append(f"작은 조각(잇단음표 괄호 등)을 이음줄로 잘못 읽은 {n_drop}곳을 지웠습니다")
     if n_add:
         out.append(f"Audiveris가 찾고도 잇지 않은 이음줄 {n_add}개를 넣었습니다")
+    return out
+
+
+def fix_under_dots(score, gray, staff_groups, text_items=()):
+    """[v6.15] 박자가 '모자란' 마디에서 Audiveris의 셈점 놓침과 그 곁가지 실수를 함께 고친다(성가 023·231·336·466).
+      ① 화음 머리 중 오선 밖·코드 글자 상자 안에 있는 것 지우기(기둥 끝 'Bb'·늘임표 둘레를 머리로 읽음)
+      ② 원본에 숫자 3이 없는 잇단음표 표시 풀기(Audiveris가 마디 길이를 맞추려 스스로 붙인 셋잇단)
+      ③ 다른 성부에 똑같이 겹친 음표 지우기(같은 머리·같은 길이 — 그 성부가 그것뿐일 때)
+      ④ 머리 오른쪽(위 칸까지)에 점이 보이는 음표에 한꺼번에 점 붙이기 — 넘치면 꼬리가 둘인 8분음표를 16분으로
+    모두 '그 마디가 정확히 맞을 때만' 받아들인다. 점은 하나씩이 아니라 보이는 것을 함께 붙인다
+    (336번 21마디: 점이 둘인데 하나만 붙여도 우연히 박자가 맞는 오답이 생긴다). 반환: 알림 문구."""
+    from score import editing as ed
+    from . import brush
+    good = ("ok", "anacrusis", "time_change")
+    H, W = gray.shape[:2]
+    out = []
+    boxes = []
+    for it in text_items or []:
+        try:
+            boxes.append((float(it["x0"]), float(it["y"]) - float(it["h"]) / 2.0,
+                          float(it["x1"]), float(it["y"]) + float(it["h"]) / 2.0))
+        except Exception:
+            continue
+
+    def il_of(m, sn):
+        grp = (staff_groups or {}).get(m.system) or []
+        if sn - 1 < len(grp):
+            ys = grp[sn - 1]
+            return (ys[4] - ys[0]) / 4.0, ys
+        return None, None
+
+    def dot_count(e, il):
+        x0, y0, w, h = e.src_bbox
+        cy = y0 + h / 2.0
+        xa, xb = int(x0 + w + 0.1 * il), int(min(W, x0 + w + 1.6 * il))
+        ya, yb = int(max(0, cy - 1.0 * il)), int(min(H, cy + 0.45 * il))
+        if xb - xa < 3 or yb - ya < 3:
+            return 0
+        reg = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
+        n, _l, st, _c = cv2.connectedComponentsWithStats(reg, 8)
+        return sum(1 for j in range(1, n)
+                   if 0.15 * il <= st[j][2] <= 0.6 * il and 0.15 * il <= st[j][3] <= 0.6 * il
+                   and abs(st[j][2] - st[j][3]) <= 0.3 * il
+                   and st[j][0] > 0 and st[j][1] > 0
+                   and st[j][0] + st[j][2] < reg.shape[1] and st[j][1] + st[j][3] < reg.shape[0])
+
+    def ok(m):
+        return (ed.validate(score).get(m.number) or ("",))[0] in good
+
+    for m in score.measures:
+        st = ed.validate(score).get(m.number)
+        if not st or st[0] != "under":
+            continue
+        saved = list(m.elements)
+        state = [(e, e.dotted, e.duration_base, e.in_triplet, getattr(e, "chord_group", -1)) for e in m.elements]
+        what = []
+        # ① 코드 글자 속 가짜 화음 머리
+        for e in list(m.elements):
+            cg = getattr(e, "chord_group", -1)
+            if e.kind != "note" or cg in (-1, None) or not e.src_bbox:
+                continue
+            sibs = [x for x in m.elements if x is not e and getattr(x, "chord_group", -2) == cg and x.kind == "note"]
+            il, ys = il_of(m, e.staff_no)
+            if not sibs or not il:
+                continue
+            cx, cy = e.src_bbox[0] + e.src_bbox[2] / 2.0, e.src_bbox[1] + e.src_bbox[3] / 2.0
+            outside = cy < ys[0] - 0.6 * il or cy > ys[4] + 0.6 * il
+            if outside and any(b[0] <= cx <= b[2] and b[1] <= cy <= b[3] for b in boxes):
+                m.elements.remove(e)
+                if len(sibs) == 1:
+                    sibs[0].chord_group = -1
+                what.append("코드 글자를 머리로 읽은 것 지움")
+        # ② 숫자 3이 없는 잇단음표
+        trip = [e for e in m.elements if e.in_triplet and e.src_bbox]
+        if trip:
+            il, ys = il_of(m, trip[0].staff_no)
+            if il:
+                xa = int(max(0, min(e.src_bbox[0] for e in trip) - il))
+                xb = int(min(W, max(e.src_bbox[0] + e.src_bbox[2] for e in trip) + il))
+                found = False
+                for ya, yb in ((ys[0] - 4.5 * il, ys[0] - 0.15 * il), (ys[4] + 0.15 * il, ys[4] + 4.5 * il)):
+                    ya, yb = int(max(0, ya)), int(min(H, yb))
+                    if yb - ya >= il and xb - xa >= 2 * il:
+                        hit = brush.find_tuplet3(gray[ya:yb, xa:xb] < 140, il)
+                        if hit and hit[0] >= 0.6:
+                            found = True
+                            break
+                if not found:
+                    for e in trip:
+                        e.in_triplet = False
+                    what.append("원본에 없는 셋잇단 표시 풂")
+        # ③ 다른 성부에 겹친 같은 음표
+        by_v = {}
+        for e in m.elements:
+            if not e.is_grace:
+                by_v.setdefault((e.staff_no, e.voice_no), []).append(e)
+        for (sn, v), es in list(by_v.items()):
+            if v == 1 or not es:
+                continue
+            others = [x for (sn2, v2), xs in by_v.items() if sn2 == sn and v2 != v for x in xs]
+            if all(e.kind == "note" and e.src_bbox and any(
+                    o.kind == "note" and o.src_bbox and abs(o.src_bbox[0] - e.src_bbox[0]) < 2
+                    and abs(o.src_bbox[1] - e.src_bbox[1]) < 2 and o.duration_base == e.duration_base
+                    and o.step == e.step and o.octave == e.octave for o in others) for e in es):
+                for e in es:
+                    m.elements.remove(e)
+                what.append("두 성부에 겹친 같은 음표 하나로")
+        # ④ 점 붙이기(보이는 것 모두)
+        cands = []
+        for e in m.elements:
+            if e.kind != "note" or e.is_grace or not e.src_bbox or e.dotted:
+                continue
+            il, _ys = il_of(m, e.staff_no)
+            if il and _dot_count_up(gray, e, il) == 1:
+                cands.append(e)
+        groups = []
+        for e in cands:
+            cg = getattr(e, "chord_group", -1)
+            grp = [x for x in m.elements if x is e or (cg not in (-1, None) and getattr(x, "chord_group", -2) == cg)]
+            if not any(e in g for g in groups):
+                groups.append(grp)
+        for g in groups:
+            for x in g:
+                x.dotted = True
+        if groups:
+            what.append(f"점 {len(groups)}개 붙임(원본에 점이 있음)")
+        if not ok(m) and groups and (ed.validate(score).get(m.number) or ("",))[0] == "over":
+            for e in m.elements:
+                if e.kind == "note" and e.duration_base == 8 and not e.dotted and getattr(e, "beam_group", -1) == -1:
+                    il, _ys = il_of(m, e.staff_no)
+                    if il and _flag_strokes(gray, e, il) == 2:
+                        e.duration_base = 16
+                        what.append("꼬리 둘인 음 16분으로")
+        if ok(m) and any(w.startswith("점") for w in what):
+            out.append(f"{m.number}마디: " + ", ".join(dict.fromkeys(what)))
+            continue
+        # 되돌리기
+        m.elements[:] = saved
+        for e, d, b, t, cg in state:
+            e.dotted, e.duration_base, e.in_triplet = d, b, t
+            e.chord_group = cg
     return out
