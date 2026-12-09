@@ -318,7 +318,7 @@ class AiError(Exception):
         self.kind = kind            # "invalid_key" | "unreachable" | "failed"
 
 
-def _post(body: dict, timeout=120):
+def _post(body: dict, timeout=300):
     req = urllib.request.Request(
         API_URL, data=json.dumps(body).encode("utf-8"), method="POST",
         headers={"x-api-key": api_key(), "anthropic-version": API_VERSION, "content-type": "application/json"})
@@ -335,6 +335,11 @@ def _post(body: dict, timeout=120):
         raise AiError("retry" if ex.code in (429, 500, 502, 503, 529) else "failed", f"{ex.code} {msg}")
     except AiError:
         raise
+    except (TimeoutError, OSError) as ex:
+        import socket
+        if isinstance(ex, (TimeoutError, socket.timeout)) or "timed out" in str(ex):
+            raise AiError("timeout", "응답 시간 초과")          # 서버에는 닿았다 — 연결 안 됨과 구분
+        raise AiError("unreachable", type(ex).__name__)
     except Exception as ex:
         raise AiError("unreachable", type(ex).__name__)
 
@@ -349,29 +354,68 @@ def request(images, staff_counts, first_page=True) -> dict:
     for b in images:
         content.append({"type": "image", "source": {"type": "base64", "media_type": "image/png",
                                                     "data": base64.b64encode(b).decode("ascii")}})
-    body = {"model": model_id(), "max_tokens": 8000, "temperature": 0, "tools": [TOOL],
+    return _call(content, max_tokens=8000)
+
+
+# [v6.13] 요청 모양: 최신 모델은 temperature 등 샘플링 값을 보내면 400, 적응형 사고가 기본으로 켜져 있어
+#   '이 도구로 답하라' 강제와 부딪칠 수 있다(v6.11 첫 실사용에서 'AI 실패'). → 샘플링 값은 보내지 않고 사고는 끈다.
+#   그래도 400이면 서버 메시지를 보고 한 단계씩 물러선다: 사고 설정 빼기 → 도구 강제 풀기.
+_last_error = ""
+
+
+def last_error() -> str:
+    return _last_error
+
+
+def _note_error(msg):
+    global _last_error
+    _last_error = msg
+    try:
+        p = _root() / "ai_last_error.txt"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(time.strftime("%Y-%m-%d %H:%M:%S ") + f"[{model_id()}] " + msg + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _call(content, max_tokens=8000, timeout=300):
+    body = {"model": model_id(), "max_tokens": max_tokens, "tools": [TOOL],
             "tool_choice": {"type": "tool", "name": TOOL["name"]},
+            "thinking": {"type": "disabled"},
             "messages": [{"role": "user", "content": content}]}
-    last = None
-    for attempt in range(2):
+    tried_net = False
+    res = None
+    for _step in range(5):
         try:
-            res = _post(body)
+            res = _post(body, timeout=timeout)
             break
         except AiError as ex:
-            last = ex
-            if ex.kind == "failed" and "temperature" in str(ex) and "temperature" in body:
-                body.pop("temperature")            # 온도 값을 받지 않는 모델
-                continue
-            if ex.kind in ("retry", "unreachable") and attempt == 0:
+            msg = str(ex)
+            low = msg.lower()
+            if ex.kind == "failed" and msg.startswith("400"):
+                if "thinking" in body and "thinking" in low:
+                    body.pop("thinking")                       # 사고 설정을 받지 않는 모델
+                    continue
+                if body.get("tool_choice", {}).get("type") == "tool" and ("tool_choice" in low or "thinking" in low):
+                    body["tool_choice"] = {"type": "auto"}     # 도구 강제를 받지 않는 경우 — 프롬프트로 요청
+                    continue
+                if "temperature" in low or "top_p" in low or "top_k" in low:
+                    for k in ("temperature", "top_p", "top_k"):
+                        body.pop(k, None)
+                    continue
+            if ex.kind in ("retry", "unreachable") and not tried_net:
+                tried_net = True
                 time.sleep(2.0)
                 continue
+            _note_error(msg)
             if ex.kind == "invalid_key":
                 _set(availability=AV_INVALID)
             elif ex.kind == "unreachable":
                 _set(availability=AV_UNREACHABLE)
-            raise AiError("failed" if ex.kind == "retry" else ex.kind, str(ex))
-    else:
-        raise last
+            raise AiError("failed" if ex.kind == "retry" else ex.kind, msg)
+    if res is None:
+        _note_error("요청 모양을 바꿔 가며 다시 보냈지만 받아들여지지 않았습니다")
+        raise AiError("failed", _last_error)
     _set(availability=AV_READY)
     save_settings(requests=int(settings().get("requests") or 0) + 1)
     for blk in res.get("content") or []:
@@ -381,4 +425,22 @@ def request(images, staff_counts, first_page=True) -> dict:
                 data["schema"] = SCHEMA
                 data["model"] = body["model"]
                 return data
-    raise AiError("failed", "schema")
+    why = "응답 형식이 맞지 않습니다"
+    if res.get("stop_reason") == "max_tokens":
+        why += "(응답이 길어 잘림)"
+    _note_error(f"{why} — stop_reason={res.get('stop_reason')}")
+    raise AiError("failed", _last_error)
+
+
+def test_call() -> str:
+    """[v6.13] 설정 창 '연결 시험': 글자만 보내는 아주 작은 요청(실제 요청과 같은 모양). 결과 설명 문구를 돌려준다."""
+    if not api_key():
+        return "키가 풀려 있지 않습니다(암호문을 먼저 넣어 주세요)."
+    content = [{"type": "text", "text": "This is a connection test. Report a song with title 'test' and an empty "
+                "systems list using the report_score_text tool."}]
+    try:
+        _call(content, max_tokens=300, timeout=60)
+        _set(availability=AV_READY)
+        return f"연결 시험 성공 — 모델 {model_id()}가 정상으로 답했습니다."
+    except AiError as ex:
+        return f"연결 시험 실패({ex.kind}): {str(ex)[:300]}"

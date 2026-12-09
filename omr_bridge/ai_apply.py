@@ -124,6 +124,9 @@ def run(score, img, ctx, il, sheet=1, has_pdf_chords=False):
         if ai_text.no_requests or not ai_text.settings().get("auto", True) or not ai_text.api_key():
             return None
         if threading.current_thread() is threading.main_thread() and not os.environ.get("SPROUTY_AI_SYNC"):
+            if ctx.get("_ai_error"):                   # 뒤에서 미리 물었다가 실패 — 이유를 '정보'에 남긴다
+                return dict(chord_items=[], header_items=[], report=dict(job=ai_text.JOB_FAILED),
+                            notes=["AI 글자 읽기에 실패해 AI 없이 불러왔습니다 — " + ctx["_ai_error"]])
             return None                                # 화면을 멈추지 않는다 — 요청은 작업 스레드에서만(prefetch)
         if ai_text.state().get("availability") in (ai_text.AV_INVALID, ai_text.AV_UNREACHABLE):
             return None                                # 이번 실행에서 이미 실패 — 쪽마다 다시 기다리지 않는다
@@ -131,10 +134,9 @@ def run(score, img, ctx, il, sheet=1, has_pdf_chords=False):
         try:
             data = ai_text.request(imgs, counts, first_page=(sheet == 1))
         except ai_text.AiError as ex:
-            ai_text.set_job(ai_text.JOB_FAILED, ex.kind)
+            ai_text.set_job(ai_text.JOB_FAILED, str(ex)[:200])
             return dict(chord_items=[], header_items=[], report=dict(job=ai_text.JOB_FAILED, error=ex.kind),
-                        notes=["AI 글자 읽기에 실패해 AI 없이 불러왔습니다(" + ai_text.label(
-                            "av." + ex.kind if ex.kind in ("invalid_key", "unreachable") else "job.failed") + ")"])
+                        notes=["AI 글자 읽기에 실패해 AI 없이 불러왔습니다 — " + str(ex)[:200]])
         ai_text.cache_put(key, data)
         job = ai_text.JOB_DONE
     known = []
@@ -220,7 +222,8 @@ def prefetch(doc, sheet=1):
         try:
             ai_text.cache_put(key, ai_text.request(imgs, counts, first_page=(sheet == 1)))
         except ai_text.AiError as ex:
-            ai_text.set_job(ai_text.JOB_FAILED, ex.kind)
+            ai_text.set_job(ai_text.JOB_FAILED, str(ex)[:200])
+            doc.ctx["_ai_error"] = str(ex)[:200]
     except Exception:
         import traceback
         traceback.print_exc()

@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "6.12"
+APP_VERSION = "6.13"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -1602,6 +1602,10 @@ class AiDialog(QDialog):
         row2.addStretch(1)
         self.lb_cache = QLabel("")
         row2.addWidget(self.lb_cache)
+        b_test = QPushButton("연결 시험")
+        b_test.setToolTip("글자만 보내는 아주 작은 요청으로 AI가 정상으로 답하는지 확인합니다")
+        b_test.clicked.connect(self._test)
+        row2.addWidget(b_test)
         b_clear = QPushButton("저장분 비우기")
         b_clear.setToolTip("AI가 읽어 둔 결과를 지웁니다 — 다음에 열 때 다시 읽습니다")
         b_clear.clicked.connect(self._clear)
@@ -1625,6 +1629,8 @@ class AiDialog(QDialog):
         text = ai.label("av." + av) + " — " + ai.label("tip." + av)
         if av == ai.AV_READY:
             text += f"  (이 PC에서 보낸 요청 {int(ai.settings().get('requests') or 0)}번)"
+        if ai.last_error():
+            text += "\n최근 실패 이유: " + ai.last_error()[:200]
         self.lb_state.setText(text)
         self.ed_pw.setEnabled(self._has_blob)
         self.b_forget.setEnabled(bool(ai.settings().get("pw")))
@@ -1647,6 +1653,16 @@ class AiDialog(QDialog):
         else:
             self._refresh()
             self.lb_state.setText("암호문이 맞지 않습니다 — 띄어쓰기와 대소문자까지 받은 그대로 넣어 주세요")
+
+    def _test(self):
+        self._ai.save_settings(model=self.cmb.currentData())
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            msg = self._ai.test_call()
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._refresh()
+        self.lb_state.setText(msg)
 
     def _forget(self):
         self._ai.forget_passphrase()
@@ -4330,6 +4346,8 @@ class ScoreEditorWindow(QMainWindow):
             if st.get("detail") and job != ai_text.JOB_FAILED:
                 text += f" · {st['detail']}"
             tip = text
+            if job == ai_text.JOB_FAILED and st.get("detail"):
+                tip = f"{text}: {st['detail']}"            # [v6.13] 서버가 알려 준 이유
         else:
             key, text, tip = av, ai_text.label("av." + av), ai_text.label("tip." + av)
         self.ai_badge.setText("● " + text)
