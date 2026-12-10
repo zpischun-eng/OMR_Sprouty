@@ -503,6 +503,8 @@ def validate(score: Score) -> dict:
                 nt = nxt.quarter_sum(_capacity_of(score, nxt))
                 if 0 < nt < cap - 0.01 and abs(nt + total - cap) < 0.01:
                     status = "ok"
+        if not m.elements and getattr(m, "blank", False):
+            status = "ok"                      # [v6.50] 원본도 비어 있는 마디(겹세로줄 뒤 빈 칸)
         result[m.number] = (status, round(total, 3), cap)
     return result
 

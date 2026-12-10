@@ -275,6 +275,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         except Exception:
             pass
         notes += ik.recover_dropped_notes(score, blobs, ik._gray(img, up), groups)     # [v3.90]
+        notes += ik.fill_empty_measures(score, ik._gray(img, up), groups)              # [v6.50]
         notes += ik.recover_arcs(score, ik._gray(img, up), groups)                     # [v4.00] 붙임줄·이음줄
         notes += ik.recover_accidentals(score, ik._gray(img, up), groups)              # [v3.90]
         notes += ik.breath_marks_from_omr(score, omr, groups, sheet)                   # [v4.51] Audiveris가 읽은 숨표
@@ -331,6 +332,11 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             _lb = []
         ik.mark_text_blobs(blobs, list(ctx.get("text_items") or []) + list(ctx.get("header_items") or []),
                            ctx.get("lyric_tokens"), _lb)    # [v4.10] 글자 자리는 붓 후보에서 뺀다
+        try:
+            ik.mark_nonmusic_blobs(blobs, ik._gray(img, up), groups)    # [v6.50] 음악 기호만 표시
+        except Exception:
+            import traceback
+            traceback.print_exc()
         other = [b for b in blobs if b["kind"] not in ("head", "text") and b.get("measure") is not None]
         if other:
             notes.append(f"그 밖에 인식되지 않은 기호로 보이는 곳 {len(other)}군데를 원본에 주황 점선으로 "

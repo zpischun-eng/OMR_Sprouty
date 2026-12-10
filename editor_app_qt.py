@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "6.40"
+APP_VERSION = "6.50"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -312,6 +312,14 @@ _KEY_NAMES = {
 # ----------------------------------------------------------------------------
 # 디자인 토큰
 # ----------------------------------------------------------------------------
+
+# [v6.50] 표시 종류(내부 키 — 화면 문구와 따로)
+MARK_MISS = "miss"            # 원본에만 있는 잉크(주황 점선)
+MARK_EXTRA = "extra"          # 편집 악보에만 있는 기호(파란 점선)
+MARK_STRONG = "strong"
+MARK_WEAK = "weak"
+MARK_TEXT = "text"
+
 
 class Tokens:
     BG = "#f3f3f5"
@@ -586,6 +594,7 @@ class OriginalImagePanel(SyncedViewport):
     brushDone = Signal(list, float)        # [v2.60] 붓질을 마침 — (붓 자국 점 목록들, 반지름) 곡 좌표
     candidateChosen = Signal(str)          # [v2.60] 후보 고름(내부 키)
     markClicked = Signal(float, float, float, float)   # [v4.10] 주황 점선(붓 후보 자리)을 클릭 — 상자(곡 좌표)
+    markDismissRequested = Signal(float, float, float, float)   # [v6.50] '이 표시 지우기'(정상인 자리)
     brushToggled = Signal(bool)
 
     # ---------------- [v2.60] 붓으로 기호 넣기 ----------------
@@ -683,7 +692,8 @@ class OriginalImagePanel(SyncedViewport):
     def _mark_at(self, pos):
         """[v4.10] 화면 좌표 pos가 들어 있는 주황 점선 상자(곡 좌표) — 없으면 None. 겹치면 가장 작은 것."""
         best = None
-        for x, y, w, h in getattr(self, "_ink_marks", None) or []:
+        for mk_ in getattr(self, "_ink_marks", None) or []:
+            x, y, w, h = mk_[:4]
             x0, y0 = self.world_to_widget(x, y)
             x1, y1 = self.world_to_widget(x + w, y + h)
             if x0 - 6 <= pos.x() <= x1 + 6 and y0 - 6 <= pos.y() <= y1 + 6:
@@ -803,9 +813,25 @@ class OriginalImagePanel(SyncedViewport):
         self.update()
 
     def set_ink_marks(self, bboxes):
-        """[v1.40] 인식되지 않은 잉크 자리(주황 점선)."""
+        """[v1.40] 인식되지 않은 잉크 자리(주황 점선). [v6.50] 항목 (x, y, w, h[, 표시 종류 키])."""
         self._ink_marks = bboxes or []
         self.update()
+
+    def contextMenuEvent(self, ev):
+        """[v6.50] 주황 점선 위 오른쪽 클릭 — 붓으로 읽기 / 이 표시 지우기(정상인 자리)."""
+        mk = self._mark_at(QPointF(ev.pos()))
+        if mk is None:
+            super().contextMenuEvent(ev)
+            return
+        menu = QMenu(self)
+        a_read = menu.addAction("붓으로 이 자리 읽기")
+        a_dis = menu.addAction("이 표시 지우기 (정상인 자리)")
+        act = menu.exec(ev.globalPos())
+        if act is a_read:
+            self.markClicked.emit(*mk[:4])
+        elif act is a_dis:
+            self.markDismissRequested.emit(*mk[:4])
+        ev.accept()
 
     def paintEvent(self, event):
         if self.cand_bar.isVisible():            # [v4.40] 후보 띠가 칠한 자리를 따라가게
@@ -843,7 +869,11 @@ class OriginalImagePanel(SyncedViewport):
             pen.setStyle(Qt.DashLine)
             painter.setPen(pen)
             painter.setBrush(Qt.NoBrush)
-            for x, y, w, h in self._ink_marks:
+            weak_pen = QPen(QColor(150, 150, 150), 1)          # [v6.50] 붓이 기호로 못 읽는 자리 — 약하게
+            weak_pen.setStyle(Qt.DotLine)
+            for mk_ in self._ink_marks:
+                x, y, w, h = mk_[:4]
+                painter.setPen(weak_pen if (len(mk_) > 4 and mk_[4] == MARK_WEAK) else pen)
                 x0, y0 = self.world_to_widget(x, y)
                 x1, y1 = self.world_to_widget(x + w, y + h)
                 painter.drawRect(QRectF(x0 - 5, y0 - 5, (x1 - x0) + 10, (y1 - y0) + 10))
@@ -882,6 +912,18 @@ class ScorePanel(SyncedViewport):
             self._rb_moved = False
             ev.accept()
             return
+        ex_ = self._extra_at(QPointF(ev.pos()))         # [v6.50] 파란 점선 위
+        if ex_ is not None:
+            menu = QMenu(self)
+            a_sel = menu.addAction("이 자리 기호 고르기 (고른 뒤 Delete로 지우기)")
+            a_dis = menu.addAction("이 표시 지우기 (정상인 자리)")
+            act = menu.exec(ev.globalPos())
+            if act is a_sel:
+                self.extraMarkClicked.emit(*ex_)
+            elif act is a_dis:
+                self.extraDismissRequested.emit(*ex_)
+            ev.accept()
+            return
         # [v2.52] 고른 음표 위에서 누를 때만 메뉴(그 밖의 오른쪽 버튼은 화면 끌기 전용)
         lay = getattr(self, "layout_obj", None)
         if lay is not None:
@@ -891,6 +933,23 @@ class ScorePanel(SyncedViewport):
                 self.contextRequested.emit((ev.globalPos(), g))
         ev.accept()
     marqueeSelected = Signal(list)         # [드래그 다중선택] 사각형 안의 Glyph 목록
+    extraMarkClicked = Signal(float, float, float, float)       # [v6.50] 파란 점선(편집 악보에만 있는 기호) 클릭
+    extraDismissRequested = Signal(float, float, float, float)  # [v6.50] '이 표시 지우기'
+
+    def set_extra_marks(self, boxes):
+        """[v6.50] 원본에는 없고 편집 악보에만 그려진 기호 자리 [(x, y, w, h)] 곡 좌표 — 파란 점선."""
+        self._extra_marks = boxes or []
+        self.update()
+
+    def _extra_at(self, pos):
+        best = None
+        for x, y, w, h in getattr(self, "_extra_marks", None) or []:
+            x0, y0 = self.world_to_widget(x, y)
+            x1, y1 = self.world_to_widget(x + w, y + h)
+            if x0 - 6 <= pos.x() <= x1 + 6 and y0 - 6 <= pos.y() <= y1 + 6:
+                if best is None or w * h < best[2] * best[3]:
+                    best = (x, y, w, h)
+        return best
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1001,7 +1060,12 @@ class ScorePanel(SyncedViewport):
         if d.x() * d.x() + d.y() * d.y() <= 25 and self.layout_obj is not None:
             wx, wy = self.widget_to_world(event.position())
             ctrl = bool(event.modifiers() & Qt.ControlModifier)
-            self.elementPicked.emit(self.layout_obj.hit_test(wx, wy), ctrl)
+            g_ = self.layout_obj.hit_test(wx, wy)
+            ex_ = self._extra_at(event.position()) if g_ is None else None
+            if ex_ is not None:                    # [v6.50] 파란 점선 안 빈 곳 클릭 → 그 자리 기호 고르기
+                self.extraMarkClicked.emit(*ex_)
+            else:
+                self.elementPicked.emit(g_, ctrl)
         self._press_pos = None
 
     def _glyphs_in_rect(self, rect_widget: QRectF):
@@ -1067,6 +1131,15 @@ class ScorePanel(SyncedViewport):
             painter.setBrush(Qt.NoBrush)
             painter.drawRect(QRectF(X0, Y0, X1 - X0, Y1 - Y0))
 
+        if getattr(self, "_extra_marks", None):          # [v6.50] 편집 악보에만 있는 기호 — 파란 점선
+            pen_ = QPen(QColor("#2f6fe0"), 2)
+            pen_.setStyle(Qt.DashLine)
+            painter.setPen(pen_)
+            painter.setBrush(Qt.NoBrush)
+            for x, y, w, h in self._extra_marks:
+                X0, Y0 = self.world_to_widget(x, y)
+                X1, Y1 = self.world_to_widget(x + w, y + h)
+                painter.drawRect(QRectF(X0 - 5, Y0 - 5, (X1 - X0) + 10, (Y1 - Y0) + 10))
         # [드래그 다중선택] 진행 중인 사각형(반투명 파란 배경 + 테두리)
         if self._marquee_rect is not None:
             painter.setPen(QPen(QColor("#3d7ee8"), 1.5, Qt.DashLine))
@@ -2918,6 +2991,9 @@ class ScoreEditorWindow(QMainWindow):
         self.score_panel.viewChanged.connect(self.image_panel.set_view)
         self.score_panel.elementPicked.connect(self.on_select)
         self.score_panel.marqueeSelected.connect(self.on_marquee_select)
+        self.score_panel.extraMarkClicked.connect(self._on_extra_mark_clicked)          # [v6.50]
+        self.score_panel.extraDismissRequested.connect(lambda *b: self._dismiss_mark(MARK_EXTRA, b))
+        self.image_panel.markDismissRequested.connect(lambda *b: self._dismiss_mark(MARK_MISS, b))
 
     def _wire_toolbar(self):
         self.toolbar.openImageRequested.connect(self.on_open)
@@ -4162,15 +4238,112 @@ class ScoreEditorWindow(QMainWindow):
             return
         sx, sy = getattr(self, "sx", 1.0), getattr(self, "sy", 1.0)
         boxes = [q["blob"]["box"] for q in (getattr(self.score, "suggestions", None) or [])]
-        boxes += [b["box"] for b in (getattr(self.score, "ink_blobs", None) or [])
-                  if b["kind"] in ("dot", "other", "hidden") and b.get("measure") is not None      # "text"는 글자 — 제외
-                  and not self._ink_resolved(b)]
+        ib_ = [b["box"] for b in (getattr(self.score, "ink_blobs", None) or [])
+               if b["kind"] in ("dot", "other", "hidden") and b.get("measure") is not None      # "text"는 글자 — 제외
+               and not self._ink_resolved(b)]
+        if getattr(self, "_diff_ok", False):
+            # [v6.50] 편집 악보를 원본과 겹쳐 본 결과가 있으면, 인식 단계의 미인식 잉크 중 '편집 악보에도 그려진'
+            # 것(쐐기 끝·이음줄 조각처럼 Audiveris 기호 상자 밖으로 삐져나온 잉크)은 뺀다 — 겹쳐 본 차이와
+            # 겹치는 것만 남긴다
+            dm_ = getattr(self, "_diff_marks", None) or []
+            ib_ = [b for b in ib_ if any(d[0] - 4 < b[2] and b[0] < d[2] + 4 and d[1] - 4 < b[3] and b[1] < d[3] + 4
+                                          for d in dm_)]
+        boxes += ib_
         # [v4.10] 원본과 겹쳐 본 차이(원본에만 있는 잉크)도 붓 후보 자리로 — 이미 표시된 자리와 겹치면 하나만
         for d in getattr(self, "_diff_marks", None) or []:
             if not any(d[0] < b[2] and b[0] < d[2] and d[1] < b[3] and b[1] < d[3] for b in boxes):
                 boxes.append(d[:4])
-        self.image_panel.set_ink_marks([(x0 * sx, y0 * sy, (x1 - x0) * sx, (y1 - y0) * sy)
-                                        for x0, y0, x1, y1 in boxes])
+        n_sugg = len(getattr(self.score, "suggestions", None) or [])
+        out = []
+        for i, (x0, y0, x1, y1) in enumerate(boxes):
+            if self._is_dismissed(MARK_MISS, (x0, y0, x1, y1)):
+                continue
+            kind = MARK_STRONG if i < n_sugg else self._mark_kind((x0, y0, x1, y1))
+            if kind == MARK_TEXT:
+                continue                        # [v6.50] 음악 기호에만 표시 — 붓이 글자로 읽는 자리는 뺀다
+            out.append((x0 * sx, y0 * sy, (x1 - x0) * sx, (y1 - y0) * sy, kind))
+        self.image_panel.set_ink_marks(out)
+        if hasattr(self.score_panel, "set_extra_marks"):
+            self.score_panel.set_extra_marks(
+                [(x0 * sx, y0 * sy, (x1 - x0) * sx, (y1 - y0) * sy)
+                 for x0, y0, x1, y1, *_r in (getattr(self, "_extra_marks", None) or [])
+                 if not self._is_dismissed(MARK_EXTRA, (x0, y0, x1, y1))])
+
+    # ---------------------------------------------------------------- [v6.50] 표시 정리
+    def _mark_kind(self, box):
+        """원본 쪽 표시 하나를 붓으로 미리 읽어 본다(결과는 저장해 둔다):
+        MARK_TEXT = 글자로 읽힘(표시하지 않음) · MARK_WEAK = 어떤 기호와도 잘 안 맞음(회색 점선) · MARK_STRONG."""
+        cache = self.__dict__.setdefault("_mark_kind_cache", {})
+        key = tuple(int(round(v)) for v in box)
+        if key in cache:
+            return cache[key]
+        kind = MARK_STRONG
+        try:
+            from omr_bridge import brush
+            sx, sy = getattr(self, "sx", 1.0), getattr(self, "sy", 1.0)
+            x0, y0, x1, y1 = box
+            strokes, r = self.image_panel.fill_box_strokes(x0 * sx, y0 * sy, (x1 - x0) * sx, (y1 - y0) * sy)
+            ctx = self._brush_context(strokes)
+            if ctx is not None:
+                res = brush.analyze(ctx["gray"], ctx["strokes_page"], r / ctx["sx"], ctx["grp_page"],
+                                    ctx["heads"], ctx["il"])
+                if res is None:
+                    kind = MARK_TEXT
+                else:
+                    k0, s0 = res["cands"][0]
+                    texty = bool(res["geom"].get("texty"))
+                    if texty and not (k0 in brush.TEXTS and s0 >= 0.85):
+                        kind = MARK_TEXT
+                    elif s0 < 0.6:
+                        kind = MARK_WEAK
+        except Exception:
+            kind = MARK_STRONG
+        cache[key] = kind
+        return kind
+
+    def _is_dismissed(self, which, box):
+        for w_, b_ in getattr(self.score, "dismissed_marks", None) or []:
+            if w_ == which and abs(b_[0] - box[0]) <= 4 and abs(b_[1] - box[1]) <= 4 \
+                    and abs(b_[2] - box[2]) <= 4 and abs(b_[3] - box[3]) <= 4:
+                return True
+        return False
+
+    def _dismiss_mark(self, which, wbox):
+        """'이 표시 지우기' — 곡 좌표 상자를 원본 좌표로 바꿔 악보에 적어 둔다(편집 파일에 함께 저장)."""
+        if self.score is None:
+            return
+        sx, sy = getattr(self, "sx", 1.0), getattr(self, "sy", 1.0)
+        x, y, w, h = wbox
+        box = (x / sx, y / sy, (x + w) / sx, (y + h) / sy)
+        if not hasattr(self.score, "dismissed_marks") or self.score.dismissed_marks is None:
+            self.score.dismissed_marks = []
+        self.score.dismissed_marks.append((which, tuple(round(v, 1) for v in box)))
+        self._dirty = True
+        self._refresh_ink_marks()
+        self._set_status("표시를 지웠습니다 — 편집을 저장하면 다음에 열어도 나오지 않습니다")
+
+    def _on_extra_mark_clicked(self, x, y, w, h):
+        """파란 점선(편집 악보에만 있는 기호) — 그 자리의 기호를 고른다. Delete로 지운다."""
+        lay = getattr(self.score_panel, "layout_obj", None)
+        if lay is None:
+            return
+        pad = 0.4 * (lay.staff_space or 10)
+        found = [g for g in lay.glyphs
+                 if g.cell and g.cell[0] < x + w + pad and x - pad < g.cell[2]
+                 and g.cell[1] < y + h + pad and y - pad < g.cell[3]]
+        if not found:
+            cx, cy = x + w / 2.0, y + h / 2.0
+            near = sorted(lay.glyphs, key=lambda g: (g.x - cx) ** 2 + (g.y - cy) ** 2)[:1]
+            found = [g for g in near if abs(g.x - cx) <= 2.5 * (lay.staff_space or 10)]
+        if not found:
+            self._set_status("편집 악보에만 있는 자리입니다 — 이음줄·쐐기 같은 선 기호면 그 선을 직접 골라 지우세요")
+            return
+        found.sort(key=lambda g: g.x)
+        if len(found) == 1:
+            self.on_select(found[0], False)
+        else:
+            self.on_marquee_select(found)
+        self._set_status(f"원본에 없는 기호 {len(found)}개를 골랐습니다 — 지우려면 Delete, 아니면 오른쪽 클릭 → '이 표시 지우기'")
 
     def _delete(self):
         if getattr(self, "selected_suggestion", None) is not None:
@@ -4818,6 +4991,8 @@ class ScoreEditorWindow(QMainWindow):
 
     def _after_edit(self, keep):
         self._diff_dirty = True                # [v4.10] 악보가 바뀜 — 붓 후보 자리는 붓을 다시 켤 때 새로 찾는다
+        if getattr(self, "_extra_marks", None):   # [v6.50] 파란 점선이 있으면 편집 뒤 잠시 후 다시 비교
+            QTimer.singleShot(900, self._recompute_marks_if_dirty)
         self._auto_repair([keep])
         self._resync_synthetic_pos(keep)
         self.selected = keep
@@ -5278,19 +5453,30 @@ class ScoreEditorWindow(QMainWindow):
         """[v4.10] 붓 후보 자리 다시 찾기: 지금 악보를 그려 원본과 겹쳐 보고 원본에만 있는 잉크 덩어리를 표시한다.
         한 페이지 악보에서만(여러 페이지 악보는 인식 단계의 미인식 잉크 표시만 쓴다). 실패해도 편집은 계속."""
         self._diff_marks = []
+        self._extra_marks = []
+        self._mark_kind_cache = {}              # [v6.50] 붓 미리 읽기 결과는 새로 찾을 때 비운다
+        self._diff_ok = False
         self._diff_dirty = False
         if self.score is None or self.original_bgr is None or getattr(self, "_book_state", None) is not None:
             return
         try:
             from omr_bridge import verify as _vf
-            self._diff_marks = _vf.brush_candidates(
+            self._diff_ok = False
+            self._diff_marks, self._extra_marks = _vf.diff_candidates(
                 self.score, self.original_bgr, self.by_sys, self.sx, self.sy, self.barlines, self.staff_groups,
                 self.staff_left, getattr(self, "staff_clefs", None), getattr(self, "staff_parts", None),
                 self.header_items)
+            self._diff_ok = True
         except Exception:
             import traceback
             traceback.print_exc()
             self._diff_marks = []
+            self._diff_ok = False
+
+    def _recompute_marks_if_dirty(self):
+        if getattr(self, "_diff_dirty", False) and self.score is not None:
+            self._compute_diff_marks()
+            self._refresh_ink_marks()
 
     def _on_brush_toggled_marks(self, on):
         """붓을 켤 때, 편집으로 악보가 바뀌었으면 후보 자리를 다시 찾는다."""

@@ -2703,6 +2703,49 @@ def mark_text_blobs(blobs, text_items, lyric_tokens, lyric_bands=None):
     return n
 
 
+def mark_nonmusic_blobs(blobs, gray, staff_groups):
+    """[v6.50] '오인식 표시는 음악 기호에만' — 글자 띠로 못 거른 나머지를 모양·자리로 거른다(kind → "text").
+      · 자리: 가장 가까운 보표의 위 5칸·아래 4.5칸 밖(제목·꼬리말·가사 아래 글자 등)
+      · 회색: 덩어리 잉크의 가운데 밝기가 회색(75 이상) — 회색 타원 속 글자('그렇지')·바탕 무늬
+      · 글자 줄: 오선 밖에서 비슷한 높이의 다른 덩어리와 가로로 나란히(같은 높이 띠) 2개 이상
+    반환: 바꾼 개수."""
+    if gray is None or not blobs:
+        return 0
+    H, W = gray.shape[:2]
+    staves = []
+    for line, grp in (staff_groups or {}).items():
+        for ys in grp or []:
+            staves.append((line, ys[0], ys[4], (ys[4] - ys[0]) / 4.0))
+    if not staves:
+        return 0
+    n = 0
+    cand = [b for b in blobs if b.get("kind") in ("other", "dot", "hidden")]
+    info = []
+    for b in cand:
+        x0, y0, x1, y1 = [int(v) for v in b["box"]]
+        cy = (y0 + y1) / 2.0
+        top, bot, il = min(((t, bo, i) for _l, t, bo, i in staves),
+                           key=lambda q: 0 if q[0] <= cy <= q[1] else min(abs(cy - q[0]), abs(cy - q[1])))
+        out_zone = cy < top - 5.0 * il or cy > bot + 4.5 * il
+        reg = gray[max(0, y0):min(H, y1 + 1), max(0, x0):min(W, x1 + 1)]
+        px = reg[reg < 200]
+        greyish = px.size >= 8 and float(np.median(px)) >= 75
+        outside = cy < top - 0.6 * il or cy > bot + 0.6 * il
+        info.append((b, out_zone or greyish, outside, y0, y1, il, x0, x1))
+    for i, (b, bad, outside, y0, y1, il, x0, x1) in enumerate(info):
+        if not bad and outside:
+            h = y1 - y0
+            row = [q for j, q in enumerate(info) if j != i and q[2]
+                   and abs((q[3] + q[4]) / 2.0 - (y0 + y1) / 2.0) <= 0.4 * max(h, 1)
+                   and 0.5 * h <= q[4] - q[3] <= 2.0 * max(h, 1)
+                   and min(abs(q[6] - x1), abs(x0 - q[7])) <= 2.5 * il]
+            bad = len(row) >= 1 and h <= 2.2 * il
+        if bad:
+            b["kind"] = "text"
+            n += 1
+    return n
+
+
 def _text_boxes(text_items, min_chars=3):
     """글자 3자 이상인 PDF 글자 항목의 상자 [(x0, y0, x1, y1)] (위아래 1/4 글자 높이 여유)."""
     boxes = []
@@ -2913,6 +2956,148 @@ def detect_tail_final(score, gray, staff_groups, barlines):
         out[sid] = (xs_ + xe_) / 2.0
     score.tail_final = out
     return out
+
+
+def fill_empty_measures(score, gray, staff_groups):
+    """[v6.50] 음표가 하나도 없는 마디(Audiveris가 마디선만 읽음 — 성가 504-1·463·428의 줄 끝 온음표 마디)에서
+    기둥 없는 빈 머리(온음표)를 찾아 넣는다. 오선을 지운 뒤 머리 크기(가로 1.1~2.1칸, 세로 0.6~1.35칸, 위아래로
+    붙은 화음은 세로 2.7칸까지)의 속 빈 덩어리만. 마디 용량이 4박일 때 온음표로, 3박이면 점2분으로 넣고,
+    그 밖이면 넣지 않는다. 반환: 알림 문구 목록."""
+    from score import editing as ed
+    from score.model import Element, _alter_map
+    staff_clefs = getattr(score, "staff_clefs", None) or {}
+    H, W = gray.shape[:2]
+    done = []
+    for m in score.measures:
+        if any(e.kind in ("note", "rest") for e in m.elements):
+            continue
+        b = getattr(m, "_src_bounds", None)
+        grp = (staff_groups or {}).get(m.system) or []
+        if not b or not grp or b[1] >= 10 ** 8:
+            continue
+        added = []
+        for sn, ys in enumerate(grp, start=1):
+            il = (ys[4] - ys[0]) / 4.0
+            if il <= 2:
+                continue
+            xa, xb = int(max(0, b[0] + 0.6 * il)), int(min(W, b[1] - 0.4 * il))
+            ya, yb = int(max(0, ys[0] - 3.2 * il)), int(min(H, ys[4] + 3.2 * il))
+            if xb - xa < 2 * il or yb - ya < 4 * il:
+                continue
+            ink = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
+            klen = max(5, int(2.2 * il))
+            lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (klen, 1)))
+            vlen = max(5, int(1.8 * il))
+            stems = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, vlen)))
+            body = ink & (1 - lines) & (1 - stems)
+            ck = max(3, int(0.3 * il)) | 1          # 오선이 지나가며 끊은 고리를 다시 잇는다
+            body = cv2.morphologyEx(body, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, ck)))
+            n, lab, st, _c = _ccs(body, 8)
+            for j in range(1, n):
+                x, y, w, h, area = st[j]
+                if not (0.85 * il <= w <= 2.1 * il and 0.6 * il <= h <= 2.7 * il):
+                    continue
+                if area > 0.72 * w * h:                # 속이 찬 덩어리(검은 머리·글자)는 아니다
+                    continue
+                k = 1 if h <= 1.35 * il else 2
+                if w < 1.15 * (h / k):                  # 머리는 옆으로 길쭉하다(코드 글자 'A'·숫자는 세로로 김)
+                    continue
+                cy0 = ya + y + h / 2.0
+                if cy0 < ys[0] - 2.3 * il or cy0 > ys[4] + 2.3 * il:   # 덧줄 두세 개 밖은 글자 자리
+                    continue
+                # 속 빈 고리: 덩어리 안에 닫힌 구멍이 있어야 한다
+                comp = (lab[y:y + h, x:x + w] == j).astype(np.uint8)
+                cnts, hier = cv2.findContours(comp, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+                holes = sum(1 for hh in (hier[0] if hier is not None else []) if hh[3] >= 0)
+                if holes < k:
+                    continue
+                cys = [ya + y + h / 2.0] if k == 1 else [ya + y + 0.48 * il, ya + y + h - 0.48 * il]
+                # 기둥이 머리에 닿아 있으면 2분음표, 없으면 온음표 · 머리 오른쪽 점이면 점음표
+                sx0, sx1 = max(0, x - int(0.35 * il)), min(stems.shape[1], x + w + int(0.35 * il))
+                has_stem = bool(stems[max(0, y - int(0.3 * il)):y + h + int(0.3 * il), sx0:sx1].any())
+                base = 2 if has_stem else 1
+                dx0, dx1 = x + w + 1, min(ink.shape[1], x + w + int(1.0 * il))
+                dpart = (body[max(0, y - int(0.4 * il)):y + h, dx0:dx1] > 0).astype(np.uint8)
+                nd, _l2, sd, _c2 = _ccs(dpart, 8)
+                dotted = any(0.15 * il <= sd[q][2] <= 0.6 * il and 0.15 * il <= sd[q][3] <= 0.6 * il
+                             for q in range(1, nd))
+                cl = staff_clefs.get(m.system) or []
+                clef = cl[sn - 1] if sn - 1 < len(cl) else ("F" if sn >= 2 else "G")
+                for cy in cys:
+                    steps = int(round((cy - ys[0]) / (il / 2.0)))
+                    dia = _DIA_TOP.get(clef, 38) - steps
+                    step, octave = _STEP[dia % 7], dia // 7
+                    el = Element(kind="note", duration_base=base, dotted=dotted, step=step, octave=octave,
+                                 alter=_alter_map(score.key_at(m.number)).get(step, 0),
+                                 src_bbox=(xa + x, cy - 0.5 * il, w, il), src_x=xa + x, staff_no=sn,
+                                 voice_no=1, synthetic=True)
+                    el.auto_added = True
+                    added.append(el)
+        if not added:
+            # 원본도 비어 있으면(겹세로줄 뒤 빈 칸 — 성가 364·473) 틀린 마디가 아니다: blank 표시
+            ink_px, area_il = 0, 0.0
+            for sn, ys in enumerate(grp, start=1):
+                il = (ys[4] - ys[0]) / 4.0
+                xa, xb = int(max(0, b[0] + 0.5 * il)), int(min(W, b[1] - 0.5 * il))
+                ya, yb = int(max(0, ys[0] - 2.0 * il)), int(min(H, ys[4] + 2.0 * il))
+                if xb - xa < 2 or yb - ya < 2:
+                    continue
+                ink = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
+                lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN,
+                                         cv2.getStructuringElement(cv2.MORPH_RECT, (max(5, int(2.2 * il)), 1)))
+                ink_px += int((ink & (1 - lines)).sum())
+                area_il = max(area_il, il * il)
+            if area_il and ink_px < 0.6 * area_il:
+                m.blank = True
+                continue
+            # 머리가 없으면 온마디 쉼표(둘째 줄에 매달린 검은 네모) 또는 여러 마디 쉼표(가운데 굵은 막대)를 찾는다
+            for sn, ys in enumerate(grp, start=1):
+                il = (ys[4] - ys[0]) / 4.0
+                if il <= 2:
+                    continue
+                xa, xb = int(max(0, b[0] + 0.4 * il)), int(min(W, b[1] - 0.4 * il))
+                ya, yb = int(max(0, ys[0])), int(min(H, ys[4]))
+                if xb - xa < 1.5 * il or yb <= ya:
+                    continue
+                ink = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
+                klen = max(5, int(1.6 * il))
+                er = cv2.erode(ink, cv2.getStructuringElement(cv2.MORPH_RECT, (3, max(3, int(0.3 * il)))))
+                n, lab, st, _c = _ccs(er, 8)
+                hit = None
+                for j in range(1, n):
+                    x, y, w, h, area = st[j]
+                    cy = ya + y + h / 2.0
+                    if 0.8 * il <= w <= 1.8 * il and 0.15 * il <= h <= 0.6 * il and ys[0] + 0.9 * il <= cy <= ys[2]:
+                        hit = ("whole", xa + x, ys[1], w)
+                    elif w >= 2.8 * il and 0.2 * il <= h <= 0.9 * il and ys[1] < cy < ys[3]:
+                        hit = ("multi", xa + x, ys[2], w)
+                if hit:
+                    el = Element(kind="rest", duration_base=1, dotted=False, src_bbox=(hit[1], hit[2], hit[3], 0.5 * il),
+                                 src_x=hit[1], staff_no=sn, voice_no=1, synthetic=True)
+                    el.auto_added = True
+                    m.elements.append(el)
+                    done.append(f"{m.number}마디 " + ("온쉼표" if hit[0] == "whole" else "여러 마디 쉼표(1마디로)"))
+            continue
+        # 같은 보표의 머리들은 한 화음
+        by_sn = {}
+        for el in added:
+            by_sn.setdefault(el.staff_no, []).append(el)
+        cg = max([e.chord_group for e in m.elements if getattr(e, "chord_group", None) is not None] + [0])
+        for sn, els in by_sn.items():
+            if len(els) > 1:
+                cg += 1
+                x0 = min(e.src_x for e in els)
+                for e in els:
+                    e.chord_group = cg
+                    e.src_x = x0
+        m.elements.extend(added)
+        if ed.validate(score).get(m.number, ("",))[0] in ("ok", "anacrusis", "time_change"):
+            done.append(f"{m.number}마디 " + "+".join(f"{e.step}{e.octave}" for e in added))
+        else:
+            for e in added:
+                m.elements.remove(e)
+    return ([f"Audiveris가 읽지 못한 빈 마디의 온음표·쉼표를 원본에서 찾아 넣었습니다: {', '.join(done)}"]
+            if done else [])
 
 
 def recover_dropped_notes(score, blobs, gray, staff_groups, only=None):

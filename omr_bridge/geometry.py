@@ -399,7 +399,7 @@ def _parse_staff(staff_el, part_el, geo: SheetGeometry, stack_repeats=None,
         try:
             mid = int(raw_id)
         except ValueError:
-            if not has_content:
+            if not has_content and not _keep_empty_suffix(meas_el, geo):
                 # "7C" 처럼 접미사 붙은 특수 마디 중 <voice>가 없는 경우
                 # (실측: 음표/성부 없이 마디선 정보만 있는 "여백/장식용"
                 # 마디, 접미사 C는 cautionary로 추정) — 실제 음악 내용이
@@ -450,6 +450,20 @@ def _parse_staff(staff_el, part_el, geo: SheetGeometry, stack_repeats=None,
         staff_geo.measures.append(mg)
 
     return staff_geo
+
+
+def _keep_empty_suffix(meas_el, geo):
+    """[v6.50] 음표 없는 접미사 마디("3C")라도 오른쪽 마디선이 있으면 진짜 마디다 — Audiveris가 그 안의 음표를
+    못 읽었을 뿐(성가 504-1·463·428: 줄 끝 좁은 마디의 온음표(화음)를 못 읽어 마디가 통째로 사라졌고, 박자
+    검산도 그 마디를 볼 수 없었다). 마디로 남기면 빈 마디로 '부족' 표시되고 빠진 머리 찾기가 그 안을 본다.
+    마디선이 없는 것(줄 끝의 예고 조표·박자표 자리)은 예전처럼 건너뛴다."""
+    rb = meas_el.find("right-barline")
+    if rb is None:
+        return False
+    sb = rb.find("staff-barlines")
+    if sb is None or not (sb.text or "").strip():
+        return False
+    return geo.glyphs.get(sb.text.strip().split()[0]) is not None
 
 
 def chord_to_members(geo: SheetGeometry, chord_id: str):

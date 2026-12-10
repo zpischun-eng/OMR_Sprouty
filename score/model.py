@@ -523,7 +523,12 @@ def build_score_model(key, time_signature, elements, pitches, barlines,
             lo, hi = bounds[m], bounds[m + 1]
             in_measure = [(el, p) for el, p in line_items if lo <= _ex(el) < hi]
             if not in_measure:
-                continue
+                # [v6.50] 마디선 둘 사이가 보통 마디 폭이면 음표를 못 읽었어도 빈 마디로 남긴다(성가 504-1 등:
+                # 줄 끝 온음표 마디가 통째로 사라져 박자 검산도 못 봤다). 겹세로줄처럼 좁은 틈은 건너뛴다.
+                widths_ = [b_ - a_ for a_, b_ in zip(bounds[1:-1], bounds[2:]) if b_ < 10 ** 8] or [0]
+                med_ = sorted(widths_)[len(widths_) // 2]
+                if not (m > 0 and hi < 10 ** 8 and med_ > 0 and hi - lo >= 0.35 * med_):
+                    continue
             measure_no += 1
             # 이 마디를 닫는 마디선(=경계 hi)의 종류
             end_kind = types_l.get(hi, "normal") if hi in types_l else "normal"
@@ -546,6 +551,7 @@ def build_score_model(key, time_signature, elements, pitches, barlines,
                               end_barline=end_kind, start_repeat=start_rep, start_repeat_x=start_rep_x,
                               target_capacity=tcap, time_sig_change=tsc,
                               key_change=kch)
+            measure._src_bounds = (lo, hi)      # [v6.50] 빈 마디 채우기용 원본 x 범위(Audiveris 좌표)
             if kch is not None:                 # [v1.10] 이 마디부터 새 조표의 음높이 규칙
                 alter = _alter_map(kch)
             first_in_system = False

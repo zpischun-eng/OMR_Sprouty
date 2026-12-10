@@ -181,6 +181,15 @@ def load_pages(path, progress=None, timeout_sec=900):
 
 def brush_candidates(score, orig_bgr, by_sys, sx, sy, barlines, staff_groups, staff_left, staff_clefs,
                      staff_parts, header_items):
+    """원본에만 있는 잉크 자리(붓 후보) — diff_candidates의 앞쪽."""
+    return diff_candidates(score, orig_bgr, by_sys, sx, sy, barlines, staff_groups, staff_left, staff_clefs,
+                           staff_parts, header_items)[0]
+
+
+def diff_candidates(score, orig_bgr, by_sys, sx, sy, barlines, staff_groups, staff_left, staff_clefs,
+                    staff_parts, header_items):
+    """[v6.50] (원본에만 있는 잉크 자리, 편집 악보에만 있는 잉크 자리). 뒤쪽은 [(x0, y0, x1, y1, 유형)] —
+    원본에 없는데 편집 악보에 그려진 기호(지울 후보). 둘 다 오선 위 5칸·아래 4.5칸 안(음악 기호 자리)만."""
     """[v4.10] 붓 후보 자리: 지금 악보를 원본 크기로 그려 원본과 겹쳐 보고, '원본에만 있는 잉크' 덩어리의 상자를
     돌려준다(원본 그림 좌표 [(x0, y0, x1, y1, 유형)]). 글자(가사·코드 이름·제목)와 글꼴 차이는 일괄 검증과 같은
     방법으로 뺀다. 자리만 옮겨 그려진 것('moved')과 편집 악보 쪽이 더 많은 덩어리는 후보가 아니다.
@@ -199,13 +208,16 @@ def brush_candidates(score, orig_bgr, by_sys, sx, sy, barlines, staff_groups, st
     boxes = [(mb.measure.number, mb.measure.system, mb.bbox[0], mb.bbox[2]) for mb in lay.measure_boxes]
     pd = PageData(1, _gray(orig_bgr), ren, staves, il, boxes,
                   _harmony_boxes(score, il, sx, sy, 0.0, oh, header_items))
-    out = []
+    out, extra_out = [], []
     res = diff_page(pd)
     miss_mask = res["_masks"][2]
     for b in res["blobs"]:
-        if b["type"] == "moved" or b["miss"] < 0.12 * il * il or b["miss"] < 2 * b["extra"]:
+        if b.get("staff_dist", 0) > 4.5:
             continue
-        if b.get("staff_dist", 0) > 6:
+        if b["type"] != "moved" and b["extra"] >= 0.15 * il * il and b["extra"] >= 2 * b["miss"]:
+            extra_out.append((b["x"], b["y"], b["x"] + b["w"], b["y"] + b["h"], b["type"]))
+            continue
+        if b["type"] == "moved" or b["miss"] < 0.12 * il * il or b["miss"] < 2 * b["extra"]:
             continue
         # 그 덩어리의 '원본에만 있는 잉크'를 가로 토막들로(두 줄에 하나) — 붓이 상자 전체가 아니라 그 잉크만 칠하게.
         # 상자를 통째로 칠하면 옆 음표의 기둥·오선이 섞여 이음줄을 못 읽는다(성가 451번 8마디).
@@ -220,7 +232,7 @@ def brush_candidates(score, orig_bgr, by_sys, sx, sy, barlines, staff_groups, st
             for s_, e_ in zip(np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]):
                 runs.append((int(x0 + s_), int(x0 + e_ - 1), int(y0 + r)))
         out.append((x0, y0, x1, y1, b["type"], runs))
-    return out
+    return out, extra_out
 
 
 def _harmony_boxes(score, il, sx, sy, dy, h, items=None):
@@ -451,6 +463,21 @@ def diff_page(pd):
         # 전곡 검증 덩어리의 1/3(약 6,400개)이 8분음표 꼬리 곡선 차이였다
         if mp > 0 and ep > 0 and bw2 <= 1.3 * il and bh2 <= 1.7 * il and mp + ep < 0.45 * il * il:
             continue
+        # [v6.50] 선 기호의 길이 차이(쐐기·이음줄 끝이 원본보다 짧게 그려짐)는 빠진 기호가 아니다:
+        # 원본에만 있는 납작한 조각인데, 바로 옆(1.5칸 안) 같은 높이에 편집 악보 잉크가 이어지면 건너뛴다
+        if ep == 0 and bh2 <= 1.4 * il:
+            pad_ = int(1.5 * il)
+            ya_, yb_ = max(0, y), min(b.shape[0], y + bh)
+            left_ = b[ya_:yb_, max(0, x - pad_):x]
+            right_ = b[ya_:yb_, x + bw:min(b.shape[1], x + bw + pad_)]
+            on_staff_ = any(top - 0.3 * il <= y + bh / 2.0 <= bot + 0.3 * il for _l, top, bot in pd.staves)
+            if not on_staff_ and (left_.sum() + right_.sum()) >= 0.3 * mp:
+                continue
+        # [v6.50] 음악 기호만: 원본 쪽 차이가 회색 잉크(회색 타원 속 글자·바탕 무늬)면 기호가 아니다
+        if mp > ep:
+            sub_o = pd.orig[y:y + bh, x:x + bw][(lab_u[y:y + bh, x:x + bw] == j) & miss_m[y:y + bh, x:x + bw]]
+            if sub_o.size >= 8 and float(np.median(sub_o)) >= 75:
+                continue
         cx, cy = x + bw / 2.0, y + bh / 2.0
         line, dist = None, 1e9
         for l_, top, bot in pd.staves:
