@@ -102,35 +102,137 @@ def _inline(boxes):
     return [b for b in boxes if abs((b[1] + b[3]) / 2.0 - cy) <= 0.6 * hh]
 
 
-def place_lyrics(work, band, syl, sp):
+def _is_dash_box(bx, hgt):
+    """붙임표(–, —) 모양: 낮고 가로로 긴 덩어리."""
+    w, h = bx[2] - bx[0] + 1, bx[3] - bx[1] + 1
+    return h <= 0.35 * hgt and w >= 1.6 * h
+
+
+def _align(boxes, syl, hgt):
+    """[v6.51] 덩어리 ↔ 음절 짝짓기(순서 유지 DP). 개수가 같아도 '우연히 맞은' 경우를 걸러 낸다(그리운 금강산:
+    절 번호 '1.'이 덩어리 하나로 세어지고 '런--가'의 붙임표 수가 AI와 달라, 개수만 맞고 한 칸씩 밀렸다).
+      · 붙임표 음절은 붙임표 모양 덩어리하고만, 글자 음절은 글자 덩어리하고만 짝짓는다.
+      · 남는 덩어리는 건너뛸 수 있다 — 줄 맨 앞의 좁은 덩어리(절 번호·점)는 싸게, 나머지는 비싸게.
+      · 붙임표 음절은 짝 없이 넘어갈 수 있다(인쇄된 붙임표 수가 다름). 글자 음절은 반드시 짝이 있어야 한다.
+    반환: (음절별 덩어리 번호 또는 None, 건너뛴 덩어리 번호들, 평균 비용) 또는 None(짝지을 수 없음)."""
+    import math
+    nb, ns = len(boxes), len(syl)
+    INF = 1e9
+    dash_b = [_is_dash_box(bx, hgt) for bx in boxes]
+    dash_s = [t in _DASHES for t in syl]
+    first_text = next((k for k in range(nb) if not dash_b[k]), 0)
+
+    def m_cost(i, j):
+        if dash_s[j] != dash_b[i]:
+            return INF
+        if dash_s[j]:
+            return 0.0
+        w = boxes[i][2] - boxes[i][0] + 1
+        n = max(1, len(syl[j].rstrip("-")))
+        r = w / (0.95 * hgt * n)
+        return min(2.0, abs(math.log(max(r, 1e-3)))) * 0.5
+
+    def skip_b(i, j):
+        w = boxes[i][2] - boxes[i][0] + 1
+        if j == 0 and w <= 0.75 * hgt:        # 줄 맨 앞(아직 음절을 하나도 안 씀)의 좁은 덩어리 = 절 번호·점
+            return 0.05
+        if w <= 0.25 * hgt:                    # 잡티
+            return 0.2
+        return 1.5
+
+    D = [[INF] * (ns + 1) for _ in range(nb + 1)]
+    P = [[None] * (ns + 1) for _ in range(nb + 1)]
+    D[0][0] = 0.0
+    for i in range(nb + 1):
+        for j in range(ns + 1):
+            c = D[i][j]
+            if c >= INF:
+                continue
+            if i < nb and j < ns:
+                mc = m_cost(i, j)
+                if c + mc < D[i + 1][j + 1]:
+                    D[i + 1][j + 1], P[i + 1][j + 1] = c + mc, ("m", i, j)
+            if i < nb:
+                sc = skip_b(i, j)
+                if c + sc < D[i + 1][j]:
+                    D[i + 1][j], P[i + 1][j] = c + sc, ("sb", i, j)
+            if j < ns and dash_s[j]:
+                if c + 0.2 < D[i][j + 1]:
+                    D[i][j + 1], P[i][j + 1] = c + 0.2, ("ss", i, j)
+    if D[nb][ns] >= INF:
+        return None
+    assign, skipped = [None] * ns, []
+    i, j = nb, ns
+    while (i, j) != (0, 0):
+        op, pi, pj = P[i][j]
+        if op == "m":
+            assign[pj] = pi
+        elif op == "sb":
+            skipped.append(pi)
+        i, j = (pi, pj) if op != "m" else (pi, pj)
+    _ = first_text
+    return assign, sorted(skipped), D[nb][ns] / max(1, ns)
+
+
+def place_lyrics(work, band, syl, sp, expect_label=False):
+    """[v6.51] 틈 기준을 바꿔 가며 덩어리를 나누고, 각 기준에서 DP로 음절과 짝지어 가장 잘 맞는 것을 쓴다.
+    반환: (음절별 상자, 상태, 절 번호 상자 또는 None)."""
     a, b = band
     base = max(2, int(0.45 * sp))
-    found, status = None, ST_MISMATCH
+    best = None                                # (점수, 상자들, 상태, 번호 상자)
     for gap in [base] + list(range(2, max(3, int(0.8 * sp)))):
         raw = [_box(work, a, b, x0, x1) for x0, x1 in _segments(work, a, b, gap)]
         for cand in (raw, _inline(raw)):
-            if len(cand) == len(syl):
-                found, status = cand, (ST_OK if gap == base else ST_ADJUSTED)
-                break
-        if found is not None:
-            break
-        if gap == base:
-            first = raw
-    boxes = found if found is not None else first
-    label = _split_label(work, boxes, syl) if status != ST_MISMATCH else None
-    if label is not None:
-        boxes = [label[1]] + boxes[1:]
-    if status != ST_MISMATCH:
-        # 너비 확인: 붙임표가 아닌 음절 덩어리는 글자 높이의 0.25~2.6배(낱말이면 글자 수만큼)
-        hgt = float(np.median([bx[3] - bx[1] + 1 for bx in boxes if True])) if boxes else 1.0
-        hgt = max(hgt, 0.9 * sp)
-        for bx, t in zip(boxes, syl):
-            w = bx[2] - bx[0] + 1
-            n = max(1, len(t.rstrip("-")))
-            if t not in _DASHES and not (0.25 * hgt <= w <= max(2.6, 1.1 * n) * hgt):
-                status = ST_MISMATCH
-                break
-    return boxes, status, (label[0] if label is not None else None)
+            if not cand:
+                continue
+            lab0 = _split_label(work, cand, syl)          # '2.갈'처럼 번호가 첫 음절에 붙은 덩어리
+            if lab0 is not None:
+                cand = [lab0[0], lab0[1]] + cand[1:]
+            full = [bx for bx in cand if bx[3] - bx[1] + 1 >= 0.5 * sp]
+            hgt = max(float(np.median([bx[3] - bx[1] + 1 for bx in full])) if full else sp, 0.9 * sp)
+            al = _align(cand, syl, hgt)
+            if al is None:
+                continue
+            assign, skipped, avg = al
+            n_dash_miss = sum(1 for k, t in enumerate(syl) if assign[k] is None)
+            lead = [k for k in skipped if k < min([q for q in assign if q is not None] or [0])]
+            other_skip = [k for k in skipped if k not in lead]
+            bad = len(other_skip) + 0.5 * n_dash_miss
+            score_ = avg + 0.3 * bad + (0.0 if gap == base else 0.05)
+            if best is None or score_ < best[0]:
+                # 상자: 짝 없는 붙임표 음절은 앞뒤 상자 사이에 둔다
+                out = []
+                for k, t in enumerate(syl):
+                    if assign[k] is not None:
+                        out.append(cand[assign[k]])
+                    else:
+                        prv = next((cand[assign[q]] for q in range(k - 1, -1, -1) if assign[q] is not None), None)
+                        nxt = next((cand[assign[q]] for q in range(k + 1, len(syl)) if assign[q] is not None), None)
+                        xa = prv[2] if prv else (nxt[0] - sp if nxt else a)
+                        xb = nxt[0] if nxt else xa + sp
+                        cy_ = (prv or nxt or (0, a, 0, b))
+                        my = (cy_[1] + cy_[3]) // 2
+                        out.append((int(xa + 1), int(my), int(max(xa + 2, xb - 1)), int(my)))
+                lab_box = None
+                if lead:
+                    lb = [cand[k] for k in lead]
+                    lab_box = (min(q[0] for q in lb), min(q[1] for q in lb), max(q[2] for q in lb), max(q[3] for q in lb))
+                ok_exact = (not skipped or (lead and not other_skip)) and n_dash_miss == 0 and avg < 0.35
+                if avg >= 0.7 or len(other_skip) > max(1, len(syl) // 8) or n_dash_miss > max(2, len(syl) // 6):
+                    stt = ST_MISMATCH
+                elif ok_exact and gap == base:
+                    stt = ST_OK
+                else:
+                    stt = ST_ADJUSTED
+                if lab_box is not None and not expect_label and lab0 is None \
+                        and (lab_box[3] - lab_box[1] + 1) < 0.55 * hgt:
+                    lab_box = None                  # 번호라고 듣지 못했고 낮은 덩어리(점·잡티)면 번호로 쓰지 않는다
+                best = (score_, out, stt, lab_box)
+    if best is None:
+        raw = [_box(work, a, b, x0, x1) for x0, x1 in _segments(work, a, b, base)]
+        return raw, ST_MISMATCH, None
+    _sc, boxes, stt, lab_box = best
+    return boxes, stt, lab_box
 
 
 def _split_label(work, boxes, syl):
@@ -263,7 +365,8 @@ def locate(gray, ctx, data, il, known_boxes=()):
                     if s0 + vi >= len(bands):
                         res.append((None, [], ST_NOTFOUND, None))
                         continue
-                    boxes, stt, lab = place_lyrics(work, bands[s0 + vi], syl, sp)
+                    exp_lab = bool([t for t in (d.get("verse_labels") or []) if str(t).strip()])
+                    boxes, stt, lab = place_lyrics(work, bands[s0 + vi], syl, sp, exp_lab)
                     res.append((bands[s0 + vi], boxes, stt, lab))
                 score_ = sum(1 for r in res if r[2] in (ST_OK, ST_ADJUSTED))
                 if best is None or score_ > best[0]:
