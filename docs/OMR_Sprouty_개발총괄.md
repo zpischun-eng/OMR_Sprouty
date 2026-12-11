@@ -2,7 +2,7 @@
 
 > 광학 악보 인식기 **콩나물지기(OMR_Sprouty)** 의 지금까지 개발 내용과 앞으로의 계획을 한 곳에 정리한 문서입니다.
 > 새 대화(채팅)에서 작업을 이어갈 때 **이 문서와 최신 코드 묶음(OMR_Sprouty_vX.XX.zip)** 을 함께 올리면 됩니다.
-> 기준 버전: **v6.60** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-09
+> 기준 버전: **v6.70** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-09
 
 ---
 
@@ -318,6 +318,14 @@ OMR_Sprouty_v1.00/
 ### v2.02 — 볼타 그리기·배포 zip
 - **볼타 꺾쇠**: 번호 글자가 옛 엔진 기준 크기(ss×2.6×3 ≈ 7칸)로 남아 오선을 덮었다 → 숫자 높이 약 2칸(_font(ss×2.7)). 다리 2칸, 선 굵기 0.1칸, 가로선은 왼쪽 다리에서 시작(마디선 쪽으로 삐져나오지 않게). 높이는 오선 위 4칸(원본과 같게). 줄 첫 마디의 볼타는 음자리표·조표 뒤(첫 음 1.2칸 앞)에서 시작. 오른쪽 다리는 되돌이(:|)로 끝나는 볼타만(마지막 볼타·줄을 넘는 볼타는 열린 끝).
 - **배포 zip 한글 파일명**: 리눅스 `zip` 명령은 파일명을 UTF-8로 넣으면서 'UTF-8 표시(일반 목적 플래그 11번)'를 켜지 않아, Windows가 CP949로 읽어 `OMR_Sprouty_媛쒕컻珥앷큵.md`처럼 깨졌다. 이제 파이썬 `zipfile`로 묶는다(한글 이름에 UTF-8 표시가 자동으로 켜짐). 개발총괄 문서는 소스의 `docs/`에 들어 있다.
+
+### v6.70 — 국악 시김새(요성·퇴성·추성)와 '원본 모양 그대로'
+- brush.analyze: geom["shape"] = 칠한 기호 잉크의 바깥 윤곽(페이지 좌표). 후보 yoseong(가로 ≥ 1.2칸·높이 ≤ 1.1칸·출렁임 3번 이상 → 0.93), toeseong/chuseong(작은 곡선, 위 끝 대비 아래 끝이 오른쪽이면 퇴성 0.84), orn_shape(항상 0.45).
+- 편집기 `_apply_brush`: 시김새 키 → 음표 articulations에 {kind, above, dx, dy, poly(머리 기준 윤곽), w}. 요성은 물결 시작 근처, 퇴성·추성은 왼쪽 음표, 원본 모양은 가장 가까운 음표. 오른쪽 클릭 메뉴 '꾸밈·시김새 기호 지우기'.
+- render: articulation에 poly가 있으면 채운 다각형으로(원본 모양 그대로), 없으면 `_draw_sigimsae`로 그림.
+- ink_check `auto_sigimsae`(page_builder, mark_text_blobs 앞): 국악식 박자표(_gugak_boxes) 또는 박자표 없는 곡에서만. 같은 높이에 0.6칸 안으로 이어진 낮은 덩어리(물결 하나하나가 따로 잡힘)를 묶어 brush.analyze로 yoseong ≥ 0.9면 물결 시작 −3칸~끝 사이의 가장 가까운(아직 요성 없는) 음표에. 묶음의 덩어리는 kind "done"(표시 안 함).
+- musicxml: yoseong → ornaments/wavy-line start·stop, toeseong → articulations/falloff, chuseong → doit, orn_shape → other-ornament.
+- 시험: 편수대엽 요성 4곳 자동(원본과 같은 자리·모양), 퇴성 붓 후보 1순위. 국악·자유 박자 시험 악보 9곡에서 잘못 붙은 것 없음.
 
 ### v6.60 — 화면 확인 8곡(195·사랑가·뭉게구름·천 개의 바람·숲속·도레미송·편수대엽) + 일괄 검증 동시 처리
 - 편집기 `_compute_diff_marks`: 책(여러 페이지)도 지원 — 불러온 페이지를 dy_orig로 이어 붙인 회색 그림과 diff_candidates(≤ 8쪽). `_apply_book_state`에서 다시 계산(앞 악보 표시가 남던 버그), `_on_book_page`에서 0.4초 뒤 재계산.
@@ -1154,4 +1162,4 @@ QT_QPA_PLATFORM=offscreen python3 ...      # 실행 후 win._loading 이 False �
 
 ## 14. 새 대화 첫 메시지 예시
 
-> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v6.60.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.
+> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v6.70.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.

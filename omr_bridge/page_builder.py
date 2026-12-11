@@ -325,6 +325,13 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         if rest:
             notes.append(f"인식되지 않은 음표 {len(rest)}개를 찾아 주황색 '제안 음표'로 표시했습니다 — "
                          "클릭한 뒤 Enter로 넣기, Delete로 무시: " + ", ".join(q["text"] for q in rest))
+        try:                                                # [v6.70] 국악 악보의 요성(물결선) 자동으로 넣기
+            _ys = ik.auto_sigimsae(score, ik._gray(img, up), groups, blobs)
+            if _ys:
+                notes.append(f"국악 시김새 요성(떠는 소리, 물결선) {_ys}개를 원본 모양 그대로 넣었습니다")
+        except Exception:
+            import traceback
+            traceback.print_exc()
         try:                                                # [v6.20] 그림에서 찾은 가사 줄
             from omr_bridge import text_locator as _tl
             _lb = _tl.lyric_bands(ik._gray(img, up), ctx)
@@ -337,7 +344,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         except Exception:
             import traceback
             traceback.print_exc()
-        other = [b for b in blobs if b["kind"] not in ("head", "text") and b.get("measure") is not None]
+        other = [b for b in blobs if b["kind"] not in ("head", "text", "done") and b.get("measure") is not None]
         if other:
             notes.append(f"그 밖에 인식되지 않은 기호로 보이는 곳 {len(other)}군데를 원본에 주황 점선으로 "
                          "표시했습니다 — 주황 점선을 클릭하면 붓이 그 자리를 읽어 넣을 기호 후보를 보여 줍니다")

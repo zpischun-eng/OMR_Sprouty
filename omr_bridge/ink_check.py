@@ -2704,6 +2704,87 @@ def mark_text_blobs(blobs, text_items, lyric_tokens, lyric_bands=None):
     return n
 
 
+def auto_sigimsae(score, gray, staff_groups, blobs):
+    """[v6.70] 국악 악보(국악식 박자표를 찾았거나 박자표 없는 곡)에서 인식되지 않은 잉크 가운데 붓이 '요성'(물결선)으로
+    분명하게 읽는 것(0.9 이상)을 그 앞 음표에 원본 모양 그대로 붙인다. 퇴성·추성 같은 작은 곡선은 이음줄 조각과
+    헷갈릴 수 있어 자동으로 넣지 않는다(붓으로). 서양 악보의 트릴 물결선은 건드리지 않는다. 반환: 넣은 수."""
+    from omr_bridge import brush
+    if not (getattr(score, "_gugak_boxes", None) or not getattr(score, "time_sig_known", True)):
+        return 0
+    n_ = 0
+    # 물결선은 물결 하나하나가 따로 떨어진 덩어리로 잡힌다(편수대엽: 0.8칸짜리 3개) — 같은 높이에 0.6칸 안으로
+    # 이어진 낮은 덩어리들을 한 무리로 묶는다
+    pool = [b for b in (blobs or []) if b.get("kind") in ("other", "hidden", "dot", "text")
+            and b.get("line") is not None]
+    groups_ = []
+    for b in sorted(pool, key=lambda q: (q["line"], q["box"][0])):
+        grp_ = (staff_groups or {}).get(b["line"]) or []
+        if not grp_:
+            continue
+        il_ = (grp_[0][4] - grp_[0][0]) / 4.0
+        x0, y0, x1, y1 = [float(v) for v in b["box"]]
+        if y1 - y0 > 1.1 * il_:
+            continue
+        cyb = (y0 + y1) / 2.0
+        g_ = groups_[-1] if groups_ else None
+        if g_ and g_["line"] == b["line"] and x0 - g_["box"][2] <= 0.6 * il_ and abs(cyb - g_["cy"]) <= 0.35 * il_:
+            gb = g_["box"]
+            g_["box"] = [min(gb[0], x0), min(gb[1], y0), max(gb[2], x1), max(gb[3], y1)]
+            g_["members"].append(b)
+        else:
+            groups_.append({"line": b["line"], "box": [x0, y0, x1, y1], "cy": cyb, "members": [b],
+                            "measure": b.get("measure")})
+    for G in groups_:
+        b = G["members"][0]
+        x0, y0, x1, y1 = G["box"]
+        line = G["line"]
+        grp = (staff_groups or {}).get(line) or []
+        if not grp:
+            continue
+        il = (grp[0][4] - grp[0][0]) / 4.0
+        if il <= 2 or (x1 - x0) < 1.2 * il or (y1 - y0) > 1.3 * il:
+            continue
+        cy = (y0 + y1) / 2.0
+        strokes = [[(x0, cy), (x1, cy)]]
+        heads = []
+        notes_ = []
+        m_ = None
+        for m in score.measures:
+            if m.system != line:
+                continue
+            for e in m.elements:
+                if e.kind == "note" and e.src_bbox:
+                    heads.append(tuple(e.src_bbox))
+                    notes_.append((m, e))
+        res = brush.analyze(gray, strokes, max(3.0, (y1 - y0) / 2.0 + 0.3 * il), grp, heads, il)
+        if not res or res["cands"][0][0] != "yoseong" or res["cands"][0][1] < 0.9:
+            continue
+        gx0, gy0, gx1, gy1 = res["geom"]["box"]
+        tcx, tcy = (gx0 + gx1) / 2.0, (gy0 + gy1) / 2.0
+        cand = [(m, e) for m, e in notes_
+                if gx0 - 3.0 * il <= e.src_bbox[0] + e.src_bbox[2] / 2.0 <= gx1
+                and not any(a.get("kind") == "yoseong" for a in (e.articulations or []))]
+        if not cand:
+            continue
+        m, e = min(cand, key=lambda t: abs(t[1].src_bbox[0] + t[1].src_bbox[2] / 2.0 - gx0)
+                   + 0.3 * abs(t[1].src_bbox[1] + t[1].src_bbox[3] / 2.0 - tcy))
+        hx = e.src_bbox[0] + e.src_bbox[2] / 2.0
+        hy = e.src_bbox[1] + e.src_bbox[3] / 2.0
+        if any(a.get("kind") == "yoseong" for a in (e.articulations or [])):
+            for q in G["members"]:
+                q["kind"] = "done"
+            continue
+        poly = [[(px - hx, py - hy) for px, py in c_] for c_ in (res["geom"].get("shape") or [])]
+        e.articulations = list(e.articulations or []) + [
+            {"kind": "yoseong", "above": tcy < hy, "dx": tcx - hx, "dy": tcy - hy, "poly": poly,
+             "w": float(gx1 - gx0)}]
+        for q in G["members"]:
+            q["kind"] = "done"
+        n_ += 1
+        _ = m_
+    return n_
+
+
 def mark_nonmusic_blobs(blobs, gray, staff_groups):
     """[v6.50] '오인식 표시는 음악 기호에만' — 글자 띠로 못 거른 나머지를 모양·자리로 거른다(kind → "text").
       · 자리: 가장 가까운 보표의 위 5칸·아래 4.5칸 밖(제목·꼬리말·가사 아래 글자 등)

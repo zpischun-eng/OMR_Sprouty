@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "6.60"
+APP_VERSION = "6.70"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -5321,10 +5321,21 @@ class ScoreEditorWindow(QMainWindow):
         menu = QMenu(self)
         act_align = menu.addAction("정렬 — 같은 박 음표를 세로로 가운데 맞추기")
         act_align.setEnabled(len(sel) >= 2)
+        n_art = sum(len(getattr(e, "articulations", None) or []) for e in sel)
+        act_art = menu.addAction(f"꾸밈·시김새 기호 지우기 ({n_art}개)")      # [v6.70]
+        act_art.setEnabled(n_art > 0)
         menu.addSeparator()
         act_del = menu.addAction("삭제")
         act_del.setEnabled(bool(sel))
         chosen = menu.exec(gpos)
+        if chosen is act_art:
+            self._snapshot()
+            for e in sel:
+                e.articulations = []
+            self._dirty = True
+            self._rerender()
+            self._set_status(f"꾸밈·시김새 기호 {n_art}개를 지웠습니다 (Ctrl+Z로 되돌리기)")
+            return
         if chosen is act_align:
             self._align_selected()
         elif chosen is act_del:
@@ -5369,6 +5380,9 @@ class ScoreEditorWindow(QMainWindow):
                      "cresc_text": "cresc.", "dim_text": "dim.", "decresc_text": "decresc.",
                      "chord": "코드 이름…",
                      "tempo_text": "빠르기말…",
+                     # [v6.70] 국악 시김새·낯선 기호
+                     "yoseong": "요성(떠는 소리) ∿", "toeseong": "퇴성(흘려 내림) ↘", "chuseong": "추성(밀어 올림) ↗",
+                     "orn_shape": "원본 모양 그대로",
                      # [v3.40] 셋잇단음표·박자표
                      "tuplet3": "셋잇단음표 3", "ts:common": "박자표 C (4/4)", "ts:cut": "박자표 ₵ (2/2)",
                      "ts:2/4": "박자표 2/4", "ts:3/4": "박자표 3/4", "ts:4/4": "박자표 4/4", "ts:2/2": "박자표 2/2",
@@ -5774,6 +5788,31 @@ class ScoreEditorWindow(QMainWindow):
             self.score.glissandos.append({"start": a_[1], "stop": b_[1], "x1": gx1, "y1": gy1 + dy,
                                           "x2": gx2, "y2": gy2 + dy})
             target = a_[1]
+        elif key in ("yoseong", "toeseong", "chuseong", "orn_shape"):
+            # [v6.70] 시김새: 요성은 물결이 시작하는 자리 아래·위 음표에, 퇴성·추성은 왼쪽(앞) 음표에,
+            # 그 밖의 모양은 가장 가까운 음표에 붙이고, 원본 잉크의 윤곽을 그대로 적어 둔다
+            bx0_, by0_, bx1_, by1_ = geom["box"]
+            tcx, tcy = (bx0_ + bx1_) / 2.0, (by0_ + by1_) / 2.0 + dy
+            notes = self._brush_notes_on_line(ctx)
+            if key == "yoseong":
+                cand_ = [t for t in notes if bx0_ - 2.0 * il <= t[2] <= bx0_ + 1.5 * il]
+                pick_ = min(cand_, key=lambda t: abs(t[2] - bx0_) + 0.3 * abs(t[3] - tcy)) if cand_ else None
+            elif key in ("toeseong", "chuseong"):
+                cand_ = [t for t in notes if 0 < tcx - t[2] <= 3.5 * il and abs(t[3] - tcy) <= 3.0 * il]
+                pick_ = min(cand_, key=lambda t: (tcx - t[2]) + 0.5 * abs(t[3] - tcy)) if cand_ else None
+            else:
+                cand_ = notes
+                pick_ = min(cand_, key=lambda t: abs(t[2] - tcx) + 0.5 * abs(t[3] - tcy)) if cand_ else None
+            if pick_ is None:
+                self._set_status(f"붓: {name}를 붙일 음표를 찾지 못했습니다")
+                return
+            m, e, hx, hy = pick_
+            poly = [[(px - hx, py + dy - hy) for px, py in c_] for c_ in (geom.get("shape") or [])]
+            self._snapshot()
+            e.articulations = list(e.articulations or []) + [
+                {"kind": key, "above": tcy < hy, "dx": tcx - hx, "dy": tcy - hy, "poly": poly,
+                 "w": float(bx1_ - bx0_)}]
+            target = e
         elif key in ("trill", "mordent", "turn", "breath", "caesura"):
             tb = geom.get("tbox") or geom["box"]
             tcx, tcy = (tb[0] + tb[2]) / 2.0, (tb[1] + tb[3]) / 2.0 + dy

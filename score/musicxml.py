@@ -742,18 +742,24 @@ def _emit_slot(m, s, vnum, staff, n_staves, cap, marks, hp_start, hp_stop, beam_
                 _sub(nots, "glissando", type=gt, **{"line-type": "solid"})
             _tag = {"accent": "accent", "staccato": "staccato", "tenuto": "tenuto",
                     "staccatissimo": "staccatissimo", "marcato": "strong-accent", "breath": "breath-mark",
-                    "caesura": "caesura"}
+                    "caesura": "caesura", "toeseong": "falloff", "chuseong": "doit"}   # [v6.70] 퇴성·추성
             if any(a["kind"] in _tag for a in arts):  # [v2.03] 악센트·스타카토·테누토 등
                 ae = _sub(nots, "articulations")
                 for a in arts:
                     if a["kind"] in _tag:
                         _sub(ae, _tag[a["kind"]], placement="above" if a["above"] else "below")
-            _orn = {"trill": "trill-mark", "mordent": "mordent", "turn": "turn", "tremolo": "tremolo"}
+            _orn = {"trill": "trill-mark", "mordent": "mordent", "turn": "turn", "tremolo": "tremolo",
+                    "yoseong": "wavy-line", "orn_shape": "other-ornament"}
             if any(a["kind"] in _orn for a in arts):  # [v2.80] 꾸밈
                 oe = _sub(nots, "ornaments")
                 for a in arts:
                     if a["kind"] == "tremolo":           # [v2.90] 빗금 수
                         _sub(oe, "tremolo", str(int(a.get("n", 1))), type="single")
+                    elif a["kind"] == "yoseong":         # [v6.70] 요성 — 그 음 위 물결선
+                        _sub(oe, "wavy-line", type="start", placement="above" if a["above"] else "below")
+                        _sub(oe, "wavy-line", type="stop")
+                    elif a["kind"] == "orn_shape":
+                        _sub(oe, "other-ornament", placement="above" if a["above"] else "below")
                     elif a["kind"] in _orn:
                         _sub(oe, _orn[a["kind"]], placement="above" if a["above"] else "below")
             for tt in (tmark or ()):

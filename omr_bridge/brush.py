@@ -525,7 +525,48 @@ def analyze(gray, strokes, radius, staff_ys_all, heads, il):
         for k in TEXTS:
             sc[k] = min(sc.get(k, 0.02), 0.5)
         sc["tuplet3"] = max(sc["tuplet3"], max(v_ for k_, v_ in sc.items() if k_ != "tuplet3") + 0.01)
+    # [v6.70] 국악 시김새(요성 물결선·퇴성·추성 곡선)와 '원본 모양 그대로' — 모양을 원본 잉크의 윤곽으로 적어 두어
+    # 편집 악보에 원본과 똑같이 그린다(글꼴에 없는 낯선 기호도 넣을 수 있게)
+    try:
+        cnts_, _h = cv2.findContours(ink.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        geom["shape"] = [[(float(X0 + p_[0][0]), float(Y0 + p_[0][1])) for p_ in c_]
+                         for c_ in cnts_ if len(c_) >= 3 and cv2.contourArea(c_) >= 2]
+    except Exception:
+        geom["shape"] = []
+    sc["orn_shape"] = 0.45 if geom["shape"] else 0.02
+    if len(xx) >= 6 and not has_vertical:
+        cols_s = [(c, float(np.nonzero(ink[by0:by1, c])[0].mean())) for c in range(bx0, bx1) if ink[by0:by1, c].any()]
+        # 요성: 가로로 길고(1.2칸 이상) 납작한(1.1칸 이하) 선이 위아래로 세 번 이상 출렁인다
+        if w >= 1.2 and h <= 1.1 and runs_avg <= 1.6 and len(cols_s) >= 8:
+            ys_s = np.array([y for _c, y in cols_s])
+            k_ = max(1, int(0.12 * il))
+            sm = np.convolve(ys_s, np.ones(2 * k_ + 1) / (2 * k_ + 1), mode="same")
+            ext, last, last_y = 0, 0, sm[0]
+            for v_ in sm[k_:len(sm) - k_]:
+                d_ = v_ - last_y
+                if abs(d_) >= 0.07 * il:
+                    dr = 1 if d_ > 0 else -1
+                    if dr != last:
+                        ext += 1
+                        last = dr
+                    last_y = v_
+            if ext >= 3:
+                sc["yoseong"] = 0.93
+                for k in ("slur", "tie", "gliss", "tenuto", "trill", "mordent", "turn"):
+                    sc[k] = min(sc.get(k, 0.02), 0.6)
+        # 퇴성·추성: 머리 옆의 작은 곡선(초승달) — 오른쪽 끝이 내려가면 퇴성, 올라가면 추성
+        if 0.25 <= w <= 1.6 and 0.3 <= h <= 1.8 and fill <= 0.45 and runs_avg <= 1.8:
+            pts_ = np.column_stack(np.nonzero(ink[by0:by1, bx0:bx1]))
+            top_ = pts_[pts_[:, 0] == pts_[:, 0].min()][:, 1].mean()
+            bot_ = pts_[pts_[:, 0] == pts_[:, 0].max()][:, 1].mean()
+            lean = (bot_ - top_) / max(1.0, (bx1 - bx0))         # 아래 끝이 오른쪽이면 +
+            if lean >= 0.25:
+                sc["toeseong"], sc["chuseong"] = 0.84, 0.7
+            elif lean <= -0.25:
+                sc["chuseong"], sc["toeseong"] = 0.84, 0.7
+            else:
+                sc["toeseong"], sc["chuseong"] = 0.76, 0.74
     keys = list(KINDS) + ["arpeggio", "ped_line", "gliss", "tuplet3"] + list(TIMESIGS.keys()) + list(TEMPLATES.keys()) + list(OTTAVA.keys()) + \
-        list(TEXTS.keys())
+        list(TEXTS.keys()) + ["yoseong", "toeseong", "chuseong", "orn_shape"]
     cands = sorted(keys, key=lambda k: -sc.get(k, 0.02))
     return {"cands": [(k, sc.get(k, 0.02)) for k in cands], "geom": geom}

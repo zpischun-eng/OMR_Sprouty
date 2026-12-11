@@ -1041,6 +1041,23 @@ def _draw_mark(d, mk, X, Y, ss, F):
             _smufl(d, _MARK_GLYPH["ped_up"], X(mk["x2"]), Y(mk["y2"]), ss)
 
 
+
+def _draw_sigimsae(d, kind, cx, cy, w, ss):
+    """[v6.70] 요성(물결선)·퇴성(내리는 곡선)·추성(올리는 곡선)을 선으로 그린다."""
+    import math
+    lw = max(1, int(round(ss * 0.14)))
+    if kind == "yoseong":
+        w = max(w, 1.5 * ss)
+        n = max(12, int(w / 2))
+        pts = [(cx - w / 2 + w * i / n, cy + 0.22 * ss * math.sin(2 * math.pi * (w * i / n) / (0.9 * ss)))
+               for i in range(n + 1)]
+        d.line(pts, fill=INK, width=lw, joint="curve")
+        return
+    sgn = 1 if kind == "toeseong" else -1
+    pts = [(cx - 0.35 * ss + 0.7 * ss * t, cy - sgn * 0.45 * ss + sgn * 0.9 * ss * t * t) for t in
+           [i / 10.0 for i in range(11)]]
+    d.line(pts, fill=INK, width=lw, joint="curve")
+
 def _draw_arpeggio(d, x, y_top, y_bot, ss):
     """[v2.80] 아르페지오: 화음 왼쪽 세로 물결선."""
     import math
@@ -1676,6 +1693,14 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
 
     # [v2.03 아티큘레이션] 악센트·스타카토·테누토 등 — 원본에 찍힌 자리(머리 가운데 기준 거리)에 그린다
     for ar in getattr(e, "articulations", None) or []:
+        if ar.get("poly"):                               # [v6.70] 시김새·낯선 기호: 원본 잉크 윤곽 그대로
+            for c_ in ar["poly"]:
+                if len(c_) >= 3:
+                    d.polygon([(x + px * F, y + py * F) for px, py in c_], fill=INK)
+            continue
+        if ar["kind"] in ("yoseong", "toeseong", "chuseong"):   # 윤곽이 없으면(파일에서 옮겨 온 것) 그려서
+            _draw_sigimsae(d, ar["kind"], x + ar["dx"] * F, y + ar["dy"] * F, ar.get("w", 2.0 * ss / F) * F, ss)
+            continue
         if ar["kind"] == "arpeggio":                     # [v2.80] 화음 높이만큼 물결선
             _draw_arpeggio(d, x + ar["dx"] * F, y + ar.get("dy0", -ss / F) * F, y + ar.get("dy1", ss / F) * F, ss)
             continue
