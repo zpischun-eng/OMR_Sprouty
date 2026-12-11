@@ -664,10 +664,39 @@ def scores_of(item):
 
 
 # ------------------------------------------------------------------ 폴더 일괄
+def _is_perfect(item):
+    """[v6.80] 지난 검증에서 마디 검산 100%(틀린 마디 없음)로 끝난 곡인가."""
+    return bool(item) and item.get("status") == "ok" and int(item.get("measures") or 0) > 0 \
+        and not item.get("bad_measures") and int(item.get("measures_ok") or 0) == int(item.get("measures") or 0)
+
+
+def count_perfect(folder, out_dir=None, limit=0):
+    """[v6.80] 지난 검증 결과(items/)에서 마디 검산 100%였던 곡 수 — '100% 곡 빼고' 선택지에 보여 준다.
+    반환: (100% 곡 수, 지난 결과가 있는 곡 수, 고른 곡 수)."""
+    folder = Path(folder)
+    out_dir = Path(out_dir) if out_dir else folder / "_sprouty_verify"
+    files = pick_sample(find_scores(folder, out_dir), limit)
+    n_ok = n_prev = 0
+    for p in files:
+        ip = out_dir / "items" / f"{file_id(p)}.json"
+        if not ip.exists():
+            continue
+        try:
+            with open(ip, encoding="utf-8") as f:
+                old = json.load(f)
+        except (OSError, ValueError):
+            continue
+        n_prev += 1
+        n_ok += 1 if _is_perfect(old) else 0
+    return n_ok, n_prev, len(files)
+
+
 def run_batch(folder, out_dir=None, limit=0, progress=None, cancelled=None, crops_per_file=10, app_version="",
-              jobs=0):
+              jobs=0, skip_perfect=False):
     """폴더를 일괄 검증한다. progress(i, n, 파일 이름, 단계 글) / cancelled() → True면 멈춤.
-    끝난 파일은 items/에 저장해 두고 다시 돌릴 때 건너뛴다. 반환: 결과 요약 dict."""
+    끝난 파일은 items/에 저장해 두고 다시 돌릴 때 건너뛴다. 반환: 결과 요약 dict.
+    [v6.80] skip_perfect=True면 지난 검증(다른 버전이어도)에서 마디 검산 100%였던 곡은 다시 돌리지 않고 지난 결과를
+    그대로 보고서에 넣는다(carried_from = 그 결과의 버전) — 문제 곡만 빠르게 다시 볼 때."""
     from omr_bridge import ai_text as _ai
     _ai.no_requests = True          # [v6.00] 일괄 검증은 AI에 새로 묻지 않는다(저장분만) — 수백 곡 비용 방지
     folder = Path(folder)
@@ -691,6 +720,9 @@ def run_batch(folder, out_dir=None, limit=0, progress=None, cancelled=None, crop
                     old = json.load(f)
                 if old.get("verify_version") == VERIFY_VERSION and old.get("app_version") == app_version \
                         and old.get("status") == "ok":
+                    results[i] = old
+                elif skip_perfect and _is_perfect(old):
+                    old["carried_from"] = old.get("carried_from") or old.get("app_version") or "?"
                     results[i] = old
             except (OSError, ValueError):
                 pass
@@ -751,6 +783,7 @@ def write_reports(out_dir, items, folder="", app_version="", total=None):
                      "blobs": len(it["blobs"]), **{f"n_{t}": counts[t] for t in TYPE_ORDER},
                      "bad_measures": " ".join(str(m) for m in it["bad_measures"][:40]),
                      "seconds": it.get("seconds"),
+                     "carried_from": it.get("carried_from") or "",
                      "error": (it.get("error", "") or "").split("\n")[0][:200], "id": it["id"]})
     rows.sort(key=lambda r: (r["status"] == "ok", -(r["diff_score"] or 0)))
     cols = list(rows[0].keys()) if rows else ["file"]
@@ -769,6 +802,7 @@ def write_reports(out_dir, items, folder="", app_version="", total=None):
     summary = {"folder": str(folder), "app_version": app_version, "verify_version": VERIFY_VERSION,
                "when": time.strftime("%Y-%m-%d %H:%M"), "files_total": total if total is not None else len(items),
                "files_done": len(items), "files_ok": len(ok_rows), "files_fail": len(rows) - len(ok_rows),
+               "files_carried": sum(1 for it in items if it.get("carried_from")),
                "avg_miss_pct": round(float(np.mean([r["miss_pct"] for r in ok_rows])), 2) if ok_rows else None,
                "avg_extra_pct": round(float(np.mean([r["extra_pct"] for r in ok_rows])), 2) if ok_rows else None,
                "avg_measures_ok_pct": round(float(np.mean([r["measures_ok_pct"] for r in ok_rows])), 1)
@@ -819,6 +853,8 @@ def _write_html(out_dir, rows, items, summary):
              f"<p>{_h.escape(s['when'])} · 파일 {s['files_done']}개(정상 {s['files_ok']}, 실패 {s['files_fail']}) · "
              f"원본에만 평균 {s['avg_miss_pct']}% · 편집 악보에만 평균 {s['avg_extra_pct']}% · "
              f"마디 검산 통과 평균 {s['avg_measures_ok_pct']}%</p>",
+             (f"<p class='k'>지난 검증에서 100%였던 {s['files_carried']}곡은 다시 돌리지 않고 지난 결과를 그대로 "
+              f"넣었습니다(표의 파일 이름 뒤 '지난 결과 v…').</p>" if s.get("files_carried") else ""),
              "<p class='k'>빨강 = 원본에만 있음(빠뜨림) · 파랑 = 편집 악보에만 있음(잘못 읽음·위치 다름) · "
              "연한 주황 = 글자(점수에서 뺌) · 회색 = 같음. 표는 차이가 큰 순서.</p>",
              "<table><tr><th class='l'>파일</th><th>쪽</th><th>마디</th><th>검산 통과%</th><th>원본에만%</th>"
@@ -829,7 +865,9 @@ def _write_html(out_dir, rows, items, summary):
             parts.append(f"<tr class='fail'><td class='l'>{_h.escape(r['file'])}</td>"
                          f"<td class='l' colspan='{8 + len(TYPE_ORDER)}'>실패: {_h.escape(r['error'])}</td></tr>")
             continue
-        parts.append(f"<tr><td class='l'><a href='#f{r['id']}'>{_h.escape(r['file'])}</a></td><td>{r['pages']}</td>"
+        _cf = (f" <span class='k'>(지난 결과 v{_h.escape(str(r['carried_from']))})</span>"
+               if r.get("carried_from") else "")
+        parts.append(f"<tr><td class='l'><a href='#f{r['id']}'>{_h.escape(r['file'])}</a>{_cf}</td><td>{r['pages']}</td>"
                      f"<td>{r['measures']}</td><td>{r['measures_ok_pct']}</td><td>{r['miss_pct']}</td>"
                      f"<td>{r['extra_pct']}</td><td>{r['text_pct']}</td><td>{r['blobs']}</td>" +
                      "".join(f"<td>{r['n_' + t]}</td>" for t in TYPE_ORDER) + f"<td>{r['seconds']}</td></tr>")

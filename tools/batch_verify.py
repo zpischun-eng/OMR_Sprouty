@@ -30,7 +30,8 @@ def main(argv):
             print(f"[{i + 1 if name else i}/{n}] {name} {stage}", flush=True)
         except Exception:
             pass
-    s = verify.run_batch(folder, out, limit=limit, progress=prog, app_version=ver)
+    s = verify.run_batch(folder, out, limit=limit, progress=prog, app_version=ver,
+                         skip_perfect="--skip-perfect" in argv)                # [v6.80]
     print(f"끝: 파일 {s['files_done']}개(실패 {s['files_fail']}) · 원본에만 평균 {s['avg_miss_pct']}% · "
           f"편집 악보에만 평균 {s['avg_extra_pct']}% · 검산 통과 평균 {s['avg_measures_ok_pct']}%")
     print("보고서:", os.path.join(s["out_dir"], "index.html"))

@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "6.75"
+APP_VERSION = "6.80"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -4507,6 +4507,29 @@ class ScoreEditorWindow(QMainWindow):
             min(20, len(files)), 0, len(files))
         if not ok:
             return
+        # [v6.80] 지난 검증에서 마디 검산 100%였던 곡은 빼고 돌릴 수 있다(문제 곡만 빠르게)
+        skip_perfect = False
+        try:
+            n_perf, n_prev, n_pick = vf.count_perfect(folder, limit=limit)
+        except Exception:
+            n_perf, n_prev, n_pick = 0, 0, 0
+        if n_perf > 0:
+            box = QMessageBox(self)
+            box.setWindowTitle("폴더 일괄 검증")
+            box.setIcon(QMessageBox.Question)
+            box.setText(f"고른 {n_pick}곡 가운데 {n_perf}곡은 지난 검증에서 마디 검산 100%였습니다.\n\n"
+                        f"이 곡들을 빼고 나머지 {n_pick - n_perf}곡만 다시 검증할까요?\n"
+                        f"(뺀 곡은 지난 결과를 그대로 보고서에 넣습니다)\n\n"
+                        f"정식 버전을 올리기 전이나 인식이 크게 바뀐 버전은 '전체'를 권합니다 — "
+                        f"멀쩡하던 곡이 새로 틀리는 것도 잡을 수 있습니다.")
+            b_fast = box.addButton(f"100% 곡 빼고 ({n_pick - n_perf}곡)", QMessageBox.AcceptRole)
+            b_all = box.addButton(f"전체 ({n_pick}곡)", QMessageBox.AcceptRole)
+            box.addButton("취소", QMessageBox.RejectRole)
+            box.setDefaultButton(b_fast)
+            box.exec()
+            if box.clickedButton() not in (b_fast, b_all):
+                return
+            skip_perfect = box.clickedButton() is b_fast
         dlg = QProgressDialog("준비 중…", "멈추기", 0, max(1, limit or len(files)), self)
         dlg.setWindowTitle("폴더 일괄 검증")
         dlg.setWindowModality(Qt.WindowModal)
@@ -4526,7 +4549,7 @@ class ScoreEditorWindow(QMainWindow):
 
         def work():
             try:
-                res = vf.run_batch(folder, limit=limit, app_version=APP_VERSION,
+                res = vf.run_batch(folder, limit=limit, app_version=APP_VERSION, skip_perfect=skip_perfect,
                                    progress=lambda i, n, name, stage: self._verifyProgress.emit(i, n, name, stage),
                                    cancelled=lambda: self._verify_cancel)
             except Exception as ex:
@@ -4561,7 +4584,9 @@ class ScoreEditorWindow(QMainWindow):
         box.setText(f"<b>{res['files_done']}곡 검증을 마쳤습니다</b>{part}")
         box.setInformativeText(
             f"정상 {res['files_ok']}곡 · 인식 실패 {res['files_fail']}곡\n"
-            f"원본에만 있는 잉크 평균 {res['avg_miss_pct']}% · 편집 악보에만 평균 {res['avg_extra_pct']}%\n"
+            + (f"(그중 {res['files_carried']}곡은 지난 검증 100% — 다시 돌리지 않고 지난 결과를 넣음)\n"
+               if res.get("files_carried") else "")
+            + f"원본에만 있는 잉크 평균 {res['avg_miss_pct']}% · 편집 악보에만 평균 {res['avg_extra_pct']}%\n"
             f"마디 검산 통과 평균 {res['avg_measures_ok_pct']}%\n\n"
             f"결과 폴더: {res['out_dir']}\n"
             f"· index.html — 차이가 큰 순서 보고서\n· summary.csv — 점수표\n"
@@ -6536,7 +6561,8 @@ def main():
                     print(f"[{k}/{n}] {name} {stage}", flush=True)
                 except Exception:
                     pass                        # 창 프로그램(콘솔 없음)에서는 출력할 곳이 없다
-            res = vf.run_batch(args[0], out, limit=limit, progress=prog, app_version=APP_VERSION)
+            res = vf.run_batch(args[0], out, limit=limit, progress=prog, app_version=APP_VERSION,
+                               skip_perfect="--skip-perfect" in args)          # [v6.80]
             try:
                 print("보내기용 zip:", res["zip"])
             except Exception:
