@@ -1194,6 +1194,31 @@ def find_graces(score, img_bgr, staff_groups, omr_path=None, scale=1.0, _dbg=Non
                 if beam.size and np.mean([_maxrun(beam[:, c]) >= 0.35 * il for c in range(beam.shape[1])]) > 0.6:
                     _dbg.append((m.number, cur_reason := "beamtop", int(x0 + bx), int(y0 + by))) if _dbg is not None else None
                     continue
+                # [v6.74] 다른 음표의 기둥 끝 꼬리(8분음표 꼬리의 끝 뭉치)를 작은 머리로 본 것 — 같은 세로 자리에
+                # 머리가 있고(기둥 길이 2~4.5칸 떨어짐) 그 사이를 기둥이 잇는다(천 개의 바람이 되어 35·36·47·55마디:
+                # 아래 기둥 8분음표의 꼬리 → 가짜 앞꾸밈음 + 가로선 이음줄)
+                _flag = False
+                for e_ in m.elements:
+                    if e_.kind != "note" or e_.is_grace or not e_.src_bbox or e_.staff_no != main.staff_no:
+                        continue
+                    hx, hy, hw, hh = e_.src_bbox
+                    if not (hx - 0.6 * il <= (gx0 + gx1) / 2.0 <= hx + hw + 1.0 * il):
+                        continue
+                    hcy, gcy = hy + hh / 2.0, (gy0 + gy1) / 2.0
+                    if not (2.0 * il <= abs(gcy - hcy) <= 4.5 * il):
+                        continue
+                    ya_, yb_ = int(min(hcy, gcy) + 0.6 * il), int(max(hcy, gcy) - 0.3 * il)
+                    if yb_ - ya_ < 3:
+                        continue
+                    for c_ in range(int(hx - 2), int(hx + hw + 3)):
+                        if 0 <= c_ < W and (gray[ya_:yb_, c_] < 140).mean() > 0.85:
+                            _flag = True
+                            break
+                    if _flag:
+                        break
+                if _flag:
+                    _dbg.append((m.number, cur_reason := "flagtip", int(gx0), int(gy0))) if _dbg is not None else None
+                    continue
                 d = mx - gx1
                 if best is None or d < best[0]:
                     best = (d, (int(gx0), int(gy0), int(gx1), int(gy1)))
@@ -4024,6 +4049,94 @@ def drop_flag_arcs(score, staff_groups):
             s.slur_start = False
             a.stop.slur_stop = False
         n += 1
+    return n
+
+
+def detect_staff_tails(score, gray, staff_groups, barlines):
+    """[v6.74] 줄의 마지막 마디선 뒤로 오선이 더 이어지고 그 토막에 기호(다음 줄에서 바뀔 조표·박자표의 예고)가
+    있는 줄 → score.staff_tail = {줄: 오선 끝 x}. 무엇을 그릴지는 그리는 쪽이 다음 마디의 조표·박자 바뀜을 보고 정한다
+    (천 개의 바람이 되어 48마디 뒤 ♮·♯♯♯♯, 56마디 뒤 4/4)."""
+    H, W = gray.shape[:2]
+    out = {}
+    tf = getattr(score, "tail_final", None) or {}
+    for sid, grp in (staff_groups or {}).items():
+        bl = sorted((barlines or {}).get(sid, []))
+        if not bl or not grp or sid in tf:
+            continue
+        ys = grp[0]
+        il = (ys[4] - ys[0]) / 4.0
+        xb = int(bl[-1])
+        y0 = int(ys[0])
+        row = (gray[max(0, y0 - 2):y0 + 3, xb:min(W, xb + int(14 * il))] < 140).any(axis=0)
+        end, gap = 0, 0
+        for i, v in enumerate(row):
+            if v:
+                end, gap = i, 0
+            else:
+                gap += 1
+                if gap > 0.4 * il:
+                    break
+        if end < 1.5 * il:
+            continue
+        a, b_ = int(xb + 0.7 * il), int(xb + end - 0.2 * il)
+        body = gray[int(ys[0] + 0.15 * il):int(ys[4] - 0.15 * il), a:b_] < 140
+        if not body.size:
+            continue
+        rows_ = body.mean(axis=1) < 0.7                       # 오선 줄은 빼고
+        if rows_.any() and body[rows_].mean() > 0.04:
+            out[sid] = float(xb + end)
+    score.staff_tail = out
+    return out
+
+
+def snap_measure_rests(score, gray, staff_groups):
+    """[v6.74] 온마디 쉼표(그 보표에 혼자 있는 온쉼표)의 자리를 원본 잉크에 맞춘다. Audiveris가 쉼표는 읽었지만
+    자리를 마디 앞쪽으로 적어 둔 경우(천 개의 바람이 되어 57마디: 조표·박자표가 있는 줄 첫 마디) 편집 악보의
+    쉼표가 원본과 다른 곳에 그려져 빨강·파랑 테두리가 함께 떴다. 적힌 자리에 잉크가 없고 같은 높이의 마디 안
+    다른 곳에 쉼표 크기의 검은 네모가 있으면 그리로 옮긴다. 반환: 옮긴 수."""
+    H, W = gray.shape[:2]
+    n = 0
+    for m in score.measures:
+        b = getattr(m, "_src_bounds", None)
+        if not b or b[1] >= 10 ** 8:
+            continue
+        by_sn = {}
+        for e in m.elements:
+            by_sn.setdefault(e.staff_no, []).append(e)
+        for sn, es in by_sn.items():
+            if len(es) != 1 or es[0].kind != "rest" or es[0].duration_base != 1 or not es[0].src_bbox:
+                continue
+            e = es[0]
+            x, y, w, h = e.src_bbox
+            y0, y1 = int(max(0, y)), int(min(H, y + h))
+            if y1 - y0 < 2 or w < 3:
+                continue
+            here = gray[y0:y1, int(max(0, x)):int(min(W, x + w))] < 140
+            if here.size and here.mean() > 0.6:
+                continue                                   # 적힌 자리에 쉼표가 있다
+            xa, xb = int(max(0, b[0] + w)), int(min(W, b[1] - 0.5 * w))
+            if xb - xa < w:
+                continue
+            col = (gray[y0:y1, xa:xb] < 140).mean(axis=0) > 0.8
+            best, i = None, 0
+            while i < len(col):
+                if col[i]:
+                    j = i
+                    while j + 1 < len(col) and col[j + 1]:
+                        j += 1
+                    if 0.6 * w <= (j - i + 1) <= 1.6 * w:
+                        c = xa + (i + j) / 2.0
+                        if best is None or abs(c - (b[0] + b[1]) / 2.0) < abs(best - (b[0] + b[1]) / 2.0):
+                            best = c
+                    i = j + 1
+                else:
+                    i += 1
+            if best is None:
+                continue
+            nx = best - w / 2.0
+            e.src_bbox = (nx, y, w, h)
+            e.src_x = nx + (e.src_x - x if e.src_x else 0)
+            n += 1
     return n
 
 

@@ -287,6 +287,10 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         notes += ik.recover_accidentals(score, ik._gray(img, up), groups)              # [v3.90]
         notes += ik.breath_marks_from_omr(score, omr, groups, sheet)                   # [v4.51] Audiveris가 읽은 숨표
         try:
+            ik.snap_measure_rests(score, ik._gray(img, up), groups)                    # [v6.74] 온마디 쉼표 자리
+        except Exception:
+            pass
+        try:
             notes += ik.wedges_from_omr(score, omr, groups, sheet)                     # [v6.73] 내보내기에서 빠진 쐐기
         except Exception:
             pass
@@ -294,6 +298,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         notes += ik.recover_fermatas(score, ik._gray(img, up), groups)                 # [v4.60]
         try:
             ik.detect_tail_final(score, ik._gray(img, up), groups, ctx.get("barlines"))   # [v3.90]
+            ik.detect_staff_tails(score, ik._gray(img, up), groups, ctx.get("barlines"))  # [v6.74] 예고 조표·박자표
         except Exception:
             pass
         # [v2.54] 화음 속 먼 같은 음 떼기(+빔 증거면 8분 빔) — 자동 보완이 Audiveris가 빼 둔 머리를 앞 화음에

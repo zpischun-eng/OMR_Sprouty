@@ -2,7 +2,7 @@
 
 > 광학 악보 인식기 **콩나물지기(OMR_Sprouty)** 의 지금까지 개발 내용과 앞으로의 계획을 한 곳에 정리한 문서입니다.
 > 새 대화(채팅)에서 작업을 이어갈 때 **이 문서와 최신 코드 묶음(OMR_Sprouty_vX.XX.zip)** 을 함께 올리면 됩니다.
-> 기준 버전: **v6.73** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-11
+> 기준 버전: **v6.74** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-11
 
 ---
 
@@ -318,6 +318,15 @@ OMR_Sprouty_v1.00/
 ### v2.02 — 볼타 그리기·배포 zip
 - **볼타 꺾쇠**: 번호 글자가 옛 엔진 기준 크기(ss×2.6×3 ≈ 7칸)로 남아 오선을 덮었다 → 숫자 높이 약 2칸(_font(ss×2.7)). 다리 2칸, 선 굵기 0.1칸, 가로선은 왼쪽 다리에서 시작(마디선 쪽으로 삐져나오지 않게). 높이는 오선 위 4칸(원본과 같게). 줄 첫 마디의 볼타는 음자리표·조표 뒤(첫 음 1.2칸 앞)에서 시작. 오른쪽 다리는 되돌이(:|)로 끝나는 볼타만(마지막 볼타·줄을 넘는 볼타는 열린 끝).
 - **배포 zip 한글 파일명**: 리눅스 `zip` 명령은 파일명을 UTF-8로 넣으면서 'UTF-8 표시(일반 목적 플래그 11번)'를 켜지 않아, Windows가 CP949로 읽어 `OMR_Sprouty_媛쒕컻珥앷큵.md`처럼 깨졌다. 이제 파이썬 `zipfile`로 묶는다(한글 이름에 UTF-8 표시가 자동으로 켜짐). 개발총괄 문서는 소스의 `docs/`에 들어 있다.
+
+### v6.74 — 천 개의 바람 검수(정식 버전) — 자동 인식 개선은 여기까지, 이후는 편집 도구 쪽
+- text_locator: `_drop_lone_commas`(보표 위 글자 자리의 혼자 떨어진 숨표 지움) + place_chords 재시도.
+- ink_check 꾸밈음 찾기: 'flagtip' — 같은 세로 자리 음표와 기둥으로 이어진 작은 뭉치는 꼬리 끝.
+- ink_check.detect_staff_tails → score.staff_tail(book.append_page가 줄 번호 옮겨 이음) → layout: 다음 마디 key_change·time_sig_change면
+  x_right를 늘이고 key_marks / ts_courtesy. render: ts_courtesy 그리기, 줄 첫 마디 박자 바뀜은 src_head 조표 끝 뒤.
+- ink_check.snap_measure_rests: 혼자 있는 온쉼표 자리에 잉크가 없으면 같은 높이의 검은 네모로.
+- layout.page_view: ts_courtesy·tail_finals·ts_x 복사(여러 페이지에서 빠지던 것).
+- 남긴 것(자동으로는 어렵다고 판단): 빽빽한 2성부(뭉게구름 5·14·16 등), 국악 기호(편수대엽) — 붓 '원본 모양 그대로'·편집으로.
 
 ### v6.73 — 정보 창 스크롤, 반쪽 셋잇단, .omr 쐐기
 - editor AboutDialog: 인식 안내를 QScrollArea(높이 240)로 — 긴 안내가 단추를 화면 밖으로 밀던 문제.
@@ -1189,4 +1198,4 @@ QT_QPA_PLATFORM=offscreen python3 ...      # 실행 후 win._loading 이 False �
 
 ## 14. 새 대화 첫 메시지 예시
 
-> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v6.73.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.
+> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v6.74.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.

@@ -384,6 +384,29 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
         if _tf and _tf * sx > x_right:
             x_right = _tf * sx
             layout.tail_finals = getattr(layout, "tail_finals", []) + [(sid, x_right)]
+        # [v6.74] 줄 끝 예고 조표·박자표: 원본 오선이 마지막 마디선 뒤로 이어지고(staff_tail) 다음 마디에서 조표·박자가
+        # 바뀌면, 오선을 거기까지 늘이고 마디선 뒤에 새 조표(없어지는 기호는 제자리표)·박자표를 그린다
+        _st = (getattr(score, "staff_tail", None) or {}).get(sid)
+        if _st and _st * sx > x_right and measures:
+            _last = max(measures, key=lambda m_: m_.number)
+            _nx = next((m_ for m_ in score.measures if m_.number == _last.number + 1), None)
+            if _nx is not None and getattr(_nx, "first_in_system", True):
+                _kx = x_right + space * 0.9
+                _pf = score.key_at(_last.number) if key_at else score.fifths
+                _drew = False
+                if getattr(_nx, "key_change", None) is not None and _nx.key_change != _pf:
+                    layout.key_marks.append({"x": _kx, "sid": sid, "fifths": _nx.key_change, "prev": _pf})
+                    _n_cancel = abs(_pf) if (_pf and (_nx.key_change == 0 or (_pf > 0) != (_nx.key_change > 0)
+                                                    or abs(_nx.key_change) < abs(_pf))) else 0
+                    _kx += space * (1.0 * (_n_cancel + abs(_nx.key_change)) + 1.2)
+                    _drew = True
+                if getattr(_nx, "time_sig_change", None):
+                    layout.ts_courtesy = getattr(layout, "ts_courtesy", []) + [
+                        (sid, max(_kx + space * 0.6, (_st * sx) - space * 1.0), _nx.time_sig_change,
+                         (getattr(_nx, "ts_printed", None) or (0, 0, None))[2])]
+                    _drew = True
+                if _drew:
+                    x_right = _st * sx
         # [Tier2] 보표가 여러 개(그랜드 스태프 등)면 각 보표마다 SystemLayout을
         # 하나씩 등록하고, brace_group=sid로 묶어 렌더러가 왼쪽에 중괄호를
         # 그릴 수 있게 한다. 보표가 1개면 기존과 동일(brace_group=-1).
@@ -1144,6 +1167,11 @@ def page_view(layout, y0: float):
                  for mk in getattr(layout, "marks", [])]
     out.dynamics = [_dc.replace(d, y=d.y - y0) for d in layout.dynamics]
     out.key_marks = list(getattr(layout, "key_marks", []))
+    out.ts_courtesy = list(getattr(layout, "ts_courtesy", []))          # [v6.74]
+    if hasattr(layout, "tail_finals"):                                   # [v6.74] 여러 페이지에서 빠지던 것들
+        out.tail_finals = list(layout.tail_finals)
+    if hasattr(layout, "ts_x"):
+        out.ts_x = dict(layout.ts_x)
     out.clef_marks = list(getattr(layout, "clef_marks", []))
     out.header_items = [dict(it, y=it["y"] - y0) for it in (getattr(layout, "header_items", None) or [])]
     return out

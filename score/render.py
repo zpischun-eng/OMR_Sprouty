@@ -369,6 +369,17 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
             acc_gap_h = ss * 0.72
             tx = (clef_x_h + ss * 2.6 + max(0, n_acc_h - 1) * acc_gap_h + ss * 1.7) \
                 if n_acc_h else (clef_x_h + ss * 2.8)
+            # [v6.74] 줄 머리 조표는 원본 조표 상자 자리에 그려진다(_draw_system_header) — 박자표도 그 실제 끝 뒤에
+            # (천 개의 바람이 되어 57마디: ♯4개 조표의 끝과 4/4가 겹침)
+            sh_h = getattr(sys_members[0], "src_head", None) or {}
+            if n_acc_h and sh_h.get("key") is not None:
+                kx_h = X(sh_h["key"]) + ss * 0.5
+                gap_h = acc_gap_h
+                if sh_h.get("key_w") and n_acc_h >= 2:
+                    gap_h = min(max((sh_h["key_w"] * F - ss) / (n_acc_h - 1), ss * 0.62), ss * 1.0)
+                tx = max(tx, kx_h + max(0, n_acc_h - 1) * gap_h + ss * 1.7)
+            if sh_h.get("time") is not None:
+                tx = max(tx, X(sh_h["time"]))
         _tsx = (getattr(layout, "ts_x", None) or {}).get(m.number)
         if _tsx is not None:
             tx = X(_tsx) + ss * TS_SRC_DX            # [v4.00] 원본 자리
@@ -378,6 +389,9 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
             _draw_time_sig_at(d, tx, sm_lines, sm_top, ss, beats_val, beat_type_val,
                               (getattr(m, "ts_printed", None) or (0, 0, None))[2])   # [v3.40] C·₵ 기호
 
+    for sid_c, x_c, ts_c, sym_c in getattr(layout, "ts_courtesy", []) or []:          # [v6.74] 줄 끝 예고 박자표
+        for sm in systems_by_index.get(sid_c, []):
+            _draw_time_sig_at(d, X(x_c), _sysline(sm, F), sm.staff_top * F, ss, ts_c[0], ts_c[1], sym_c)
     # [v1.10 조표 바뀜] 줄 중간에서 바뀐 조표 — 그 줄의 모든 보표에(각 보표의 음자리표 기준)
     for km in getattr(layout, "key_marks", []):
         for sm in systems_by_index.get(km["sid"], []):

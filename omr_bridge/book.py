@@ -411,6 +411,8 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
     br_new = {int(l) + L for l in (getattr(sc, "bracket_systems", None) or ())}
     sl_new = getattr(sc, "system_lines", None)
     br_old = set(getattr(state.score, "bracket_systems", None) or ()) if state.score is not None else set()
+    st_new = {int(l) + L: v for l, v in (getattr(sc, "staff_tail", None) or {}).items()}      # [v6.74]
+    st_old = dict(getattr(state.score, "staff_tail", None) or {}) if state.score is not None else {}
     # ---- 곡에 잇기
     if state.score is None:
         state.score = sc
@@ -428,6 +430,8 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
         state.score.ink_blobs = list(getattr(state.score, "ink_blobs", None) or []) + \
             list(getattr(sc, "ink_blobs", None) or [])
     state.score.bracket_systems = br_old | br_new
+    st_old.update(st_new)
+    state.score.staff_tail = st_old
     for line in sorted(pm.staff_groups):
         state.staff_groups[line + L] = [[v + dy for v in ys] for ys in pm.staff_groups[line]]
     for line, v in pm.staff_left.items():

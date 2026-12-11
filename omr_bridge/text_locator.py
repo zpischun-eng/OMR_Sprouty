@@ -269,9 +269,52 @@ def _glyph_len(chord):
 
 
 def place_chords(work, band, chords, sp):
+    """[v6.74] 그대로 맞춰 보고, 안 맞으면 글자 줄에 섞인 숨표(,) 같은 작은 조각을 빼고 다시 맞춘다
+    (천 개의 바람이 되어 1·5번째 줄: 줄 끝 숨표 때문에 코드 8개가 통째로 빠짐)."""
+    boxes, stt = _place_chords(work, band, chords, sp, False)
+    if stt != ST_OK:
+        b2, s2 = _place_chords(work, band, chords, sp, True)
+        if s2 == ST_OK:
+            return b2, s2
+    return boxes, stt
+
+
+def _drop_lone_commas(work, y0, y1, sp):
+    """[v6.74] 보표 위 글자 자리에서 혼자 떨어진 작은 덩어리(숨표 ',' — 높이 1.3칸·너비 0.8칸 이하, 옆 0.6칸 안에
+    다른 글자가 없음)를 지운다. 코드 글자의 'm'·'7'·'♭'은 옆 글자에 붙어 있어 남는다.
+    숨표가 코드 줄과 세로로 겹치면 글자 줄을 못 찾거나(줄이 두꺼워짐·오선 쪽과 이어짐) 코드 수가 안 맞았다."""
+    if y1 - y0 < 3:
+        return
+    sub = work[y0:y1]
+    n, lab, stats, _ = _ccs((sub > 0).astype(np.uint8), connectivity=8)
+    boxes = [(stats[j, cv2.CC_STAT_LEFT], stats[j, cv2.CC_STAT_TOP], stats[j, cv2.CC_STAT_WIDTH],
+              stats[j, cv2.CC_STAT_HEIGHT]) for j in range(1, n)]
+    for j, (x, y, w, h) in enumerate(boxes, start=1):
+        if not (0.35 * sp <= h <= 1.3 * sp and 0.15 * sp <= w <= 0.8 * sp):
+            continue
+        lone = True
+        for k, (x2, y2, w2, h2) in enumerate(boxes, start=1):
+            if k == j or y2 + h2 <= y or y2 >= y + h:
+                continue
+            gap = max(x2 - (x + w), x - (x2 + w2))
+            if gap <= 0.6 * sp:
+                lone = False
+                break
+        if lone:
+            sub[lab == j] = 0
+
+
+def _place_chords(work, band, chords, sp, drop_small):
     """잘게 나눈 글자 조각을 DP로 묶어 코드 개수만큼의 덩어리로. 비용 = 예상 너비와의 차 − 경계 빈칸."""
     a, b = band
     segs = _segments(work, a, b, 1)
+    if drop_small and segs:
+        hs = []
+        for x0, x1 in segs:
+            bx = _box(work, a, b, x0, x1)
+            hs.append(bx[3] - bx[1] + 1)
+        hm = float(np.median(hs))
+        segs = [sg for sg, h in zip(segs, hs) if not (h < 0.62 * hm and (sg[1] - sg[0] + 1) < 0.5 * hm)]
     n, k = len(segs), len(chords)
     if n < k or k == 0:
         return [], ST_MISMATCH
@@ -399,6 +442,7 @@ def locate(gray, ctx, data, il, known_boxes=()):
             cw = work.copy()
             cw[:, :st["x0"] + int(2.5 * sp)] = 0               # 음자리표 위 마디 번호
             upper = max(prev_text_bot + 1, st["top"] - 7 * sp)
+            _drop_lone_commas(cw, int(max(0, upper)), int(st["top"]), sp)      # [v6.74] 숨표(,)
             band = None
             for a, b in reversed(_bands(cw, upper, st["top"] - 1)):
                 if st["top"] - b > 0.6 * sp and _is_text_band(a, b, sp):
