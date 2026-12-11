@@ -200,6 +200,10 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             blobs = [b_ for b_ in blobs if not _in_gugak(b_)]
         ik.attach_to_score(score, blobs)
         score.ink_blobs = blobs
+        try:
+            ik.fix_tail_double_dots(score, blobs, ik._gray(img, up))                    # [v6.71]
+        except Exception:
+            pass
         score.suggestions = ik.make_suggestions(score, blobs, img, groups, up)
         n_sl = ik.recover_slurs(score, omr, groups)
         if n_sl:
@@ -276,6 +280,9 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             pass
         notes += ik.recover_dropped_notes(score, blobs, ik._gray(img, up), groups)     # [v3.90]
         notes += ik.fill_empty_measures(score, ik._gray(img, up), groups)              # [v6.50]
+        _mk = ik.fix_midline_key(score, ik._gray(img, up), groups)                     # [v6.71]
+        if _mk:
+            notes.append(f"줄 가운데에서 바뀐 조표를 {', '.join(map(str, _mk))}마디로 옮겼습니다")
         notes += ik.recover_arcs(score, ik._gray(img, up), groups)                     # [v4.00] 붙임줄·이음줄
         notes += ik.recover_accidentals(score, ik._gray(img, up), groups)              # [v3.90]
         notes += ik.breath_marks_from_omr(score, omr, groups, sheet)                   # [v4.51] Audiveris가 읽은 숨표

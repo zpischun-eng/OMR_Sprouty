@@ -526,6 +526,11 @@ def make_suggestions(score, blobs, img_bgr, staff_groups, scale=1.0, y_off=0.0):
         anchors = measure_anchors(m.elements, cap)
         near = [a for a in anchors if abs(a["x"] - x0) <= 1.3 * max(a["w"], x1 - x0)]
         if not near:
+            # [v6.71] 마디 맨 끝(마지막 음 뒤)의 빠진 머리 — Audiveris가 박자를 넘친다고 버린 음(성가 469번 1·3·5마디
+            # 끝 16분음표: 원본 마디가 4.5박). 원본 꼬리·빔 수로 길이를 정해 맨 뒤에 '제안 음표'로 둔다.
+            tail = _tail_suggestion(score, m, b, gray, sn, il, step, octave, alter, cap)
+            if tail is not None:
+                out.append(tail)
             continue
         onset = min(near, key=lambda a: abs(a["x"] - x0))["on"]
         # 1도·2도로 옆에 비켜 찍힌 머리: 바로 왼쪽(2.6칸 안)에 같은·이웃 높이 음이 있으면 그 음의 박
@@ -625,6 +630,139 @@ def make_suggestions(score, blobs, img_bgr, staff_groups, scale=1.0, y_off=0.0):
         out.append({"measure": m.number, "element": el, "chord_with": chord_with, "blob": b,
                     "text": text})
     return out
+
+
+def _tail_suggestion(score, m, b, gray, sn, il, step, octave, alter, cap):
+    from score.model import Element
+    from score.musicxml import DIVISIONS
+    x0, y0, x1, y1 = b["box"]
+    mine = [e for e in m.elements if e.staff_no == sn and not e.is_grace and e.src_bbox]
+    if not mine:
+        return None
+    last_r = max(e.src_bbox[0] + e.src_bbox[2] for e in mine)
+    if x0 <= last_r or x0 - last_r > 3.5 * il:
+        return None                                   # 끝 음 바로 뒤(3.5칸 안)의 머리 하나만
+    # 같은 마디·보표에서 끝 음 뒤의 빠진 머리가 둘 이상이면(마디선이 빠져 마디가 합쳐진 경우 등) 제안하지 않는다
+    others = [q for q in (getattr(score, "ink_blobs", None) or []) if q is not b and q.get("kind") == "head"
+              and q.get("measure") == m.number and q.get("staff_no") == sn and q["box"][0] > last_r]
+    if others:
+        return None
+    if len({e.voice_no for e in mine}) > 1:
+        return None
+    stem = _stem_dir(gray, b["box"], il)
+    if stem is None:
+        return None
+    H, W = gray.shape[:2]
+    # 기둥 자리: 위 기둥은 머리 오른쪽, 아래 기둥은 머리 왼쪽 — 잉크가 이어지는 끝까지
+    best = None
+    cols = range(int(x1) - 5, int(x1) + 3) if stem == "up" else range(int(x0) - 3, int(x0) + 6)
+    for c in cols:
+        if not (0 <= c < W):
+            continue
+        y = int(y0) if stem == "up" else int(y1)
+        dy_ = -1 if stem == "up" else 1
+        n = 0
+        while 0 <= y < H and (gray[y, max(0, c - 1):c + 2] < 140).any():
+            y += dy_
+            n += 1
+        if best is None or n > best[1]:
+            best = (c, n, y)
+    if best is None or best[1] < 1.8 * il:
+        return None
+    sx, _n, tip = best
+    cy = (y0 + y1) / 2.0
+    probe = Element(kind="note", duration_base=4, dotted=False, src_bbox=(x0, y0, x1 - x0, y1 - y0), src_x=x0, staff_no=sn)
+    probe.src_stem = (float(sx), float(min(tip, cy)), float(max(tip, cy)))
+    n_fl = max(_flag_strokes(gray, probe, il), _beam_at_stem(gray, probe, il) or 0)
+    base = 2 if b.get("hollow") else min(64, 4 * (2 ** int(n_fl)))
+    v = min((e.voice_no for e in mine), key=lambda q: [e.voice_no for e in mine].count(q) * -1)
+    el = Element(kind="note", duration_base=base, dotted=False, step=step, octave=octave, alter=alter,
+                 src_bbox=(x0, y0, x1 - x0, y1 - y0), src_x=x0, staff_no=sn, voice_no=v, synthetic=True)
+    el.suggested = True
+    el.stem_dir_img = stem
+    acc = {1: "♯", -1: "♭"}.get(alter, "")
+    tot = m.quarter_sum(cap / DIVISIONS)
+    text = (f"{m.number}마디 끝 · {step}{acc}{octave} {_NAMES.get(base, '')}음표"
+            + (" (원본 마디가 박자보다 깁니다)" if tot + 4.0 / base > cap / DIVISIONS + 0.01 else ""))
+    return {"measure": m.number, "element": el, "chord_with": None, "blob": b, "text": text}
+
+
+def fix_midline_key(score, gray, staff_groups):
+    """[v6.71] 줄 가운데에서 바뀐 조표를 Audiveris가 못 읽고 다음 줄 첫 마디에서야 바꾼 경우(성가 469번: 겹세로줄 뒤
+    ♮♮·♯♯ → 9마디가 아니라 10마디에 바뀜) — 앞 줄에 겹세로줄로 끝나는 마디가 있고, 그 뒤 마디의 첫 음 앞에
+    (마디선과 첫 음 사이 1.6칸 넘게) 임시표 모양 잉크가 있으면 조표 바뀜을 그 마디로 옮긴다. 반환: 옮긴 마디 번호 목록."""
+    moved = []
+    ms = sorted(score.measures, key=lambda q: q.number)
+    for i, m in enumerate(ms):
+        if m.key_change is None or not m.first_in_system or i == 0:
+            continue
+        prev_line = [q for q in ms if q.system == ms[i - 1].system]
+        for k, q in enumerate(prev_line[:-1]):
+            if q.end_barline not in ("double", "final", "repeat_end"):
+                continue
+            nx = prev_line[k + 1]
+            if nx.key_change is not None:
+                continue
+            b = getattr(nx, "_src_bounds", None)
+            grp = (staff_groups or {}).get(nx.system) or []
+            notes_ = [e for e in nx.elements if e.src_bbox and not e.is_grace]
+            if not b or not grp or not notes_:
+                continue
+            ys = grp[0]
+            il = (ys[4] - ys[0]) / 4.0
+            first_x = min(e.src_bbox[0] for e in notes_)
+            if first_x - b[0] < 1.6 * il:
+                continue
+            x0_, x1_ = int(b[0] + 0.3 * il), int(first_x - 0.3 * il)
+            sub = (gray[int(ys[0] - 0.8 * il):int(ys[4] + 0.5 * il), x0_:x1_] < 140).astype(np.uint8)
+            if sub.size == 0:
+                continue
+            lines = cv2.morphologyEx(sub, cv2.MORPH_OPEN,
+                                     cv2.getStructuringElement(cv2.MORPH_RECT, (max(5, int(1.2 * il)), 1)))
+            sub = sub & (1 - lines)
+            n, _l, st, _c = _ccs(sub, 8)
+            # 오선을 지우면 조표 기호가 토막 나므로, 폭 0.5~1.2칸·높이 0.75칸 이상인 토막 셋 이상
+            acc = [j for j in range(1, n) if st[j][3] >= 0.75 * il and 0.5 * il <= st[j][2] <= 1.2 * il]
+            if len(acc) >= 3:
+                nx.key_change = m.key_change
+                m.key_change = None
+                moved.append(nx.number)
+                break
+    return moved
+
+
+def fix_tail_double_dots(score, blobs, gray):
+    """[v6.71] 마디 끝에 읽히지 않은 머리가 남았는데 마디가 '맞음'인 경우 — Audiveris가 '점 + 붙임줄 시작'을 겹점으로
+    읽어 빠진 끝 음 자리를 채운 것(성가 469번 9마디: D4.~D8. … E16을 D4..~ … 로). 원본에 점이 하나뿐이면 점 하나로
+    되돌린다(그러면 끝 음 제안이 마디를 정확히 채워 자동으로 들어간다). 반환: 고친 마디 번호들."""
+    H, W = gray.shape[:2]
+    fixed = []
+    for m in score.measures:
+        tails = [b for b in blobs if b.get("kind") == "head" and b.get("measure") == m.number]
+        if not tails:
+            continue
+        for b in tails:
+            sn, il = b.get("staff_no"), b.get("il") or 20.0
+            mine = [e for e in m.elements if e.staff_no == sn and not e.is_grace and e.src_bbox]
+            if not mine or b["box"][0] <= max(e.src_bbox[0] + e.src_bbox[2] for e in mine):
+                continue
+            for e in mine:
+                if not getattr(e, "double_dot", False):
+                    continue
+                x, y, w, h = e.src_bbox
+                cy = y + h / 2.0
+                xa, xb = int(x + w + 0.1 * il), int(min(W, x + w + 1.3 * il))
+                ya, yb = int(max(0, cy - 0.75 * il)), int(min(H, cy + 0.45 * il))
+                if xb - xa < 3 or yb - ya < 3:
+                    continue
+                reg = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
+                n, _l, st, _c = _ccs(reg, 8)
+                dots = sum(1 for j in range(1, n) if 0.15 * il <= st[j][2] <= 0.6 * il
+                           and 0.15 * il <= st[j][3] <= 0.6 * il and abs(st[j][2] - st[j][3]) <= 0.3 * il)
+                if dots == 1:
+                    e.double_dot = False
+                    fixed.append(m.number)
+    return fixed
 
 
 def accept_suggestion(score, sug):

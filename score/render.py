@@ -1254,6 +1254,16 @@ def _draw_key_sig(d, kx, top, ss, fifths, clef_k, prev=None, gap=None):
     items = _key_positions(fifths, clef_k)
     if not items and prev:
         items = [("accidentalNatural", dia) for _k, dia in _key_positions(prev, clef_k)]
+    elif prev and fifths is not None:
+        # [v6.71] 줄어들거나(♯3 → ♯2) 종류가 바뀌면(♯ → ♭) 없어지는 자리에 제자리표를 먼저(성가 469번 9마디)
+        old_ = _key_positions(prev, clef_k)
+        if (prev > 0) != (fifths > 0):
+            gone = old_
+        else:
+            gone = old_[len(items):] if abs(prev) > abs(fifths) else []
+        items = [("accidentalNatural", dia) for _k, dia in gone] + items
+        if gone:
+            acc_gap = max(acc_gap, ss * 1.0)
     for i, (gk, dia) in enumerate(items):
         fy = top + (dia_top_ref - (dia - shift)) * (ss / 2)
         x = kx + i * acc_gap
