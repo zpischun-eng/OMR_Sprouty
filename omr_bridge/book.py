@@ -194,7 +194,9 @@ class BookJob:
         from omr_bridge.audiveris_runner import jvm_env, log_tail
         jvm_env(env)                                     # [v3.61] 자바 메모리 한도를 넉넉히
         with open(log, "w", encoding="utf-8") as lf:
-            subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
+            from omr_bridge.audiveris_runner import outside_python as _op
+            with _op():
+                subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
         # [v4.54] 빔 두께를 Audiveris가 못 쟀으면(16분 겹빔이 이음줄·8분 빔으로 읽힘) 우리가 재서 이 장만 다시
         from omr_bridge.audiveris_runner import beam_retry_option, _gray_of
         if (self.dir / "book.mxl").exists() and self._sheet_in_omr(n):
@@ -208,7 +210,8 @@ class BookJob:
                 with open(log, "a", encoding="utf-8") as lf:
                     lf.write(f"\n[sprouty] beam retry {opt[-1]}\n")
                     lf.flush()
-                    subprocess.run(cmd2, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
+                    with _op():
+                        subprocess.run(cmd2, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
         out_mxl = self.dir / "book.mxl"
         if not out_mxl.exists() or not self._sheet_in_omr(n):
             raise RuntimeError(f"{n}페이지 인식에 실패했습니다(로그: {log})\n--- 기록 끝 ---\n"
@@ -403,6 +406,11 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
             b["measure"] += M
     for it in pm.header_items:
         it["y"] = it["y"] + dy
+    # [v6.60] 줄 번호로 적어 둔 것들(대괄호 줄·줄머리 세로줄)도 곡 전체 줄 번호로 옮겨 잇는다 — 예전에는 2쪽부터
+    # 대괄호가 빠졌다(천 개의 바람이 되어·첫눈 오는 날 만나자)
+    br_new = {int(l) + L for l in (getattr(sc, "bracket_systems", None) or ())}
+    sl_new = getattr(sc, "system_lines", None)
+    br_old = set(getattr(state.score, "bracket_systems", None) or ()) if state.score is not None else set()
     # ---- 곡에 잇기
     if state.score is None:
         state.score = sc
@@ -419,6 +427,7 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
             list(getattr(sc, "suggestions", None) or [])
         state.score.ink_blobs = list(getattr(state.score, "ink_blobs", None) or []) + \
             list(getattr(sc, "ink_blobs", None) or [])
+    state.score.bracket_systems = br_old | br_new
     for line in sorted(pm.staff_groups):
         state.staff_groups[line + L] = [[v + dy for v in ys] for ys in pm.staff_groups[line]]
     for line, v in pm.staff_left.items():

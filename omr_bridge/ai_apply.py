@@ -206,7 +206,9 @@ def run(score, img, ctx, il, sheet=1, has_pdf_chords=False):
                   song_info=data.get("song_info") or {}, hints=data.get("musical_hints") or {},
                   n_lyrics=n_ai_syl, n_chords=n_ch, n_bad=len(bad), model=data.get("model"))
     ai_text.set_job(job, f"가사 {n_ai_syl}음절 · 코드 {n_ch}개" + (f" · 확인 {len(bad)}줄" if bad else ""))
-    return dict(chord_items=chord_items, header_items=header, notes=notes, report=report)
+    tf_ = str((data.get("song_info") or {}).get("lyric_typeface") or "").lower()      # [v6.60] 가사 글꼴 갈래
+    return dict(chord_items=chord_items, header_items=header, notes=notes, report=report,
+                lyric_font={"serif": "myeongjo", "sans": "gothic"}.get(tf_))
 
 
 

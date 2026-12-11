@@ -128,7 +128,10 @@ def paint_heads(gray, xs, il):
         return gray
     out = gray.copy()
     bw = (gray < 160).astype(np.uint8)
-    lines = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (int(il * 3), 1)))
+    # [v6.60] 덧줄(1.3칸 이상 가로 획)도 남긴다 — 예전엔 오선(3칸 이상)만 남겨 덧줄 위·아래 X 머리의 덧줄이 지워졌고,
+    # 덧줄 없는 머리를 Audiveris가 읽지 못했다(사랑가 1·6마디의 오선 아래 X 음표 4개)
+    lines = cv2.morphologyEx(bw, cv2.MORPH_OPEN,
+                             cv2.getStructuringElement(cv2.MORPH_RECT, (max(5, int(il * 1.3)), 1)))
     for cx, cy, w, side, sx in xs:
         mg = max(2, int(round(il * 0.25)))               # X 끝이 본보다 조금 클 수 있다 — 넉넉히 지운다
         x0, y0 = max(0, int(cx - w / 2) - mg), max(0, int(cy - w / 2) - mg)

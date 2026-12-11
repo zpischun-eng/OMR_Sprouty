@@ -274,6 +274,10 @@ TOOL = {
                                     "description": "credit lines exactly as printed, one string per printed line"},
                     "tempo_text": _NSTR,
                     "origin": {**_NSTR, "description": "e.g. '제주도 민요', 'French folk song'"},
+                    "lyric_typeface": {"type": ["string", "null"], "enum": ["serif", "sans", None],
+                                       "description": "typeface of the printed lyric syllables: 'serif' "
+                                                      "(명조/바탕 — strokes with serifs and thick-thin contrast) "
+                                                      "or 'sans' (고딕/돋움 — even strokes); null if no lyrics"},
                 }},
             "musical_hints": {
                 "type": "object",
@@ -307,7 +311,9 @@ Image 1 is the whole page. The following images are the systems of that page, to
 Report with the report_score_text tool:
 - song_info: title, subtitle, credits (role = lyricist/composer/arranger/transcriber/performer/translator; \
 "작사·작곡 홍길동" gives two entries), credits_raw (each printed credit line as-is), tempo_text \
-(tempo or 장단 name such as "자진모리장단", "Andante"; null if none), origin (e.g. "제주도 민요").{first_page}
+(the full printed tempo marking including any Italian/English word and its Korean gloss, e.g. \
+"Moderato 보통 빠르게", "자진모리장단", "Andante"; null if none), origin (e.g. "제주도 민요"), \
+lyric_typeface ("serif" if the lyric syllables are printed in a 명조/serif face, "sans" if 고딕/sans).{first_page}
 - systems: one entry per system image, in order, index starting at 1. Each has `staves`: one entry per staff \
 of that system, top to bottom (exactly the staff count given above; use empty lists for a staff without text).
   - lyrics: the lyric lines printed BELOW that staff, one array per verse line (top line first). \

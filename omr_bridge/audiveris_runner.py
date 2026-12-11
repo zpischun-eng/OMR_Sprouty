@@ -202,6 +202,51 @@ def _total_ram_mb():
         return None
 
 
+# ---------------------------------------------------------------- [v6.60] 여러 곡 동시 인식(일괄 검증)
+# 파이썬 쪽 처리는 한 번에 한 곡씩(잠금 PY_LOCK), Audiveris(자바) 실행만 여러 개가 동시에 돈다:
+# 일꾼 스레드는 잠금을 쥐고 일하다가, Audiveris를 기다리는 동안만 잠금을 풀어 다른 곡이 진행하게 한다.
+# 그래서 파이썬 코드(PDF 읽기 등 스레드에 안전하지 않은 부분)는 고칠 필요가 없다.
+import threading as _threading
+PY_LOCK = _threading.Lock()
+_tl = _threading.local()
+PARALLEL_JOBS = 1                    # 동시에 도는 Audiveris 수(자바 메모리 한도를 나눠 준다)
+
+
+class worker_turn:
+    """with worker_turn(): … — 일괄 검증 일꾼이 파이썬 처리 차례를 쥔다."""
+    def __enter__(self):
+        PY_LOCK.acquire()
+        _tl.held = True
+
+    def __exit__(self, *a):
+        _tl.held = False
+        PY_LOCK.release()
+
+
+class outside_python:
+    """with outside_python(): subprocess… — 바깥 프로그램을 기다리는 동안 차례를 내준다."""
+    def __enter__(self):
+        self.h = bool(getattr(_tl, "held", False))
+        if self.h:
+            _tl.held = False
+            PY_LOCK.release()
+
+    def __exit__(self, *a):
+        if self.h:
+            PY_LOCK.acquire()
+            _tl.held = True
+
+
+def auto_jobs() -> int:
+    """동시 작업 수: 코어의 절반, 남은 메모리 2.5GB당 하나, 많아야 8."""
+    n = max(1, (os.cpu_count() or 2) // 2)
+    ram = _total_ram_mb()
+    if ram:
+        free = ram[1] if ram[1] else ram[0] * 0.5
+        n = min(n, max(1, int(free // 2500)))
+    return int(max(1, min(8, n)))
+
+
 def jvm_env(env: dict) -> dict:
     """[v3.61] Audiveris(자바)가 쓸 수 있는 메모리 한도를 넉넉히 준다. 자바의 기본 한도는 전체 메모리의 1/4이라
     메모리가 적은 PC(4~8GB)에서는 큰 악보 그림을 처리하다 멈출 수 있다 → 전체의 절반(1~6GB 사이).
@@ -211,6 +256,8 @@ def jvm_env(env: dict) -> dict:
     ram = _total_ram_mb()
     if ram and ram[0]:
         mx = int(max(1024, min(6144, ram[0] * 0.5)))
+        if PARALLEL_JOBS > 1:                       # 여러 개가 함께 돌 때는 전체의 60%를 나눠 쓴다(최소 1.5GB)
+            mx = int(max(1536, min(mx, ram[0] * 0.6 / PARALLEL_JOBS)))
         env["JAVA_TOOL_OPTIONS"] = f"-Xmx{mx}m"
     return env
 
@@ -259,8 +306,9 @@ def _run_audiveris_once(src: str, out_dir: Path, timeout_sec: int, tag: str = ""
         ["-export", "-output", str(out_dir), "--", src]           # [v3.20] 글자 인식(데이터 있을 때)
     try:
         with open(log_path, "w", encoding="utf-8") as logf:
-            cp = subprocess.run(cmd, stdout=logf, stderr=subprocess.STDOUT,
-                                timeout=timeout_sec, env=env)
+            with outside_python():
+                cp = subprocess.run(cmd, stdout=logf, stderr=subprocess.STDOUT,
+                                    timeout=timeout_sec, env=env)
         _log_note(log_path, f"[sprouty] exit code {cp.returncode} · JAVA_TOOL_OPTIONS={env.get('JAVA_TOOL_OPTIONS')} "
                             f"· RAM(total, free MB)={_total_ram_mb()}")
     except subprocess.TimeoutExpired:

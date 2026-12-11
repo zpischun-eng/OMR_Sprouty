@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "6.52"
+APP_VERSION = "6.60"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -663,6 +663,9 @@ class OriginalImagePanel(SyncedViewport):
                                                                     ("#d8dce3", "white")))
             b.clicked.connect(lambda _=False, k=key: self.candidateChosen.emit(k))
             self._cand_lay.addWidget(b)
+        top_ = self.window()                      # [v6.60] 원본 칸 밖으로도 보이게 창 전체 위에 띄운다
+        if top_ is not None and top_ is not self and self.cand_bar.parent() is not top_:
+            self.cand_bar.setParent(top_)
         self.cand_bar.adjustSize()
         self._place_cand()
         self.cand_bar.show()
@@ -684,8 +687,15 @@ class OriginalImagePanel(SyncedViewport):
             y = y0 - bh - 10
             if y < 6:
                 y = y1 + 10
-        x = max(6, min(self.width() - bw - 6, x))
-        y = max(6, min(self.height() - bh - 6, y))
+        par_ = self.cand_bar.parent()
+        if par_ is not None and par_ is not self:        # 창 전체 좌표로(원본 칸 오른쪽 끝에서 잘리지 않게)
+            org_ = self.mapTo(par_, QPoint(0, 0))
+            x, y = x + org_.x(), y + org_.y()
+            x = max(6, min(par_.width() - bw - 6, x))
+            y = max(org_.y() + 6, min(org_.y() + self.height() - bh - 6, y))
+        else:
+            x = max(6, min(self.width() - bw - 6, x))
+            y = max(6, min(self.height() - bh - 6, y))
         if (int(x), int(y)) != (self.cand_bar.x(), self.cand_bar.y()):
             self.cand_bar.move(int(x), int(y))
 
@@ -3398,6 +3408,8 @@ class ScoreEditorWindow(QMainWindow):
         self._last_load_info = list(getattr(self, "_last_load_info", []) or []) + \
             [x for x in st.notes if x.startswith(f"{n}페이지")]
         self.page_nav.set_ready(len(st.pages))
+        self._diff_dirty = True                        # [v6.60] 새 페이지까지 넣어 다시 비교(조금 뒤에)
+        QTimer.singleShot(400, self._recompute_marks_if_dirty)
         self._refresh_ink_marks()
         self._rerender()                               # 마디 수·검사 표시 갱신(그림은 지금 페이지만)
         note_ = getattr(self, "_cache_reset_note", None)
@@ -3426,6 +3438,7 @@ class ScoreEditorWindow(QMainWindow):
         self.selected, self.selected_multi, self.selected_suggestion = None, [], None
         self._show_book_page_image(0)
         self.image_panel.set_highlight(None)
+        self._compute_diff_marks()                     # [v6.60] 앞 악보의 표시를 지우고 이 악보로 다시
         self._refresh_ink_marks()
         self._rerender()
         self.on_select(None)
@@ -5355,6 +5368,7 @@ class ScoreEditorWindow(QMainWindow):
                      "caesura": "카이주라 //", "ped_line": "페달 선 ⎣_⎦", "gliss": "글리산도",
                      "cresc_text": "cresc.", "dim_text": "dim.", "decresc_text": "decresc.",
                      "chord": "코드 이름…",
+                     "tempo_text": "빠르기말…",
                      # [v3.40] 셋잇단음표·박자표
                      "tuplet3": "셋잇단음표 3", "ts:common": "박자표 C (4/4)", "ts:cut": "박자표 ₵ (2/2)",
                      "ts:2/4": "박자표 2/4", "ts:3/4": "박자표 3/4", "ts:4/4": "박자표 4/4", "ts:2/2": "박자표 2/2",
@@ -5457,13 +5471,36 @@ class ScoreEditorWindow(QMainWindow):
         self._mark_kind_cache = {}              # [v6.50] 붓 미리 읽기 결과는 새로 찾을 때 비운다
         self._diff_ok = False
         self._diff_dirty = False
-        if self.score is None or self.original_bgr is None or getattr(self, "_book_state", None) is not None:
+        if self.score is None or self.original_bgr is None:
             return
+        orig_ = self.original_bgr
+        book_ = getattr(self, "_book_state", None)
+        if book_ is not None:
+            # [v6.60] 여러 페이지 악보: 불러온 페이지들을 세로로 이어 붙인 그림과 겹쳐 본다(8페이지까지).
+            # 예전에는 여러 페이지 악보에서 비교를 건너뛰면서 '앞서 연 악보'의 표시가 그대로 남아,
+            # 엉뚱한 자리에 주황·파란 점선이 보였다(천 개의 바람이 되어·도레미송).
+            try:
+                pages = list(book_.pages)
+                if not pages or len(pages) > 8:
+                    return
+                import numpy as _np
+                from omr_bridge import verify as _vf0
+                W_ = max(w for w, _h in book_.page_sizes)
+                H_ = int(pages[-1].dy_orig + pages[-1].h_orig)
+                orig_ = _np.full((H_, W_), 255, _np.uint8)
+                for i_, pg_ in enumerate(pages):
+                    g_ = _vf0._gray(self._book_job.page_image(i_ + 1))
+                    hh_, ww_ = min(g_.shape[0], H_ - int(pg_.dy_orig)), min(g_.shape[1], W_)
+                    orig_[int(pg_.dy_orig):int(pg_.dy_orig) + hh_, :ww_] = g_[:hh_, :ww_]
+            except Exception:
+                import traceback
+                traceback.print_exc()
+                return
         try:
             from omr_bridge import verify as _vf
             self._diff_ok = False
             self._diff_marks, self._extra_marks = _vf.diff_candidates(
-                self.score, self.original_bgr, self.by_sys, self.sx, self.sy, self.barlines, self.staff_groups,
+                self.score, orig_, self.by_sys, self.sx, self.sy, self.barlines, self.staff_groups,
                 self.staff_left, getattr(self, "staff_clefs", None), getattr(self, "staff_parts", None),
                 self.header_items)
             self._diff_ok = True
@@ -5525,10 +5562,11 @@ class ScoreEditorWindow(QMainWindow):
         # [v3.00] 글자처럼 보이면(또는 보표 위 글자) '코드 이름…'을 둘째 자리에 — 고르면 입력 칸
         if res["geom"].get("texty") or any(k in ("cresc_text", "dim_text", "decresc_text", "dc", "ds", "fine")
                                            for k, _ in cands[:3]):
-            cands = cands[:1] + [("chord", 0.0)] + cands[1:7]
+            cands = cands[:1] + [("chord", 0.0), ("tempo_text", 0.0)] + cands[1:6]   # [v6.60] 빠르기말(Moderato 등)
         else:
             cands = cands[:7] + [("chord", 0.0)]
-        items = [(k, self._BRUSH_LABELS[k], self._brush_icon(k), sc_ >= top - 1e-6 and k != "chord")
+        items = [(k, self._BRUSH_LABELS[k], self._brush_icon(k),
+                  sc_ >= top - 1e-6 and k not in ("chord", "tempo_text"))
                  for k, sc_ in cands]                            # 가능성 높은 것부터
         self.image_panel.show_candidates(items)
         self._set_status("붓: 원하는 기호를 고르세요(왼쪽일수록 가능성이 높음) — 계속 칠하면 영역이 넓어집니다, "
@@ -5617,6 +5655,29 @@ class ScoreEditorWindow(QMainWindow):
             e.articulations = list(e.articulations or []) + [
                 {"kind": key, "above": cy_song < hy, "dx": cx - hx, "dy": cy_song - hy}]
             target = e
+        elif key == "tempo_text":
+            # [v6.60] 빠르기말(Moderato, Andante …)을 글자로 넣는다 — 이미 있는 빠르기말이 있으면 그 글자를 고친다
+            tb = geom.get("tbox") or geom["box"]
+            cur = next((it for it in (self.header_items or []) if it.get("kind") == "tempo"), None)
+            t, ok = QInputDialog.getText(self, "빠르기말", "빠르기말 (예: Moderato, Andante 보통 빠르게):",
+                                         text=(cur or {}).get("text", ""))
+            t = (t or "").strip()
+            if not ok or not t:
+                return
+            self._push_undo() if hasattr(self, "_push_undo") else None
+            if cur is not None:
+                cur["text"] = t
+                cur["x0"] = min(cur.get("x0", tb[0]), tb[0])
+            else:
+                self.header_items = list(self.header_items or []) + [
+                    dict(kind="tempo", text=t, x0=float(tb[0]), x1=float(tb[2]),
+                         y=(tb[1] + tb[3]) / 2.0 + dy)]
+            self._sync_meta_from_items()
+            self._dirty = True
+            self.image_panel.clear_brush() if hasattr(self.image_panel, "clear_brush") else None
+            self._rerender()
+            self._set_status(f"빠르기말을 넣었습니다: {t}")
+            return
         elif key == "chord":
             tb = geom.get("tbox") or geom["box"]
             tcx, tcy = (tb[0] + tb[2]) / 2.0, (tb[1] + tb[3]) / 2.0 + dy

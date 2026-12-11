@@ -211,8 +211,49 @@ def diff_candidates(score, orig_bgr, by_sys, sx, sy, barlines, staff_groups, sta
     out, extra_out = [], []
     res = diff_page(pd)
     miss_mask = res["_masks"][2]
+    # [v6.60] '같은 기호가 조금 다른 자리·모양으로 그려진 것'은 표시하지 않는다(숲속을 걸어요의 mf·mp, 뭉게구름·
+    # 천 개의 바람의 꼬리·머리): 덩어리 둘레(0.8칸 넓힌 상자) 안의 오선 뺀 잉크 양이 원본과 편집 악보에서
+    # 거의 같으면 빠진 것도 남는 것도 아니다.
+    kl_ = max(5, int(3 * il))
+    def _nostaff(m_):
+        u_ = m_.astype(np.uint8)
+        return u_ - cv2.morphologyEx(u_, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (kl_, 1)))
+    a_ns, b_ns = _nostaff(res["_masks"][0]), _nostaff(res["_masks"][1])
+    px_, py_ = int(round(1.0 * il)), int(round(1.6 * il))
+    def _same_amount(bb):
+        # 넓힌 상자 안에서 한쪽에 더 많은 잉크가 '이 덩어리의 차이 잉크'의 절반도 안 되면 자리만 다른 것이다
+        X0, Y0 = max(0, bb["x"] - px_), max(0, bb["y"] - py_)
+        X1, Y1 = bb["x"] + bb["w"] + px_, bb["y"] + bb["h"] + py_
+        ao, bo = int(a_ns[Y0:Y1, X0:X1].sum()), int(b_ns[Y0:Y1, X0:X1].sum())
+        return abs(ao - bo) < 0.5 * (bb["miss"] + bb["extra"])
+
+    # [v6.60] 기둥 길이·꼬리 모양 차이(뭉게구름: 원본은 두 성부라 기둥이 짧고, 편집 악보는 길게 그려 꼬리가 위에 있음)
+    vk_ = cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(5, int(1.5 * il))))
+    stems_b = cv2.morphologyEx(res["_masks"][1].astype(np.uint8), cv2.MORPH_OPEN, vk_)
+    heads_ = [(g.x, g.y) for g in lay.glyphs if getattr(g.element, "kind", "") == "note"]
+
+    def _stem_flag_only(bb):
+        cx, cy = bb["x"] + bb["w"] / 2.0, bb["y"] + bb["h"] / 2.0
+        if bb["w"] > 2.2 * il or bb["h"] > 4.0 * il:
+            return False
+        if bb["extra"] >= bb["miss"]:
+            # 편집 악보에만: 그 기둥의 음표 머리가 원본에도 있고, 덩어리가 머리 자리가 아니면 기둥·꼬리 차이
+            for gx, gy in heads_:
+                if abs(gx - cx) <= 1.3 * il and 0.8 * il < abs(gy - cy) <= 5.0 * il:
+                    hx0, hy0 = int(gx - 0.7 * il), int(gy - 0.5 * il)
+                    if int(a_ns[max(0, hy0):int(gy + 0.5 * il), max(0, hx0):int(gx + 0.7 * il)].sum()) >= 0.3 * il * il:
+                        return True
+            return False
+        # 원본에만: 작은 덩어리 옆으로 편집 악보의 기둥이 지나가면 꼬리 자리 차이(기둥 끝 너머의 악센트 등은 남는다)
+        if bb["h"] > 2.4 * il:
+            return False
+        X0, X1 = max(0, int(bb["x"] - 0.5 * il)), int(bb["x"] + bb["w"] + 0.5 * il)
+        rows = stems_b[bb["y"]:bb["y"] + bb["h"], X0:X1].any(axis=1)
+        return rows.size > 0 and rows.mean() >= 0.6
     for b in res["blobs"]:
         if b.get("staff_dist", 0) > 4.5:
+            continue
+        if _same_amount(b) or _stem_flag_only(b):
             continue
         if b["type"] != "moved" and b["extra"] >= 0.15 * il * il and b["extra"] >= 2 * b["miss"]:
             extra_out.append((b["x"], b["y"], b["x"] + b["w"], b["y"] + b["h"], b["type"]))
@@ -605,7 +646,8 @@ def scores_of(item):
 
 
 # ------------------------------------------------------------------ 폴더 일괄
-def run_batch(folder, out_dir=None, limit=0, progress=None, cancelled=None, crops_per_file=10, app_version=""):
+def run_batch(folder, out_dir=None, limit=0, progress=None, cancelled=None, crops_per_file=10, app_version="",
+              jobs=0):
     """폴더를 일괄 검증한다. progress(i, n, 파일 이름, 단계 글) / cancelled() → True면 멈춤.
     끝난 파일은 items/에 저장해 두고 다시 돌릴 때 건너뛴다. 반환: 결과 요약 dict."""
     from omr_bridge import ai_text as _ai
@@ -614,32 +656,63 @@ def run_batch(folder, out_dir=None, limit=0, progress=None, cancelled=None, crop
     out_dir = Path(out_dir) if out_dir else folder / "_sprouty_verify"
     (out_dir / "items").mkdir(parents=True, exist_ok=True)
     files = pick_sample(find_scores(folder, out_dir), limit)
-    items = []
+    # [v6.60] 여러 곡을 함께: Audiveris(자바) 실행만 동시에 여러 개, 파이썬 처리는 차례대로(audiveris_runner 참고).
+    # jobs=0이면 PC에 맞춰 정한다(코어 절반·남은 메모리 2.5GB당 하나·많아야 8), 1이면 예전처럼 한 곡씩.
+    from omr_bridge import audiveris_runner as _ar
+    from concurrent.futures import ThreadPoolExecutor
+    jobs = int(jobs) if jobs and int(jobs) > 0 else _ar.auto_jobs()
+    results = [None] * len(files)
+    todo = []
     for i, p in enumerate(files):
-        if cancelled and cancelled():
-            break
         rel = str(p.relative_to(folder)).replace("\\", "/")
         fid = file_id(p)
         ip = out_dir / "items" / f"{fid}.json"
-        item = None
         if ip.exists():
             try:
                 with open(ip, encoding="utf-8") as f:
                     old = json.load(f)
                 if old.get("verify_version") == VERIFY_VERSION and old.get("app_version") == app_version \
                         and old.get("status") == "ok":
-                    item = old
+                    results[i] = old
             except (OSError, ValueError):
-                item = None
-        if item is None:
+                pass
+        if results[i] is None:
+            todo.append((i, p, rel, ip))
+    done_n = [len(files) - len(todo)]
+    jobs = max(1, min(jobs, len(todo) or 1))
+    prev_jobs = _ar.PARALLEL_JOBS
+    _ar.PARALLEL_JOBS = jobs
+
+    def _one(job):
+        i, p, rel, ip = job
+        if cancelled and cancelled():
+            return
+        with _ar.worker_turn():
+            if cancelled and cancelled():
+                return
             if progress:
-                progress(i, len(files), rel, "")
+                progress(done_n[0], len(files), rel, f"동시 {jobs}곡" if jobs > 1 else "")
             item = verify_file(p, out_dir, rel, crops_per_file=crops_per_file,
-                               progress=(lambda s, _i=i, _r=rel: progress(_i, len(files), _r, s)) if progress else None)
+                               progress=(lambda s_, _r=rel: progress(done_n[0], len(files), _r, s_))
+                               if (progress and jobs == 1) else None)
             item["app_version"] = app_version
             with open(ip, "w", encoding="utf-8") as f:
                 json.dump(item, f, ensure_ascii=False)
-        items.append(item)
+            results[i] = item
+            done_n[0] += 1
+            if progress:
+                progress(done_n[0], len(files), rel, "완료")
+
+    try:
+        if jobs == 1:
+            for job in todo:
+                _one(job)
+        else:
+            with ThreadPoolExecutor(max_workers=jobs) as ex:
+                list(ex.map(_one, todo))
+    finally:
+        _ar.PARALLEL_JOBS = prev_jobs
+    items = [r for r in results if r is not None]
     if progress:
         progress(len(items), len(files), "", "보고서 만드는 중")
     return write_reports(out_dir, items, folder, app_version, total=len(files))

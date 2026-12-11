@@ -505,6 +505,9 @@ def validate(score: Score) -> dict:
                     status = "ok"
         if not m.elements and getattr(m, "blank", False):
             status = "ok"                      # [v6.50] 원본도 비어 있는 마디(겹세로줄 뒤 빈 칸)
+        if status == "under" and not getattr(score, "time_sig_known", True) and idx > 0 and m.elements \
+                and score.measures[idx - 1].end_barline in ("double", "final", "repeat_end"):
+            status = "ok"                      # [v6.60] 박자표 없는 곡에서 단락 세로줄 뒤 짧은 마디(성가 195 '아멘')
         result[m.number] = (status, round(total, 3), cap)
     return result
 

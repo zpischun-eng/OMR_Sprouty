@@ -293,7 +293,9 @@ def extract_lyric_tokens(pdf_path, page_index, dpi, crop_x0, crop_y0, staves, in
     tokens = []
     for (line_idx, staff_no, top, bottom, nxt_top, margin) in staves:
         lo = bottom + 0.3 * il
-        hi = bottom + 9 * il
+        # [v6.60] 절이 많은 성가(195번: 7절)는 9칸을 넘는다 — 18칸까지 보되, 아래에서 '줄 사이가 2.4칸 넘게
+        # 벌어지면 거기서 끊는다'(꼬리말·다음 단 글자가 가사로 들어오지 않게)
+        hi = bottom + 18 * il
         if nxt_top is not None:
             hi = min(hi, nxt_top - margin)
         zone = [c for c in chars if lo < (c[0] + c[1]) / 2 < hi]
@@ -318,6 +320,11 @@ def extract_lyric_tokens(pdf_path, page_index, dpi, crop_x0, crop_y0, staves, in
             rw = min(rows, key=lambda r: abs(r["cy"] - cy))
             if abs(rw["cy"] - cy) < 1.0 * il:
                 rw["c"].append(c)
+        rows.sort(key=lambda r: r["cy"])
+        for k_ in range(1, len(rows)):
+            if rows[k_]["cy"] - rows[k_ - 1]["cy"] > 2.4 * il and rows[k_]["cy"] > bottom + 9 * il:
+                rows = rows[:k_]
+                break
         ri = 0
         for rw in sorted(rows, key=lambda r: r["cy"]):
             cs = sorted(rw["c"], key=lambda c: c[2])

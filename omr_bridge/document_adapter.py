@@ -296,7 +296,12 @@ def attach_pdf_text(ctx, pdf_meta, pdf_page_warnings):
             from omr_bridge.pdf_header import extract_other_text
             il_ = ctx["staves"][1] - ctx["staves"][0]
             sl_ = ctx.get("staff_left") or {}
-            zones = [(bot + 0.3 * il_, min(bot + 9 * il_, (nxt - mg_) if nxt is not None else 1e9),
+            def _ly_bot(li_, sn_):                # [v6.60] 가사로 읽은 맨 아래 줄까지(7절 성가는 9칸을 넘는다)
+                ys_ = [t_["y"] + 0.8 * il_ for t_ in (ctx.get("lyric_tokens") or [])
+                       if t_.get("line") == li_ and t_.get("staff") == sn_]
+                return max(ys_) if ys_ else 0.0
+            zones = [(bot + 0.3 * il_, min(max(bot + 9 * il_, _ly_bot(li_, _sn)),
+                                           (nxt - mg_) if nxt is not None else 1e9),
                       (sl_.get(li_) or 0) - 0.5 * il_)
                      for (li_, _sn, _top, bot, nxt, mg_) in ctx.get("_lyric_staves", [])]
             uf = ctx.get("_upscale_factor") or 1.0

@@ -1581,8 +1581,9 @@ def fix_durations_by_ink(score, gray, staff_groups, blobs=None):
     pre = []
     st_all = _ed.validate(score)
     for m in score.measures:
-        if (st_all.get(m.number) or ("ok",))[0] in ("ok", "anacrusis", "time_change"):
-            continue
+        if (st_all.get(m.number) or ("ok",))[0] in ("ok", "anacrusis", "time_change") \
+                and getattr(score, "time_sig_known", True):
+            continue                               # (박자표 없는 곡은 검산이 맞아도 본다 — 성가 195 아멘)
         for e in m.elements:
             if e.kind == "note" and e.duration_base == 2 and not e.is_grace and e.src_bbox \
                     and getattr(e, "chord_group", -1) in (-1, None):
@@ -3435,6 +3436,10 @@ def _read_gugak_digit(ink, il):
     sc.sort(reverse=True)
     if sc[0][0] >= 0.6 and sc[0][0] - sc[1][0] >= 0.08:
         return sc[0][1]
+    # [v6.60] 두 자리 수(10·12·16)는 앞자리 '1'이 같아 차이가 작다 — 아주 잘 맞고(0.85 이상) 같은 앞자리끼리면
+    # 0.025 차이로도 받는다(편수대엽의 '10')
+    if sc[0][0] >= 0.85 and sc[0][1] >= 10 and sc[1][1] >= 10 and sc[0][0] - sc[1][0] >= 0.025:
+        return sc[0][1]
     return None
 
 
@@ -3471,6 +3476,24 @@ def detect_gugak_time(score, gray, staff_groups):
         y0, y1 = int(ys[0] - 0.4 * il), int(cy - 0.6 * il)
         if x0 < 0 or y1 - y0 < 1.0 * il or x1 > W:
             return None
+        # [v6.60] 두 자리 수('10')는 폭이 넓다 — 양옆 0.55칸이 숫자 잉크로 이어져 있으면 그만큼 넓힌다
+        for _k in range(2):
+            ext_ = int(0.55 * il)
+            lft = (gray[y0:y1, max(0, x0 - 2):x0 + 2] < 140).any()
+            rgt = (gray[y0:y1, x1 - 2:min(W, x1 + 2)] < 140).any()
+            # (오선은 어디에나 있으니 오선 줄을 뺀 잉크로 본다)
+            rows_ = np.ones(y1 - y0, bool)
+            for ly in ys:
+                a_, b_ = int(round(ly - 0.15 * il)) - y0, int(round(ly + 0.15 * il)) + 1 - y0
+                rows_[max(0, a_):max(0, b_)] = False
+            lft = (gray[y0:y1, max(0, x0 - 2):x0 + 2][rows_] < 140).any()
+            rgt = (gray[y0:y1, x1 - 2:min(W, x1 + 2)][rows_] < 140).any()
+            if lft and x0 - ext_ >= 0:
+                x0 -= ext_
+            if rgt and x1 + ext_ <= W:
+                x1 += ext_
+            if not (lft or rgt):
+                break
         sub = (gray[y0:y1, x0:x1] < 140).astype(np.uint8)
         for ly in ys:                                     # 오선 지우기
             a_, b_ = int(round(ly - 0.12 * il)) - y0, int(round(ly + 0.12 * il)) + 1 - y0

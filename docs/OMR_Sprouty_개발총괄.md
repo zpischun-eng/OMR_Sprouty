@@ -2,7 +2,7 @@
 
 > 광학 악보 인식기 **콩나물지기(OMR_Sprouty)** 의 지금까지 개발 내용과 앞으로의 계획을 한 곳에 정리한 문서입니다.
 > 새 대화(채팅)에서 작업을 이어갈 때 **이 문서와 최신 코드 묶음(OMR_Sprouty_vX.XX.zip)** 을 함께 올리면 됩니다.
-> 기준 버전: **v6.52** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-09
+> 기준 버전: **v6.60** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-09
 
 ---
 
@@ -318,6 +318,19 @@ OMR_Sprouty_v1.00/
 ### v2.02 — 볼타 그리기·배포 zip
 - **볼타 꺾쇠**: 번호 글자가 옛 엔진 기준 크기(ss×2.6×3 ≈ 7칸)로 남아 오선을 덮었다 → 숫자 높이 약 2칸(_font(ss×2.7)). 다리 2칸, 선 굵기 0.1칸, 가로선은 왼쪽 다리에서 시작(마디선 쪽으로 삐져나오지 않게). 높이는 오선 위 4칸(원본과 같게). 줄 첫 마디의 볼타는 음자리표·조표 뒤(첫 음 1.2칸 앞)에서 시작. 오른쪽 다리는 되돌이(:|)로 끝나는 볼타만(마지막 볼타·줄을 넘는 볼타는 열린 끝).
 - **배포 zip 한글 파일명**: 리눅스 `zip` 명령은 파일명을 UTF-8로 넣으면서 'UTF-8 표시(일반 목적 플래그 11번)'를 켜지 않아, Windows가 CP949로 읽어 `OMR_Sprouty_媛쒕컻珥앷큵.md`처럼 깨졌다. 이제 파이썬 `zipfile`로 묶는다(한글 이름에 UTF-8 표시가 자동으로 켜짐). 개발총괄 문서는 소스의 `docs/`에 들어 있다.
+
+### v6.60 — 화면 확인 8곡(195·사랑가·뭉게구름·천 개의 바람·숲속·도레미송·편수대엽) + 일괄 검증 동시 처리
+- 편집기 `_compute_diff_marks`: 책(여러 페이지)도 지원 — 불러온 페이지를 dy_orig로 이어 붙인 회색 그림과 diff_candidates(≤ 8쪽). `_apply_book_state`에서 다시 계산(앞 악보 표시가 남던 버그), `_on_book_page`에서 0.4초 뒤 재계산.
+- book.append_page: `score.bracket_systems`를 줄 번호 + L로 옮겨 합침(2쪽부터 대괄호 누락).
+- verify.diff_candidates: `_same_amount`(덩어리 둘레 1.0×1.6칸 넓힌 상자의 오선 뺀 잉크 차 < 덩어리 차이 잉크의 절반 → 자리만 다름), `_stem_flag_only`(편집 쪽: 그 기둥 음표 머리가 원본에도 있음 / 원본 쪽: 편집 악보 기둥이 덩어리 옆을 60% 이상 지남).
+- xheads.paint_heads: 남기는 가로 획 3칸 → 1.3칸(덧줄). 캐시 표시 '+xh1' → '+xh2'(X 머리 악보는 다시 인식).
+- pdf_header.extract_lyric_tokens: 9칸 → 18칸(9칸 아래에서 줄 사이 2.4칸 넘으면 끊음). document_adapter의 나머지 글자 제외 구역도 읽은 가사 맨 아래 줄까지.
+- editing.validate: time_sig_known False + 앞 마디가 double/final/repeat_end + under → ok. ink_check 덧줄 머리 앞 단계는 박자표 없는 곡이면 ok 마디도 본다.
+- ink_check 국악식 박자표: 숫자 창을 잉크가 이어지면 양옆 0.55칸씩 넓힘, 두 자리 수는 0.85 이상·차 0.025로 받음.
+- 붓 후보 띠: 부모를 창(window)으로 바꿔 창 좌표로 배치. 후보 "tempo_text"(빠르기말…) → 입력 → header_items의 tempo 고치기/새로 넣기.
+- AI: song_info.lyric_typeface(serif/sans) → ai_apply 결과 lyric_font → engrave["lyric_font"](PDF 글꼴 정보가 없을 때). tempo_text는 전체 표기.
+- 일괄 검증 동시 처리: audiveris_runner `PY_LOCK`·`worker_turn`·`outside_python`(Audiveris subprocess 동안만 잠금 풂 — 파이썬 처리는 직렬이라 스레드 안전 문제 없음), `auto_jobs`, `PARALLEL_JOBS`로 -Xmx 나눔. verify.run_batch(jobs=0 자동) ThreadPoolExecutor. 시험: 7곡 jobs 1 vs 4 결과 같음.
+- 남은 것: 사랑가(중1) 16마디(성부 나뉨), 뭉게구름 5·14·16마디, 국악 시김새 기호(요성 물결선·퇴성/추성 곡선) 미지원.
 
 ### v6.52 — 빈 마디 채우기 보완(일괄 검증 v6.51)
 - 일괄 검증 v6.51(584곡): 마디 수가 바뀐 악보 23곡(사라졌던 마디가 돌아옴), 틀린 마디 76 → 85(새로 드러난 빈 마디 9곳), 차이 덩어리 2,834 → 2,505(big 83 → 70, vline 56 → 21). 걸린 시간 10,745초 → 15,642초(곡당 중간값 +9초 — 여기서 잰 처리 시간 차이는 곡당 +0.5초라 PC 상태 영향이 큼).
@@ -1141,4 +1154,4 @@ QT_QPA_PLATFORM=offscreen python3 ...      # 실행 후 win._loading 이 False �
 
 ## 14. 새 대화 첫 메시지 예시
 
-> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v6.52.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.
+> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v6.60.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.

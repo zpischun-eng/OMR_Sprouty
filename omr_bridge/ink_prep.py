@@ -67,7 +67,7 @@ def needs_prep_tag(img_bgr) -> str:
         from omr_bridge import xheads
         g = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY) if img_bgr.ndim == 3 else img_bgr
         if xheads.find_x_heads(g)[0]:
-            tag += "+xh1"
+            tag += "+xh2"
     except Exception:
         pass
     return tag

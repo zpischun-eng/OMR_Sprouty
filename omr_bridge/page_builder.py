@@ -429,6 +429,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         score.engrave = _eng.measure(_ik2._gray(img, ctx.get("_upscale_factor") or 1.0), ctx)
         if ctx.get("hangul_font"):
             score.engrave["lyric_font"] = ctx["hangul_font"]          # [v6.14] 가사 글꼴 갈래(명조·고딕)
+        elif _ai and _ai.get("lyric_font"):
+            score.engrave["lyric_font"] = _ai["lyric_font"]           # [v6.60] 그림 악보는 AI가 본 글꼴 갈래
     except Exception:
         pass
     return PageModel(
