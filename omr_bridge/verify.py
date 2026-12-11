@@ -250,10 +250,28 @@ def diff_candidates(score, orig_bgr, by_sys, sx, sy, barlines, staff_groups, sta
         X0, X1 = max(0, int(bb["x"] - 0.5 * il)), int(bb["x"] + bb["w"] + 0.5 * il)
         rows = stems_b[bb["y"]:bb["y"] + bb["h"], X0:X1].any(axis=1)
         return rows.size > 0 and rows.mean() >= 0.6
+    # [v6.72] 오선 밖의 넓은 기호(셈여림 mf·mp, 크레셴도 쐐기)가 원본과 1~3칸 어긋나게 그려진 것: 한쪽 덩어리 모양이
+    # 다른 쪽의 둘레(가로 3칸·세로 2칸)에서 거의 그대로 찾아지면 자리만 다른 것(뭉게구름·숲속을 걸어요의 파랑·빨강 테두리)
+    def _shifted_same(bb):
+        if bb.get("staff_dist", 0) < 1.0 or bb["w"] < 1.6 * il:
+            return False
+        src_, dst_ = (b_ns, a_ns) if bb["extra"] >= bb["miss"] else (a_ns, b_ns)
+        x0_, y0_, x1_, y1_ = bb["x"], bb["y"], bb["x"] + bb["w"], bb["y"] + bb["h"]
+        tm = src_[y0_:y1_, x0_:x1_].astype(np.float32)
+        if tm.size == 0 or tm.sum() < 0.1 * il * il or tm.min() == tm.max():
+            return False
+        X0, Y0 = max(0, int(x0_ - 3 * il)), max(0, int(y0_ - 2 * il))
+        X1, Y1 = min(dst_.shape[1], int(x1_ + 3 * il)), min(dst_.shape[0], int(y1_ + 2 * il))
+        sr_ = dst_[Y0:Y1, X0:X1].astype(np.float32)
+        if sr_.shape[0] < tm.shape[0] or sr_.shape[1] < tm.shape[1] or sr_.sum() < 0.5 * tm.sum():
+            return False
+        r_ = cv2.matchTemplate(sr_, tm, cv2.TM_CCOEFF_NORMED)
+        return float(r_.max()) >= 0.6
+
     for b in res["blobs"]:
         if b.get("staff_dist", 0) > 4.5:
             continue
-        if _same_amount(b) or _stem_flag_only(b):
+        if _same_amount(b) or _stem_flag_only(b) or _shifted_same(b):
             continue
         if b["type"] != "moved" and b["extra"] >= 0.15 * il * il and b["extra"] >= 2 * b["miss"]:
             extra_out.append((b["x"], b["y"], b["x"] + b["w"], b["y"] + b["h"], b["type"]))

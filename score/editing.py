@@ -32,6 +32,19 @@ def _capacity_of(score: Score, measure: Measure) -> float:
     if getattr(measure, "free_meter", False):        # [v3.90] 박자 있는 곡 안의 낭송 마디(시편 낭송음 등)
         return free_capacity(measure)
     if measure.target_capacity is not None:
+        # [v6.72] 줄 용량은 그 줄에서 박자가 바뀐 뒤 마디들 것이다 — 바뀌기 전 마디(성가 030 10마디: 3/4 구간 앞
+        # 겹세로줄까지의 4/4 못갖춘마디)는 앞 박자로 본다
+        if not getattr(measure, "time_sig_change", None):
+            same = [mm for mm in score.measures if mm.system == measure.system]
+            later = [mm for mm in same if mm.number > measure.number and getattr(mm, "time_sig_change", None)]
+            if later and not any(getattr(mm, "time_sig_change", None) for mm in same if mm.number < measure.number):
+                tsp = None
+                for mm in score.measures:
+                    if mm is measure:
+                        break
+                    if getattr(mm, "time_sig_change", None):
+                        tsp = mm.time_sig_change
+                return tsp[0] * 4.0 / tsp[1] if tsp else score.capacity()
         return measure.target_capacity
     # [버그 수정 — 시험 악보에서 발견] 곡 중간에 박자가 바뀌면(4/4 → 6/8) 그 뒤 마디들도
     # 바뀐 박자로 검사해야 한다. 예전엔 그 줄에 별도 용량이 없으면 곡 전체 박자만 봐서,
@@ -505,6 +518,40 @@ def validate(score: Score) -> dict:
                     status = "ok"
         if not m.elements and getattr(m, "blank", False):
             status = "ok"                      # [v6.50] 원본도 비어 있는 마디(겹세로줄 뒤 빈 칸)
+        # [v6.72] 박자가 바뀌는 마디 바로 앞의 짧은 마디가 단락 세로줄로 끝나면 새 단락의 못갖춘마디(성가 030 10마디)
+        if status == "under" and m.end_barline in ("double", "repeat_end", "final", "repeat_start") \
+                and idx + 1 < n and getattr(score.measures[idx + 1], "time_sig_change", None):
+            status = "ok"
+        # [v6.72] 곡이 못갖춘마디로 시작하면, 그 짝(용량 − 첫 마디)인 마디가 단락 앞(다음 마디가 단락 세로줄로 끝나거나
+        # 박자가 바뀜)이면 Fine 자리의 마침 마디다(성가 030 9마디)
+        if status == "under" and idx > 0 and idx + 1 < n:
+            f0 = score.measures[0]
+            fq = f0.quarter_sum(_capacity_of(score, f0))
+            nxt_ = score.measures[idx + 1]
+            if 0 < fq < _capacity_of(score, f0) - 0.01 and abs(fq + total - cap) < 0.01 and \
+                    (nxt_.end_barline in ("double", "repeat_end", "final") or getattr(nxt_, "time_sig_change", None)
+                     or (idx + 2 < n and getattr(score.measures[idx + 2], "time_sig_change", None))):
+                status = "ok"
+        # [v6.72] Fine 마디: 곡 첫 못갖춘마디와 짝을 이루고 이 마디가 단락 세로줄로 끝난다(성가 429 7마디: 1박 + 3박)
+        if status == "under" and idx > 0 and m.end_barline in ("double", "final"):
+            f0 = score.measures[0]
+            fq = f0.quarter_sum(_capacity_of(score, f0))
+            if 0 < fq < _capacity_of(score, f0) - 0.01 and abs(fq + total - cap) < 0.01:
+                status = "ok"
+        # [v6.72] 단락 끝(겹·끝세로줄) 마디가 짧고, 바로 뒤가 새 단락의 짧은 못갖춘마디(반 마디 이하)면 정상
+        # (성가 429 7마디 Fine: 3박 — 원본도 그렇다)
+        if status == "under" and idx + 2 < n and m.end_barline in ("double", "final") and len(by_voice) <= 1:
+            n1, n2 = score.measures[idx + 1], score.measures[idx + 2]
+            t1 = n1.quarter_sum(_capacity_of(score, n1))
+            if 0 < t1 <= _capacity_of(score, n1) / 2.0 + 0.01 and \
+                    abs(n2.quarter_sum(_capacity_of(score, n2)) - _capacity_of(score, n2)) < 0.01:
+                status = "ok"
+        # [v6.72] 단락 세로줄 바로 뒤의 짧은 새 단락 못갖춘마디(반 마디 이하) + 다음 마디는 온전(성가 429 8마디: 8분음표 하나)
+        if status == "under" and 0 < idx and idx + 1 < n and len(by_voice) <= 1 and 0 < total <= cap / 2.0 + 0.01 \
+                and score.measures[idx - 1].end_barline in ("double", "final", "repeat_end"):
+            nx_ = score.measures[idx + 1]
+            if abs(nx_.quarter_sum(_capacity_of(score, nx_)) - _capacity_of(score, nx_)) < 0.01:
+                status = "ok"
         if status == "under" and not getattr(score, "time_sig_known", True) and idx > 0 and m.elements \
                 and score.measures[idx - 1].end_barline in ("double", "final", "repeat_end"):
             status = "ok"                      # [v6.60] 박자표 없는 곡에서 단락 세로줄 뒤 짧은 마디(성가 195 '아멘')

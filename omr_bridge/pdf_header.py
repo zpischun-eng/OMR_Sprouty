@@ -96,6 +96,24 @@ def extract_header_items(pdf_path, page_index, dpi, crop_x0, crop_y0,
         else:
             lines.append({"cy": cy, "c": [c]})
 
+    # [v6.72] 괄호·문장부호만 있는 줄(글꼴이 달라 높이가 달라 따로 묶임 — 성가 510 제목의 '( )')은
+    # 세로로 겹치는 줄에 합친다
+    def _span(ln):
+        return min(c[0] for c in ln["c"]), max(c[1] for c in ln["c"])
+    for ln in [l_ for l_ in lines if all(c[4] in "()[]{}.,·:;'\"-–" for c in l_["c"])]:
+        a0, a1 = _span(ln)
+        best, ov = None, 0.0
+        for o in lines:
+            if o is ln or all(c[4] in "()[]{}.,·:;'\"-–" for c in o["c"]):
+                continue
+            b0, b1 = _span(o)
+            v = min(a1, b1) - max(a0, b0)
+            if v > ov:
+                best, ov = o, v
+        if best is not None and ov >= 0.4 * (a1 - a0):
+            best["c"] += ln["c"]
+            ln["c"] = []
+    lines = [l_ for l_ in lines if l_["c"]]
     items = []
     for ln in lines:
         cs = sorted(ln["c"], key=lambda c: c[2])
@@ -432,6 +450,24 @@ def extract_other_text(pdf_path, page_index, dpi, crop_x0, crop_y0, header_limit
                 break
         else:
             lines.append({"top": c[0], "bot": c[1], "c": [c]})
+    # [v6.72] 괄호·문장부호만 있는 줄(글꼴이 달라 높이가 달라 따로 묶임 — 성가 510 제목의 '( )')은
+    # 세로로 겹치는 줄에 합친다
+    def _span(ln):
+        return min(c[0] for c in ln["c"]), max(c[1] for c in ln["c"])
+    for ln in [l_ for l_ in lines if all(c[4] in "()[]{}.,·:;'\"-–" for c in l_["c"])]:
+        a0, a1 = _span(ln)
+        best, ov = None, 0.0
+        for o in lines:
+            if o is ln or all(c[4] in "()[]{}.,·:;'\"-–" for c in o["c"]):
+                continue
+            b0, b1 = _span(o)
+            v = min(a1, b1) - max(a0, b0)
+            if v > ov:
+                best, ov = o, v
+        if best is not None and ov >= 0.4 * (a1 - a0):
+            best["c"] += ln["c"]
+            ln["c"] = []
+    lines = [l_ for l_ in lines if l_["c"]]
     items = []
     for ln in lines:
         cs = sorted(ln["c"], key=lambda c: c[2])

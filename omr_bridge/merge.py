@@ -98,6 +98,18 @@ def _filter_real_time_changes(music):
     return result
 
 
+def _shift0(music, d):
+    """[v6.72] MusicXML 마디 번호가 0부터(첫 못갖춘마디가 '0')면 편집 모델 번호(1부터)에 맞게 하나씩 민다 —
+    안 그러면 곡 중간의 박자·조표 바뀜이 한 마디 앞에 붙었다(성가 030 17마디의 C 박자표)."""
+    try:
+        nums = [mm.number for mm in music.parts[0].measures]
+    except Exception:
+        return d
+    if nums and min(nums) == 0:
+        return {(k + 1 if isinstance(k, (int, float)) and k != 0 else k): v for k, v in d.items()}
+    return d
+
+
 def build_ctx(omr_path: str, mxl_path: str, original_w: int, original_h: int,
              upscale_factor: float = 1.0, sheet: int = 1) -> MergeResult:
     """geometry + mxl_reader 결과를 score/model.py 호환 ctx로 조립.
@@ -916,18 +928,18 @@ def build_ctx(omr_path: str, mxl_path: str, original_w: int, original_h: int,
             # [v3.40] 첫 박자표가 C(common)·₵(cut) 기호면 숫자 대신 그 기호로 그린다(예전엔 늘 None → 4/4 숫자)
             "time_symbol": (getattr(music, "time_symbols", {}) or {}).get(min(music.time_changes))
                            if music.time_changes else None,
-            "time_symbols": dict(getattr(music, "time_symbols", {}) or {}),
+            "time_symbols": _shift0(music, dict(getattr(music, "time_symbols", {}) or {})),
             "beats": [e[5] for e in elements],
             "pitches": pitches,
             "elements": elements,
             # [Tier2 신규] {마디번호: (beats,beat_type)} — 마디1(악보 전체
             # 시작 박자표, 이미 첫 시스템 헤더에 그려짐)은 제외하고, 중간에
             # 실제로 바뀌는 지점만 넘긴다.
-            "time_sig_changes": _filter_real_time_changes(music),
+            "time_sig_changes": _shift0(music, _filter_real_time_changes(music)),
             # [v2.21] 인쇄된 박자표 전부(값이 같아도) — 놓친 박자표 추론에 쓴다
-            "time_printed": dict(music.time_changes),
+            "time_printed": _shift0(music, dict(music.time_changes)),
             # [v1.10 조표 바뀜] {마디번호: fifths} — 곡 중간에서 실제로 조표가 달라지는 마디
-            "key_changes": dict(music.key_changes),
+            "key_changes": _shift0(music, dict(music.key_changes)),
         },
         "barlines": barlines,
         "barline_types": barline_types,

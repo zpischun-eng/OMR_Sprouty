@@ -2,7 +2,7 @@
 
 > 광학 악보 인식기 **콩나물지기(OMR_Sprouty)** 의 지금까지 개발 내용과 앞으로의 계획을 한 곳에 정리한 문서입니다.
 > 새 대화(채팅)에서 작업을 이어갈 때 **이 문서와 최신 코드 묶음(OMR_Sprouty_vX.XX.zip)** 을 함께 올리면 됩니다.
-> 기준 버전: **v6.71** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-09
+> 기준 버전: **v6.72** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-11
 
 ---
 
@@ -318,6 +318,18 @@ OMR_Sprouty_v1.00/
 ### v2.02 — 볼타 그리기·배포 zip
 - **볼타 꺾쇠**: 번호 글자가 옛 엔진 기준 크기(ss×2.6×3 ≈ 7칸)로 남아 오선을 덮었다 → 숫자 높이 약 2칸(_font(ss×2.7)). 다리 2칸, 선 굵기 0.1칸, 가로선은 왼쪽 다리에서 시작(마디선 쪽으로 삐져나오지 않게). 높이는 오선 위 4칸(원본과 같게). 줄 첫 마디의 볼타는 음자리표·조표 뒤(첫 음 1.2칸 앞)에서 시작. 오른쪽 다리는 되돌이(:|)로 끝나는 볼타만(마지막 볼타·줄을 넘는 볼타는 열린 끝).
 - **배포 zip 한글 파일명**: 리눅스 `zip` 명령은 파일명을 UTF-8로 넣으면서 'UTF-8 표시(일반 목적 플래그 11번)'를 켜지 않아, Windows가 CP949로 읽어 `OMR_Sprouty_媛쒕컻珥앷큵.md`처럼 깨졌다. 이제 파이썬 `zipfile`로 묶는다(한글 이름에 UTF-8 표시가 자동으로 켜짐). 개발총괄 문서는 소스의 `docs/`에 들어 있다.
+
+### v6.72 — 성가 검수 2차(030·079·239·310·429·463·510) + 도레미송
+- ink_check.fill_empty_measures: 넣은 온음표 때문에 마디가 틀리면 점을 뺀다(463). `_fix_durations_by_ink_core`: 셋잇단 4분도 8분 후보, 셋잇단은 통째로만, 성공하면 새 빔(510).
+- pdf_header.extract_header_items: 구두점·괄호만인 줄은 겹치는 줄에 합친다(510 제목).
+- merge.`_shift0`: MusicXML 마디 번호가 0부터면 time_sig_changes·key_changes·time_printed·time_symbols를 +1(030).
+- editing: `_capacity_of` 줄 뒤쪽 박자 바뀜 앞은 앞 박자; validate 규칙 추가 — 박자 바뀜 앞 단락 끝, 첫 못갖춘마디 짝(Fine), 단락 끝 짧은 마디 + 새 단락 못갖춘마디(429), 단락 세로줄 뒤 반 마디 이하 못갖춘마디.
+- ink_check.`_tail_suggestion`: 끝 음 뒤 머리 줄기(첫 3.5칸, 사이 8칸)를 받는다; auto_apply는 줄기 둘 이상이면 넣고 `_beam_tail`로 빔(079).
+- page_builder.attach_pdf_chords: 코드 글자 자리·보표 1칸 위 넘는 음 지움(079 B♭); '2.'·'(독창)' 토막 나누기; absorb_volta_numbers(429).
+- ink_check.`_tuplet_bracket_hooks` + recover_triplets: 3이 가려져도 괄호 꺾쇠로(239).
+- fill_empty_measures blank 검사에서 보표 높이 세로줄 제외; detect_tail_final에서 마지막 마디 굵은 줄 → final(310).
+- ai_apply.header_from_info: PDF 빠르기말에 없는 AI 낱말 더하기(도레미송). editor 붓 빠르기말: 겹치는 것만 고침.
+- verify.diff_candidates `_shifted_same`: 오선 밖 넓은 덩어리를 ±3칸·±2칸에서 템플릿 일치(0.6)하면 표시 안 함.
 
 ### v6.71 — 성가 검수(469) 1차
 - make_suggestions: 박 자리(anchor)가 없는 머리가 그 보표 마지막 음 오른쪽 3.5칸 안에 하나뿐이고 한 성부면 `_tail_suggestion`(기둥을 따라가 꼬리·빔 수 → 16분 등, 마디가 넘치면 문구에 '원본 마디가 박자보다 깁니다'). auto_apply가 정확히 맞는 것만 넣음.
@@ -1169,4 +1181,4 @@ QT_QPA_PLATFORM=offscreen python3 ...      # 실행 후 win._loading 이 False �
 
 ## 14. 새 대화 첫 메시지 예시
 
-> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v6.71.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.
+> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v6.72.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.

@@ -94,6 +94,20 @@ def header_from_info(gray, ctx, il, info, existing):
                                 y=top - 4.2 * il - (len(lines) - 1 - i) * 1.8 * il * 1.3, h=1.8 * il,
                                 text=t, src="ai"))
     tempo = (info.get("tempo_text") or "").strip()
+    if tempo and have["tempo"]:
+        # [v6.72] PDF 글자 층에는 '보통 빠르게'만 있고 'Moderato'는 그림 글자인 경우(도레미송) — AI 빠르기말에서
+        # 이미 있는 낱말을 뺀 나머지를 그 왼쪽(또는 오른쪽)에 더한다
+        ex = have["tempo"][0]
+        ex_n = _norm(ex.get("text"))
+        rest = [w for w in tempo.split() if _norm(w) and _norm(w) not in ex_n]
+        if rest and ex_n and ex_n in _norm(tempo):
+            rt = " ".join(rest)
+            eh = float(ex.get("h") or 1.6 * il)
+            wd = 0.62 * eh * len(rt)
+            left = _norm(tempo).index(ex_n) > 0
+            x0_ = float(ex["x0"]) - 0.6 * eh - wd if left else float(ex["x1"]) + 0.6 * eh
+            out.append(dict(kind="tempo", x0=x0_, x1=x0_ + wd, y=float(ex.get("y", 0)), h=eh,
+                            text=rt, src="ai", bold=True))
     if tempo and not have["tempo"]:
         if "tempo" in blocks:
             out.append(box_item("tempo", blocks["tempo"], tempo, 0.75))

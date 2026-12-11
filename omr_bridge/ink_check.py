@@ -640,12 +640,21 @@ def _tail_suggestion(score, m, b, gray, sn, il, step, octave, alter, cap):
     if not mine:
         return None
     last_r = max(e.src_bbox[0] + e.src_bbox[2] for e in mine)
-    if x0 <= last_r or x0 - last_r > 3.5 * il:
-        return None                                   # 끝 음 바로 뒤(3.5칸 안)의 머리 하나만
-    # 같은 마디·보표에서 끝 음 뒤의 빠진 머리가 둘 이상이면(마디선이 빠져 마디가 합쳐진 경우 등) 제안하지 않는다
-    others = [q for q in (getattr(score, "ink_blobs", None) or []) if q is not b and q.get("kind") == "head"
-              and q.get("measure") == m.number and q.get("staff_no") == sn and q["box"][0] > last_r]
-    if others:
+    if x0 <= last_r:
+        return None
+    # 끝 음 뒤의 빠진 머리들: 끝 음에서 3.5칸 안에서 시작해 머리끼리 3.5칸 안으로 이어진 한 줄기만.
+    # [v6.72] 둘 이상이어도(성가 079번 9·10마디: 원본이 박자보다 긴 자유 마디라 Audiveris가 끝의 음 여럿을 버림)
+    # 줄기 전체가 이어져 있으면 받는다. 줄기 밖에 떨어진 머리가 있으면(마디선이 빠져 합쳐진 마디 등) 제안하지 않는다.
+    trail = sorted([q for q in (getattr(score, "ink_blobs", None) or []) if q.get("kind") == "head"
+                    and q.get("measure") == m.number and q.get("staff_no") == sn and q["box"][0] > last_r]
+                   + ([b] if b.get("kind") != "head" else []), key=lambda q: q["box"][0])
+    chain, edge = [], last_r
+    for q in trail:
+        if q["box"][0] - edge > (3.5 if not chain else 8.0) * il:   # 머리끼리는 가사 폭만큼 벌어질 수 있다(8칸)
+            break
+        chain.append(q)
+        edge = max(edge, q["box"][2])
+    if not any(q is b for q in chain) or len(chain) != len(trail) or len(chain) > 10:
         return None
     if len({e.voice_no for e in mine}) > 1:
         return None
@@ -673,18 +682,22 @@ def _tail_suggestion(score, m, b, gray, sn, il, step, octave, alter, cap):
     cy = (y0 + y1) / 2.0
     probe = Element(kind="note", duration_base=4, dotted=False, src_bbox=(x0, y0, x1 - x0, y1 - y0), src_x=x0, staff_no=sn)
     probe.src_stem = (float(sx), float(min(tip, cy)), float(max(tip, cy)))
-    n_fl = max(_flag_strokes(gray, probe, il), _beam_at_stem(gray, probe, il) or 0)
+    n_flag = _flag_strokes(gray, probe, il)
+    n_beam = _beam_at_stem(gray, probe, il) or 0
+    n_fl = max(n_flag, n_beam)
     base = 2 if b.get("hollow") else min(64, 4 * (2 ** int(n_fl)))
     v = min((e.voice_no for e in mine), key=lambda q: [e.voice_no for e in mine].count(q) * -1)
     el = Element(kind="note", duration_base=base, dotted=False, step=step, octave=octave, alter=alter,
                  src_bbox=(x0, y0, x1 - x0, y1 - y0), src_x=x0, staff_no=sn, voice_no=v, synthetic=True)
     el.suggested = True
     el.stem_dir_img = stem
+    el._tail_beamed = bool(n_beam)                  # 빔 첫머리는 꼬리처럼도 보인다 — 빔이 보이면 빔(이웃끼리만 묶는다)
     acc = {1: "♯", -1: "♭"}.get(alter, "")
     tot = m.quarter_sum(cap / DIVISIONS)
     text = (f"{m.number}마디 끝 · {step}{acc}{octave} {_NAMES.get(base, '')}음표"
             + (" (원본 마디가 박자보다 깁니다)" if tot + 4.0 / base > cap / DIVISIONS + 0.01 else ""))
-    return {"measure": m.number, "element": el, "chord_with": None, "blob": b, "text": text}
+    return {"measure": m.number, "element": el, "chord_with": None, "blob": b, "text": text,
+            "tail_run": len(chain)}
 
 
 def fix_midline_key(score, gray, staff_groups):
@@ -822,6 +835,22 @@ def auto_apply_measure(score, number):
     return done
 
 
+def _beam_tail(m, added):
+    """[v6.72] 끝 줄기로 넣은 음 가운데 빔이 보인(꼬리 없는) 8분·16분음표가 이웃해 있으면 한 빔으로 묶는다."""
+    seq = sorted([e for e in added if e in m.elements], key=lambda e: e.src_x)
+    nxt = max([e.beam_group for e in m.elements if e.beam_group is not None and e.beam_group >= 0] + [0]) + 1
+    run = []
+    for e in seq + [None]:
+        if e is not None and getattr(e, "_tail_beamed", False) and e.duration_base >= 8:
+            run.append(e)
+            continue
+        if len(run) >= 2:
+            for q in run:
+                q.beam_group = nxt
+            nxt += 1
+        run = []
+
+
 def auto_apply(score):
     """[v1.41 자동 보완 — 실사용 요청] 마디마다 그 마디의 제안을 '함께' 넣어 보고, 마디 검사가
     정상이 되면 그대로 두고(자동으로 넣음), 아니면 되돌려 제안으로 남긴다. 넣은 제안 목록을 돌려준다."""
@@ -832,17 +861,30 @@ def auto_apply(score):
         by_m.setdefault(q["measure"], []).append(q)
     applied = []
     good = ("ok", "anacrusis", "time_change")
-    for num, qs in by_m.items():
+    run_done = set()
+    for num, qs in sorted(by_m.items(), key=lambda kv: kv[0]):
         m = next((mm for mm in score.measures if mm.number == num), None)
         if m is None:
             continue
         # [v2.01] 이미 정상인 마디(화음 구성음·다른 성부 음이 빠진 경우)도 넣어 보고, 넣은 뒤에도 정상이면 둔다
         saved = {id(e): (e.voice_no, e.chord_group) for e in m.elements}
         saved_uh = dict(getattr(m, "unexplained_heads", None) or {})
+        pre_st = ed.validate(score).get(num, ("",))[0]
         added = [accept_suggestion(score, q) for q in qs]
-        if ed.validate(score).get(num, ("",))[0] in good:
+        st_ = ed.validate(score).get(num, ("",))[0]
+        # [v6.72] 마디 끝에 이어진 빠진 음 여럿(둘 이상, 모두 끝 줄기) — 원본 마디가 박자보다 긴 자유 마디라
+        # 넣어도 '정상'이 될 수 없다. 원본 잉크(머리·기둥·꼬리)로 길이를 정했으니 그대로 넣는다(성가 079번).
+        # 원본 마디가 박자보다 길다는 증거가 있을 때만: 넣기 전부터 넘친 마디이거나, 바로 앞 마디를 같은 식으로
+        # 넣었을 때(자유 마디가 이어짐 — 079번 9·10마디). 그 밖에 넘치게 되면 머리를 잘못 센 것(첫사랑 25마디·금빛 14마디)
+        run_ok = len(qs) >= 2 and all((q.get("tail_run") or 0) == len(qs) for q in qs) \
+            and (pre_st == "over" or (num - 1) in run_done) \
+            and not any(q.system == m.system and q.number > m.number for q in score.measures)   # 줄 끝 마디만
+        if st_ in good or run_ok:
             for el in added:
                 el.auto_added = True
+            if run_ok:
+                _beam_tail(m, added)
+                run_done.add(num)
             applied.extend(qs)
             continue
         for el in added:                         # 되돌리기
@@ -2067,8 +2109,10 @@ def _fix_durations_by_ink_core(score, gray, staff_groups, blobs=None):
             hv = []
             for e in notes:
                 il = il_of(m, e.staff_no)
-                if not il or e.dotted or getattr(e, "chord_group", -1) not in (-1, None) or e.in_triplet:
+                if not il or e.dotted or getattr(e, "chord_group", -1) not in (-1, None):
                     continue
+                if e.in_triplet and e.duration_base != 4:
+                    continue                          # [v6.72] 셋잇단 4분은 함께 8분으로(성가 510 10·14마디: 빔 놓침)
                 lv = _beam_at_stem(gray, e, il)
                 nobeam = getattr(e, "beam_group", -1) == -1
                 fs_ = _flag_strokes(gray, e, il) if (e.duration_base == 4 and nobeam) else 0
@@ -2081,8 +2125,11 @@ def _fix_durations_by_ink_core(score, gray, staff_groups, blobs=None):
                 # [v6.15] 근거가 있는 음을 한꺼번에 모두 고치는 경우를 먼저(홍보가 7마디: 꼬리 달린 8분음표 8개 중
                 # 6개를 4분으로 읽음 — 2~3개 조합으로는 맞출 수 없었다)
                 sizes = [len(hv)] + [k for k in (2, 3) if k < len(hv)]
+                n_tri = sum(1 for e, _d in hv if e.in_triplet)
                 for size in sizes:
                     for combo in itertools.combinations(hv, size):
+                        if 0 < sum(1 for e, _d in combo if e.in_triplet) < n_tri:
+                            continue                  # 셋잇단은 일부만 바꾸지 않는다
                         saved_c = [(e, e.duration_base) for e, _d in combo]
                         n_before = len(m.elements)
                         for e, d_ in combo:
@@ -2102,6 +2149,13 @@ def _fix_durations_by_ink_core(score, gray, staff_groups, blobs=None):
                             recover_dropped_notes(score, blobs, gray, staff_groups, only=m.number)
                             st2 = ed.validate(score).get(m.number)
                         if st2 and st2[0] in ("ok", "anacrusis", "time_change"):
+                            tri_ = sorted([e for e, _d in combo if e.in_triplet and e.duration_base == 8],
+                                          key=lambda q: q.src_x or 0)
+                            if len(tri_) >= 2:                # [v6.72] 셋잇단 8분은 한 빔으로
+                                bg_ = max([getattr(q, "beam_group", -1) or -1 for mm in score.measures
+                                           for q in mm.elements] + [0]) + 1
+                                for q in tri_:
+                                    q.beam_group = bg_
                             fixed.append(f"{m.number}마디 음표 {size}개 길이 줄임(빔·꼬리 확인)"
                                          + (" + 빠진 음표" if len(m.elements) > n_before else "")
                                          + (f" + 점 {len(dotted_)}개" if dotted_ else ""))
@@ -3175,6 +3229,31 @@ def detect_tail_final(score, gray, staff_groups, barlines):
             continue
         out[sid] = (xs_ + xe_) / 2.0
     score.tail_final = out
+    # [v6.72] 곡 마지막 마디의 오른쪽 세로줄을 '보통'으로 읽었지만 원본은 굵은 마침줄(성가 310: 도돌이 끝 뒤 빈 마디)
+    try:
+        last = max(score.measures, key=lambda q: q.number)
+        bl = sorted((barlines or {}).get(last.system, []))
+        grp = (staff_groups or {}).get(last.system) or []
+        if last.end_barline == "normal" and bl and grp and last.system not in out:
+            ys = grp[0]
+            il = (ys[4] - ys[0]) / 4.0
+            xb = int(bl[-1])
+            xa, xe = int(max(0, xb - 1.5 * il)), int(min(W, xb + 1.5 * il))
+            col = (gray[int(ys[0]):int(grp[-1][4]), xa:xe] < 140).mean(axis=0)
+            runs, i = [], 0
+            while i < len(col):
+                if col[i] > 0.93:
+                    j = i
+                    while j + 1 < len(col) and col[j + 1] > 0.93:
+                        j += 1
+                    runs.append(j - i + 1)
+                    i = j + 1
+                else:
+                    i += 1
+            if any(0.3 * il <= r <= 1.2 * il for r in runs):
+                last.end_barline = "final"
+    except Exception:
+        pass
     return out
 
 
@@ -3316,7 +3395,10 @@ def fill_empty_measures(score, gray, staff_groups):
                 ink = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
                 lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN,
                                          cv2.getStructuringElement(cv2.MORPH_RECT, (max(5, int(2.2 * il)), 1)))
-                ink_px += int((ink & (1 - lines)).sum())
+                # [v6.72] 보표 높이를 다 덮는 세로줄(Audiveris가 놓친 끝세로줄 — 성가 310 7마디)도 빼고 센다
+                vbars = cv2.morphologyEx(ink, cv2.MORPH_OPEN,
+                                         cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(5, int(3.6 * il)))))
+                ink_px += int((ink & (1 - lines) & (1 - vbars)).sum())
                 area_il = max(area_il, il * il)
             if area_il and ink_px < 0.6 * area_il:
                 m.blank = True
@@ -3362,6 +3444,10 @@ def fill_empty_measures(score, gray, staff_groups):
                     e.chord_group = cg
                     e.src_x = x0
         m.elements.extend(added)
+        if ed.validate(score).get(m.number, ("",))[0] not in ("ok", "anacrusis", "time_change") \
+                and any(e.dotted for e in added):
+            for e in added:                             # [v6.72] 붙임줄 조각을 점으로 본 경우(성가 463 4·6마디)
+                e.dotted = False
         if ed.validate(score).get(m.number, ("",))[0] in ("ok", "anacrusis", "time_change"):
             done.append(f"{m.number}마디 " + "+".join(f"{e.step}{e.octave}" for e in added))
         else:
@@ -4476,6 +4562,56 @@ def tidy_around_added_notes(score, staff_groups, blobs):
     return out
 
 
+def _tuplet_bracket_hooks(ink, xa, ya, run, il):
+    """[v6.72] 잇단 괄호의 양 끝 꺾쇠: 오선 위 띠(ink, 왼쪽 위 = (xa, ya))에서 묶음 첫 음 왼쪽 끝 근처와 끝 음
+    오른쪽 끝(기둥) 근처에 아래로 짧게(0.3~1.2칸) 내려온 가는 세로 획이 있고, 그 윗끝에서 안쪽으로 가로 획이
+    0.8칸 넘게 이어지면 참."""
+    h, w = ink.shape[:2]
+
+    def hook(cx, inward):
+        for c in range(int(cx - 0.7 * il - xa), int(cx + 0.7 * il - xa) + 1):
+            if not (1 <= c < w - 1):
+                continue
+            col = ink[:, c]
+            r = 0
+            while r < h:
+                if not col[r]:
+                    r += 1
+                    continue
+                r0 = r
+                while r < h and col[r]:
+                    r += 1
+                ln = r - r0
+                if not (0.3 * il <= ln <= 1.2 * il) or r >= h - 1:
+                    continue
+                # 가는 획: 획 가운데 높이에서 가로 폭 0.3칸 이하
+                mid = (r0 + r) // 2
+                a = c
+                while a > 0 and ink[mid, a - 1]:
+                    a -= 1
+                b = c
+                while b < w - 1 and ink[mid, b + 1]:
+                    b += 1
+                if b - a + 1 > 0.3 * il:
+                    continue
+                # 윗끝에서 안쪽으로 이어지는 가로(조금 기운) 획
+                reach, rr, cc = 0, r0, c
+                while 0 <= cc + inward < w:
+                    nxt = [q for q in (rr - 2, rr - 1, rr, rr + 1, rr + 2) if 0 <= q < h and ink[q, cc + inward]]
+                    if not nxt:
+                        break
+                    rr = min(nxt, key=lambda q: abs(q - rr))
+                    cc += inward
+                    reach += 1
+                if reach >= 0.8 * il:
+                    return True
+        return False
+
+    left = run[0].src_bbox[0]
+    right = run[-1].src_bbox[0] + run[-1].src_bbox[2]
+    return hook(left, +1) and hook(right, -1)
+
+
 def recover_triplets(score, gray, staff_groups):
     """[v5.00] Audiveris가 놓친 셋잇단 '3' 찾기(실사용: 몽금포타령 끝 마디 — 같은 가락의 4마디는 읽고 6마디는 놓침,
     괄호 왼쪽 꺾쇠를 작은 이음줄로 읽음). 박자가 '넘치는' 한 성부 마디에서 오선 위 띠에 글꼴 숫자 3과 닮은 잉크가
@@ -4511,9 +4647,7 @@ def recover_triplets(score, gray, staff_groups):
                     c1 = int(min(ink.shape[1], e.src_bbox[0] + e.src_bbox[2] + 0.7 * il - xa))
                     ink[:, c0:c1] = False
             hit = brush.find_tuplet3(ink, il)
-            if not hit or hit[0] < 0.6:
-                continue
-            dx = xa + hit[1]
+            dx = xa + hit[1] if hit and hit[0] >= 0.6 else None
             best = None
             for i in range(len(es)):
                 for j in range(i + 1, min(len(es), i + 4)):
@@ -4524,9 +4658,14 @@ def recover_triplets(score, gray, staff_groups):
                     if abs(T / 3.0 - excess) > 1e-6:
                         continue
                     x0, x1 = run[0].src_bbox[0] - 0.5 * il, run[-1].src_bbox[0] + run[-1].src_bbox[2] + 0.5 * il
-                    if not (x0 <= dx <= x1):
+                    if dx is not None and x0 <= dx <= x1:
+                        d = abs((x0 + x1) / 2.0 - dx)
+                    elif _tuplet_bracket_hooks(ink, xa, ya, run, il):
+                        # [v6.72] 숫자 3이 코드 글자와 겹쳐 안 보여도 괄호 양 끝 꺾쇠가 묶음 양 끝에 있으면
+                        # 셋잇단(성가 239번 13·14마디: 3이 'E♭' 글자에 겹침)
+                        d = 0.5 * il
+                    else:
                         continue
-                    d = abs((x0 + x1) / 2.0 - dx)
                     if best is None or d < best[0]:
                         best = (d, run)
             if best is None:

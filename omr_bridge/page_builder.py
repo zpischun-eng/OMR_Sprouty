@@ -411,6 +411,11 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         import traceback
         traceback.print_exc()
     header_items = list(ctx.get("header_items") or []) + (_ai["header_items"] if _ai else []) + text_items
+    try:
+        header_items = absorb_volta_numbers(score, header_items, ctx.get("staff_groups") or {}, il)   # [v6.72]
+    except Exception:
+        import traceback
+        traceback.print_exc()
     if ctx.get("lyric_tokens"):
         score_model.attach_lyrics(score, ctx["lyric_tokens"], il)
     staves = ctx["staves"]
@@ -538,6 +543,48 @@ def apply_pdf_time_signatures(score, sigs, staff_groups, barlines, il):
     return out
 
 
+def absorb_volta_numbers(score, text_items, staff_groups, il):
+    """[v6.72] PDF 글자 '1.'·'2.'(볼타 꺾쇠 안 번호)를 볼타 번호로 쓰고 글자에서는 뺀다 — 그대로 두면 편집 악보가 그리는
+    볼타 번호와 겹쳐 찍혔고, Audiveris가 두 볼타를 다 '1'로 읽은 곡은 번호까지 틀렸다(성가 429번 4·6마디)."""
+    import re as _re
+    num_re = _re.compile(r"^\s*(\d)\s*\.?(\s*,?\s*\d\s*\.?)*\s*$")
+    ms = sorted(score.measures, key=lambda q: q.number)
+    keep = []
+    for it in text_items:
+        t = (it.get("text") or "")
+        mt = num_re.match(t)
+        if not mt or not any(m.ending for m in ms):
+            keep.append(it)
+            continue
+        cy = it.get("y", 0)
+        x0 = it.get("x0", 0)
+        hit = None
+        for line, grp in staff_groups.items():
+            if not grp or not (0.0 <= grp[0][0] - cy <= 6.0 * il):
+                continue
+            for i, m in enumerate(ms):
+                b = getattr(m, "_src_bounds", None)
+                if m.system != line or not m.ending or not b:
+                    continue
+                if abs(b[0] - x0) <= 3.0 * il:
+                    hit = i
+                    break
+            if hit is not None:
+                break
+        if hit is None:
+            keep.append(it)
+            continue
+        new = int(mt.group(1))
+        old = ms[hit].ending
+        j = hit
+        while j < len(ms) and ms[j].ending == old:
+            ms[j].ending = new
+            if ms[j].end_barline in ("repeat_end", "final", "double"):
+                break
+            j += 1
+    return keep
+
+
 def attach_pdf_chords(score, text_items, staff_groups, il):
     """[v3.00] PDF 글자(원본 자리) 중 코드 이름을 그 아래 보표의 가장 가까운 음에 붙인다.
     조건: 코드 문법(근음 대문자) + 어떤 보표 맨 윗줄보다 0.3~6칸 위. 반환: (남은 글자들, 붙인 수)."""
@@ -546,12 +593,15 @@ def attach_pdf_chords(score, text_items, staff_groups, il):
     # [v3.71] "A7 D D.C."처럼 코드 이름과 이동 기호(D.C.·Fine…)가 한 줄로 붙어 읽힌 글자는 낱말로 쪼갠다
     # (통째로는 코드 문법이 아니라서 코드가 글자로만 남고 코드 이름 기능(조옮김·반주)에서 빠졌다)
     nav_re = _re.compile(r"^(d\.?c\.?|d\.?s\.?|fine|coda|al|to|segno)$", _re.I)
+    # [v6.72] 볼타 번호('2.')·괄호 낱말('(독창)')이 코드와 한 줄로 붙은 것도 쪼갠다(성가 429: '2. Fm', '(독창) Bb7')
+    side_re = _re.compile(r"^(\d\.?|\([^()]*\))$")
     split_items = []
     for it in text_items:
         t = (it.get("text") or "").strip()
         toks = t.split()
         if len(toks) > 1 and any(tk[0].isupper() and _ch.is_chord_text(tk) and not nav_re.match(tk) for tk in toks) \
-                and all((tk[0].isupper() and _ch.is_chord_text(tk)) or nav_re.match(tk) for tk in toks):
+                and all((tk[0].isupper() and _ch.is_chord_text(tk)) or nav_re.match(tk) or side_re.match(tk)
+                        for tk in toks):
             x0, x1 = it.get("x0", 0), it.get("x1", 0)
             per = (x1 - x0) / max(1, len(t))
             pos, groups = 0, []
@@ -559,6 +609,9 @@ def attach_pdf_chords(score, text_items, staff_groups, il):
                 i = t.index(tk, pos)
                 pos = i + len(tk)
                 is_nav = bool(nav_re.match(tk))
+                if side_re.match(tk):
+                    groups.append([i, pos, tk, False])
+                    continue
                 if is_nav and groups and groups[-1][3]:
                     groups[-1][1] = pos                       # 이어지는 이동 기호 낱말은 한 덩어리("D.S. al Fine")
                     groups[-1][2] += " " + tk
@@ -587,6 +640,23 @@ def attach_pdf_chords(score, text_items, staff_groups, il):
             keep.append(it)
             continue
         _g, line, sn = best
+        # [v6.72] 코드 글자(특히 'B♭'의 ♭)를 Audiveris가 보표 위 음표 머리로 읽은 것 — 글자 자리와 겹치고
+        # 보표 맨 윗줄보다 1칸 넘게 위인 음은 지운다(성가 079번 5마디: D5 위에 B5 2분음표가 화음으로 붙음)
+        top_y = staff_groups[line][sn - 1][0]
+        for m_ in score.measures:
+            if m_.system != line:
+                continue
+            for e_ in list(m_.elements):
+                if e_.kind != "note" or e_.staff_no != sn or not e_.src_bbox or getattr(e_, "synthetic", False):
+                    continue
+                hx = e_.src_bbox[0] + e_.src_bbox[2] / 2.0
+                hy = e_.src_bbox[1] + e_.src_bbox[3] / 2.0
+                if it.get("x0", 0) - 0.3 * il <= hx <= it.get("x1", 0) + 0.3 * il and abs(hy - cy) <= 1.2 * il \
+                        and hy < top_y - 1.0 * il:
+                    m_.elements.remove(e_)
+                    rest = [q for q in m_.elements if q.chord_group == e_.chord_group and e_.chord_group not in (None, -1)]
+                    if len(rest) == 1:
+                        rest[0].chord_group = -1
         cand = [e for m in score.measures if m.system == line for e in m.elements
                 if e.staff_no == sn and e.src_bbox and not e.is_grace]
         if not cand:

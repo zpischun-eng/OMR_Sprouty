@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "6.71"
+APP_VERSION = "6.72"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -5672,7 +5672,11 @@ class ScoreEditorWindow(QMainWindow):
         elif key == "tempo_text":
             # [v6.60] 빠르기말(Moderato, Andante …)을 글자로 넣는다 — 이미 있는 빠르기말이 있으면 그 글자를 고친다
             tb = geom.get("tbox") or geom["box"]
-            cur = next((it for it in (self.header_items or []) if it.get("kind") == "tempo"), None)
+            # [v6.72] 칠한 자리와 겹치는 빠르기말만 고친다 — 떨어진 자리(Moderato 옆의 '보통 빠르게' 등)는 새 글자로 더한다
+            # (전에는 있던 빠르기말 글자를 바꿔 버려 둘 중 한 쪽만 남았다 — 도레미송)
+            cur = next((it for it in (self.header_items or []) if it.get("kind") == "tempo"
+                        and it.get("x0", 0) - il <= tb[2] and tb[0] <= it.get("x1", 0) + il
+                        and abs(it.get("y", 0) - ((tb[1] + tb[3]) / 2.0 + dy)) <= 2.5 * il), None)
             t, ok = QInputDialog.getText(self, "빠르기말", "빠르기말 (예: Moderato, Andante 보통 빠르게):",
                                          text=(cur or {}).get("text", ""))
             t = (t or "").strip()
