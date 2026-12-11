@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "6.72"
+APP_VERSION = "6.73"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -1829,7 +1829,25 @@ class AboutDialog(QDialog):
             info_lbl = QLabel("\n".join("· " + w for w in load_info))
             info_lbl.setWordWrap(True)
             info_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            v.addWidget(info_lbl)
+            # [v6.73] 안내가 길면(여러 페이지 악보) 창이 화면보다 길어져 아래 단추(다시 인식·폴더 일괄 검증)가
+            # 화면 밖으로 밀렸다 — 안내만 따로 스크롤한다(높이 240까지)
+            from PySide6.QtWidgets import QScrollArea, QFrame
+            sc_ = QScrollArea()
+            sc_.setWidgetResizable(True)
+            sc_.setFrameShape(QFrame.NoFrame)
+            sc_.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            info_lbl.setContentsMargins(0, 0, 8, 0)
+            sc_.setWidget(info_lbl)
+            # 화면이 낮은 PC(768줄)에서도 창 전체가 들어가게: 화면 높이에서 나머지 내용(약 520)을 뺀 만큼, 90~240
+            try:
+                _avail = QApplication.primaryScreen().availableGeometry().height()
+            except Exception:
+                _avail = 700
+            _hh = int(max(90, min(240, _avail - 560)))
+            sc_.setMaximumHeight(_hh)
+            if len(load_info) > 8:
+                sc_.setMinimumHeight(_hh)
+            v.addWidget(sc_)
         if on_rerecognize or on_diagnose:
             # [v2.53] 인식이 이상할 때: 저장된 인식 결과를 지우고 다시 인식 / 진단 자료 저장
             row = QHBoxLayout()

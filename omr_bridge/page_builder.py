@@ -286,6 +286,10 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         notes += ik.recover_arcs(score, ik._gray(img, up), groups)                     # [v4.00] 붙임줄·이음줄
         notes += ik.recover_accidentals(score, ik._gray(img, up), groups)              # [v3.90]
         notes += ik.breath_marks_from_omr(score, omr, groups, sheet)                   # [v4.51] Audiveris가 읽은 숨표
+        try:
+            notes += ik.wedges_from_omr(score, omr, groups, sheet)                     # [v6.73] 내보내기에서 빠진 쐐기
+        except Exception:
+            pass
         notes += ik.recover_breath_marks(score, ik._gray(img, up), groups)             # [v3.90]
         notes += ik.recover_fermatas(score, ik._gray(img, up), groups)                 # [v4.60]
         try:

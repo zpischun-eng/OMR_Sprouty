@@ -656,6 +656,10 @@ def _tail_suggestion(score, m, b, gray, sn, il, step, octave, alter, cap):
         edge = max(edge, q["box"][2])
     if not any(q is b for q in chain) or len(chain) != len(trail) or len(chain) > 10:
         return None
+    # [v6.73] 머리 여럿인 줄기는 줄 끝 마디에서만(079번 꼴). 줄 가운데 마디의 여러 머리는 다른 성부·놓친 마디선일 수 있어
+    # 예전처럼 '빠진 머리'(주황 점선)로만 남긴다(천 개의 바람 14마디에 엉뚱한 '마디 끝' 제안 넷)
+    if len(chain) > 1 and any(q.system == m.system and q.number > m.number for q in score.measures):
+        return None
     if len({e.voice_no for e in mine}) > 1:
         return None
     stem = _stem_dir(gray, b["box"], il)
@@ -4023,6 +4027,52 @@ def drop_flag_arcs(score, staff_groups):
     return n
 
 
+def wedges_from_omr(score, omr_path, staff_groups, sheet=1):
+    """[v6.73] Audiveris가 .omr에는 읽어 두었지만 MusicXML로 내보내며 시작(또는 끝)을 빠뜨린 쐐기(크레셴도·디크레셴도)를
+    되살린다(숲속을 걸어요 10~11마디: .omr에는 신뢰도 0.74로 있는데 MusicXML에는 '끝'만 있어 통째로 빠짐).
+    .omr의 쐐기 자리와 겹치는 쐐기가 편집 악보에 없으면, 그 줄에서 양 끝에 가장 가까운 음에 건다."""
+    from score.model import Hairpin
+    if not omr_path:
+        return []
+    try:
+        root = _sheet_root(omr_path, sheet)
+    except Exception:
+        return []
+    out = []
+    for el in root.iter("wedge"):
+        b = el.find("bounds")
+        if b is None or float(el.get("grade") or 0) < 0.5:
+            continue
+        x, y, w, h = (float(b.get(k)) for k in ("x", "y", "w", "h"))
+        cy = y + h / 2.0
+        best = None
+        for sid, grp in (staff_groups or {}).items():
+            for si, ys in enumerate(grp):
+                il = (ys[4] - ys[0]) / 4.0
+                d = 0 if ys[0] <= cy <= ys[4] else min(abs(cy - ys[0]), abs(cy - ys[4]))
+                if d <= 6.0 * il and (best is None or d < best[0]):
+                    best = (d, sid, si + 1, il)
+        if best is None or w < 2.0 * best[3]:
+            continue
+        _d, sid, sn, il = best
+        if any(hp.x1 is not None and hp.x2 is not None and hp.y is not None and abs(hp.y - cy) <= 3.0 * il
+               and min(hp.x2, x + w) - max(hp.x1, x) > 0.5 * min(w, hp.x2 - hp.x1)
+               for hp in score.hairpins):
+            continue
+        notes = [(e, e.src_bbox[0] + e.src_bbox[2] / 2.0) for m in score.measures if m.system == sid
+                 for e in m.elements if e.src_bbox and e.staff_no == sn and not e.is_grace]
+        if len(notes) < 2:
+            continue
+        a = min(notes, key=lambda t: abs(t[1] - x))[0]
+        c = min(notes, key=lambda t: abs(t[1] - (x + w)))[0]
+        if a is c:
+            continue
+        kind = "cresc" if (el.get("shape") or "").upper().startswith("CRESC") else "decresc"
+        score.hairpins.append(Hairpin(start=a, stop=c, kind=kind, auto=True, x1=x, x2=x + w, y=cy, h=h))
+        out.append(f"Audiveris가 읽고도 내보내지 않은 {'크레셴도' if kind == 'cresc' else '디크레셴도'} 쐐기를 넣었습니다")
+    return out
+
+
 def breath_marks_from_omr(score, omr_path, staff_groups, sheet=1):
     """[v4.51] Audiveris가 읽은 숨표(BREATH_MARK)를 그 앞 음표에 붙인다. 원본 그림에서 찾는 recover_breath_marks는
     '혼자 떨어진 쉼표 모양'만 받아서 기둥·꼬리 옆에 붙은 숨표를 놓쳤다(이어도 사나: 6개 중 1개만).
@@ -4677,6 +4727,42 @@ def recover_triplets(score, gray, staff_groups):
                 break
             for e in best[1]:
                 e.in_triplet = False
+    # [v6.73] 반쪽 셋잇단 채우기: Audiveris가 셋잇단 셋 중 둘만 셋잇단으로 읽은 경우(성가 057번 6마디 — 3이 코드 글자
+    # 'F/C' 옆에 붙어 묶음 범위를 잘못 잡음). 넘치는 한 성부 마디에서 셋잇단 음 바로 옆의 같은 길이 음 하나를
+    # 셋잇단에 넣어 마디가 정확히 맞으면 넣는다.
+    for m in score.measures:
+        st = ed.validate(score).get(m.number)
+        if not st or st[0] != "over":
+            continue
+        es = sorted((e for e in m.elements if not e.is_grace and e.src_bbox), key=lambda e: e.src_bbox[0])
+        if len({(e.staff_no, e.voice_no) for e in es}) != 1:
+            continue
+        fixed_ = False
+        for i, e in enumerate(es):
+            if fixed_ or e.in_triplet or e.kind != "note":
+                continue
+            nb = [es[j] for j in (i - 1, i + 1) if 0 <= j < len(es)]
+            if not any(q.in_triplet and q.duration_base == e.duration_base and not q.dotted for q in nb) or e.dotted:
+                continue
+            tri = [q for q in es if q.in_triplet]
+            if len(tri) % 3 == 0:
+                continue                                  # 이미 온전한 묶음들
+            e.in_triplet, e.tup_actual, e.tup_normal = True, 3, 2
+            if (ed.validate(score).get(m.number) or ("",))[0] in good:
+                out.append(f"{m.number}마디: 셋잇단음표 묶음에서 빠진 음을 넣었습니다")
+                fixed_ = True
+                continue
+            # 묶음 안의 한 음 길이도 틀리게 읽힌 경우(4분 → 8분: 꼬리가 코드 글자에 겹침) — 셋을 같은 길이로
+            odd = [q for q in tri if q.duration_base != e.duration_base and q.kind == "note" and not q.dotted]
+            if len(tri) == 2 and len(odd) == 1 and odd[0].duration_base * 2 == e.duration_base:
+                old_b = odd[0].duration_base
+                odd[0].duration_base = e.duration_base
+                if (ed.validate(score).get(m.number) or ("",))[0] in good:
+                    out.append(f"{m.number}마디: 셋잇단음표 묶음을 바로잡았습니다(세 음을 같은 길이로)")
+                    fixed_ = True
+                    continue
+                odd[0].duration_base = old_b
+            e.in_triplet = False
     return out
 
 
