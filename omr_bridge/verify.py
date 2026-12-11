@@ -665,13 +665,16 @@ def scores_of(item):
 
 # ------------------------------------------------------------------ 폴더 일괄
 def _is_perfect(item):
-    """[v6.80] 지난 검증에서 마디 검산 100%(틀린 마디 없음)로 끝난 곡인가."""
+    """[v6.80] 지난 검증에서 '완벽'했던 곡인가: 마디 검산 100%(틀린 마디 없음)이고
+    [v6.81] 원본과 다른 기호 덩어리도 하나도 없음 — 박자와 무관한 기호(크레셴도·임시표·앞꾸밈음·이음줄 등)가
+    빠지거나 더해진 곡도 다시 검증하도록. 글자(가사·코드·제목)는 덩어리로 세지 않으므로 기준에 들지 않는다."""
     return bool(item) and item.get("status") == "ok" and int(item.get("measures") or 0) > 0 \
-        and not item.get("bad_measures") and int(item.get("measures_ok") or 0) == int(item.get("measures") or 0)
+        and not item.get("bad_measures") and int(item.get("measures_ok") or 0) == int(item.get("measures") or 0) \
+        and not item.get("blobs")
 
 
 def count_perfect(folder, out_dir=None, limit=0):
-    """[v6.80] 지난 검증 결과(items/)에서 마디 검산 100%였던 곡 수 — '100% 곡 빼고' 선택지에 보여 준다.
+    """[v6.80] 지난 검증 결과(items/)에서 완벽했던(_is_perfect) 곡 수 — '100% 곡 빼고' 선택지에 보여 준다.
     반환: (100% 곡 수, 지난 결과가 있는 곡 수, 고른 곡 수)."""
     folder = Path(folder)
     out_dir = Path(out_dir) if out_dir else folder / "_sprouty_verify"
@@ -853,7 +856,7 @@ def _write_html(out_dir, rows, items, summary):
              f"<p>{_h.escape(s['when'])} · 파일 {s['files_done']}개(정상 {s['files_ok']}, 실패 {s['files_fail']}) · "
              f"원본에만 평균 {s['avg_miss_pct']}% · 편집 악보에만 평균 {s['avg_extra_pct']}% · "
              f"마디 검산 통과 평균 {s['avg_measures_ok_pct']}%</p>",
-             (f"<p class='k'>지난 검증에서 100%였던 {s['files_carried']}곡은 다시 돌리지 않고 지난 결과를 그대로 "
+             (f"<p class='k'>지난 검증에서 완벽했던(마디 검산 100%·다른 기호 없음) {s['files_carried']}곡은 다시 돌리지 않고 지난 결과를 그대로 "
               f"넣었습니다(표의 파일 이름 뒤 '지난 결과 v…').</p>" if s.get("files_carried") else ""),
              "<p class='k'>빨강 = 원본에만 있음(빠뜨림) · 파랑 = 편집 악보에만 있음(잘못 읽음·위치 다름) · "
              "연한 주황 = 글자(점수에서 뺌) · 회색 = 같음. 표는 차이가 큰 순서.</p>",

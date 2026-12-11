@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "6.80"
+APP_VERSION = "6.81"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -4517,12 +4517,13 @@ class ScoreEditorWindow(QMainWindow):
             box = QMessageBox(self)
             box.setWindowTitle("폴더 일괄 검증")
             box.setIcon(QMessageBox.Question)
-            box.setText(f"고른 {n_pick}곡 가운데 {n_perf}곡은 지난 검증에서 마디 검산 100%였습니다.\n\n"
+            box.setText(f"고른 {n_pick}곡 가운데 {n_perf}곡은 지난 검증에서 완벽했습니다\n"
+                        f"(마디 검산 100%이고, 원본과 다른 기호 — 크레셴도·임시표·꾸밈음·이음줄 등 — 도 하나도 없음).\n\n"
                         f"이 곡들을 빼고 나머지 {n_pick - n_perf}곡만 다시 검증할까요?\n"
                         f"(뺀 곡은 지난 결과를 그대로 보고서에 넣습니다)\n\n"
                         f"정식 버전을 올리기 전이나 인식이 크게 바뀐 버전은 '전체'를 권합니다 — "
                         f"멀쩡하던 곡이 새로 틀리는 것도 잡을 수 있습니다.")
-            b_fast = box.addButton(f"100% 곡 빼고 ({n_pick - n_perf}곡)", QMessageBox.AcceptRole)
+            b_fast = box.addButton(f"완벽한 곡 빼고 ({n_pick - n_perf}곡)", QMessageBox.AcceptRole)
             b_all = box.addButton(f"전체 ({n_pick}곡)", QMessageBox.AcceptRole)
             box.addButton("취소", QMessageBox.RejectRole)
             box.setDefaultButton(b_fast)
@@ -4584,7 +4585,7 @@ class ScoreEditorWindow(QMainWindow):
         box.setText(f"<b>{res['files_done']}곡 검증을 마쳤습니다</b>{part}")
         box.setInformativeText(
             f"정상 {res['files_ok']}곡 · 인식 실패 {res['files_fail']}곡\n"
-            + (f"(그중 {res['files_carried']}곡은 지난 검증 100% — 다시 돌리지 않고 지난 결과를 넣음)\n"
+            + (f"(그중 {res['files_carried']}곡은 지난 검증에서 완벽 — 다시 돌리지 않고 지난 결과를 넣음)\n"
                if res.get("files_carried") else "")
             + f"원본에만 있는 잉크 평균 {res['avg_miss_pct']}% · 편집 악보에만 평균 {res['avg_extra_pct']}%\n"
             f"마디 검산 통과 평균 {res['avg_measures_ok_pct']}%\n\n"
