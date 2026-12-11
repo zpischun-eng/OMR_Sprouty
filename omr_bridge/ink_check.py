@@ -2968,6 +2968,24 @@ def fill_empty_measures(score, gray, staff_groups):
     staff_clefs = getattr(score, "staff_clefs", None) or {}
     H, W = gray.shape[:2]
     done = []
+    # [v6.52] 도돌이표(굵은 줄 + 가는 줄 + 점)가 마디선 둘로 읽혀 생긴 아주 좁은 빈 마디는 지운다(성가 463 6마디)
+    for m in list(score.measures):
+        b = getattr(m, "_src_bounds", None)
+        grp = (staff_groups or {}).get(m.system) or []
+        if m.elements or not b or not grp or b[1] >= 10 ** 8:
+            continue
+        il0 = (grp[0][4] - grp[0][0]) / 4.0
+        if il0 > 2 and b[1] - b[0] < 3.0 * il0:
+            idx = score.measures.index(m)
+            prv = score.measures[idx - 1] if idx > 0 else None
+            if prv is not None and m.end_barline and m.end_barline != "normal":
+                prv.end_barline = m.end_barline
+            score.measures.remove(m)
+            for q in score.measures[idx:]:
+                q.number -= 1
+            for bl in getattr(score, "ink_blobs", None) or []:
+                if isinstance(bl.get("measure"), int) and bl["measure"] > m.number:
+                    bl["measure"] -= 1
     for m in score.measures:
         if any(e.kind in ("note", "rest") for e in m.elements):
             continue
@@ -2996,6 +3014,39 @@ def fill_empty_measures(score, gray, staff_groups):
             for j in range(1, n):
                 x, y, w, h, area = st[j]
                 if not (0.85 * il <= w <= 2.1 * il and 0.6 * il <= h <= 2.7 * il):
+                    # [v6.52] 붙임줄·이음줄이 머리에 붙어 덩어리가 커진 경우(성가 330·428: 줄 끝 온음표 + 붙임줄) —
+                    # 덩어리 안의 '구멍'을 머리로 본다
+                    if w > 8 * il or h > 3.5 * il or w < 0.85 * il:
+                        continue
+                    comp = (lab[y:y + h, x:x + w] == j).astype(np.uint8)
+                    cnts, hier = cv2.findContours(comp, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+                    for ci, hh in enumerate(hier[0] if hier is not None else []):
+                        if hh[3] < 0:
+                            continue
+                        hx, hy, hw, hh_ = cv2.boundingRect(cnts[ci])
+                        if not (0.25 * il <= hw <= 1.0 * il and 0.18 * il <= hh_ <= 0.9 * il and hw >= 0.8 * hh_):
+                            continue
+                        cx_, cy_ = x + hx + hw / 2.0, y + hy + hh_ / 2.0
+                        if ya + cy_ < ys[0] - 2.3 * il or ya + cy_ > ys[4] + 2.3 * il:
+                            continue
+                        rx0, rx1 = int(max(0, cx_ - 0.75 * il)), int(min(ink.shape[1], cx_ + 0.75 * il))
+                        ry0, ry1 = int(max(0, cy_ - 0.5 * il)), int(min(ink.shape[0], cy_ + 0.5 * il))
+                        ring = body[ry0:ry1, rx0:rx1]
+                        if ring.size == 0 or ring.mean() < 0.35:
+                            continue
+                        sx0, sx1 = max(0, rx0 - int(0.2 * il)), min(stems.shape[1], rx1 + int(0.2 * il))
+                        has_stem = bool(stems[max(0, ry0 - int(0.3 * il)):ry1 + int(0.3 * il), sx0:sx1].any())
+                        cl = staff_clefs.get(m.system) or []
+                        clef = cl[sn - 1] if sn - 1 < len(cl) else ("F" if sn >= 2 else "G")
+                        steps = int(round((ya + cy_ - ys[0]) / (il / 2.0)))
+                        dia = _DIA_TOP.get(clef, 38) - steps
+                        step, octave = _STEP[dia % 7], dia // 7
+                        el = Element(kind="note", duration_base=2 if has_stem else 1, dotted=False, step=step,
+                                     octave=octave, alter=_alter_map(score.key_at(m.number)).get(step, 0),
+                                     src_bbox=(xa + rx0, ya + cy_ - 0.5 * il, rx1 - rx0, il), src_x=xa + rx0,
+                                     staff_no=sn, voice_no=1, synthetic=True)
+                        el.auto_added = True
+                        added.append(el)
                     continue
                 if area > 0.72 * w * h:                # 속이 찬 덩어리(검은 머리·글자)는 아니다
                     continue
