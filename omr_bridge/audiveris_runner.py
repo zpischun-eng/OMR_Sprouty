@@ -209,6 +209,40 @@ def _total_ram_mb():
 import threading as _threading
 PY_LOCK = _threading.Lock()
 _tl = _threading.local()
+import threading as _threading
+_EV = _threading.local()
+
+
+def reset_events():
+    """[v6.82] 지금 작업(스레드)의 Audiveris 사건 기록을 비운다 — 일괄 검증이 곡마다 부른다."""
+    _EV.items = []
+
+
+def events():
+    return list(getattr(_EV, "items", None) or [])
+
+
+def note_event(kind):
+    """[v6.82] Audiveris 사건(단계 시간 초과·실행 시간 초과·배율 재시도·작은 머리 보조 실패) 기록.
+    동시 검증에서 결과가 한 곡씩 할 때와 다르게 나오는 까닭을 가리려고 보고서에 남긴다."""
+    if not hasattr(_EV, "items"):
+        _EV.items = []
+    _EV.items.append(kind)
+
+
+def scan_log_events(log_path, tag=""):
+    """Audiveris 기록에서 단계 시간 초과('Timeout N seconds for step X')·처리 예외를 찾아 기록한다."""
+    import re as _re
+    try:
+        txt = Path(log_path).read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return
+    for m in _re.finditer(r"Timeout\s+(\d+)\s+seconds\s+for\s+step\s+(\w+)", txt):
+        note_event(f"step_timeout:{m.group(2)}{('@' + tag) if tag else ''}")
+    if "OutOfMemoryError" in txt:
+        note_event("out_of_memory" + (f"@{tag}" if tag else ""))
+
+
 PARALLEL_JOBS = 1                    # 동시에 도는 Audiveris 수(자바 메모리 한도를 나눠 준다)
 
 
@@ -285,6 +319,28 @@ def log_tail(log_path, n_lines=40, max_chars=3000):
 
 
 EXTRA_OPTS = []          # [v5.00] 한 줄 타악기 보조 인식 등에서 잠깐 덧붙이는 옵션(gugak.py)
+# [v6.82] 잠깐 덧붙이는 옵션은 스레드마다 따로 둔다. 전에는 EXTRA_OPTS(모두가 함께 쓰는 목록)를 잠깐 바꿨는데,
+# 동시 일괄 검증에서 그 사이 다른 곡의 Audiveris도 그 옵션(타악기 줄용 빔 두께)으로 돌아 빔·음표가 빠졌다.
+_OPT_TL = _threading.local()
+
+
+class extra_options:
+    """with extra_options([...]): 이 스레드에서 부르는 Audiveris에만 옵션을 덧붙인다."""
+    def __init__(self, opts):
+        self.opts = list(opts or [])
+
+    def __enter__(self):
+        self.prev = getattr(_OPT_TL, "opts", None)
+        _OPT_TL.opts = self.opts
+        return self
+
+    def __exit__(self, *a):
+        _OPT_TL.opts = self.prev
+        return False
+
+
+def _thread_opts():
+    return list(getattr(_OPT_TL, "opts", None) or [])
 
 
 def _run_audiveris_once(src: str, out_dir: Path, timeout_sec: int, tag: str = "", extra=None):
@@ -302,7 +358,7 @@ def _run_audiveris_once(src: str, out_dir: Path, timeout_sec: int, tag: str = ""
     log_path = out_dir / f"{stem}{tag}.audiveris.log"
 
     from omr_bridge import ocr_data
-    cmd = [find_audiveris_bin(), "-batch"] + ocr_data.apply(env, []) + list(extra or []) + list(EXTRA_OPTS) + \
+    cmd = [find_audiveris_bin(), "-batch"] + ocr_data.apply(env, []) + list(extra or []) + list(EXTRA_OPTS) + _thread_opts() + \
         ["-export", "-output", str(out_dir), "--", src]           # [v3.20] 글자 인식(데이터 있을 때)
     try:
         with open(log_path, "w", encoding="utf-8") as logf:
@@ -311,8 +367,10 @@ def _run_audiveris_once(src: str, out_dir: Path, timeout_sec: int, tag: str = ""
                                     timeout=timeout_sec, env=env)
         _log_note(log_path, f"[sprouty] exit code {cp.returncode} · JAVA_TOOL_OPTIONS={env.get('JAVA_TOOL_OPTIONS')} "
                             f"· RAM(total, free MB)={_total_ram_mb()}")
+        scan_log_events(log_path, tag or ("small" if extra is SMALL_OPTS else ""))
     except subprocess.TimeoutExpired:
         _log_note(log_path, f"[sprouty] timeout {timeout_sec}s · RAM(total, free MB)={_total_ram_mb()}")
+        note_event(f"proc_timeout{('@' + tag) if tag else ''}")
         return False, None, None, str(log_path)
     except OSError as ex:                       # 파일은 있으나 실행할 수 없음(손상·권한 등)
         raise AudiverisNotFound(
@@ -378,6 +436,7 @@ def run_single(source_path: str, output_dir: str, timeout_sec: int = 180) -> Aud
             up_src, upscale = _retry_scaled(source_path, work_dir)
         except MemoryError:
             up_src, upscale = source_path, 1.0
+        note_event("retry_scaled")
         ok2, mxl_path2, omr_path2, log_path2 = _run_audiveris_once(
             up_src, out_dir, timeout_sec, tag="_retry")
         if ok2:
@@ -510,7 +569,9 @@ def small_heads_omr(gray, omr_path, sheet=1, timeout_sec=300):
         _ok, _mxl, omr2, _log = _run_audiveris_once(str(png), d, timeout_sec, extra=SMALL_OPTS)
         if omr2 and Path(omr2).exists():
             return str(omr2)
-        fail.write_text("x")
+        note_event("small_heads_failed")
+        if PARALLEL_JOBS <= 1:              # [v6.82] 동시 검증 중의 실패는 바쁜 탓일 수 있어 '실패' 표시를 남기지 않는다
+            fail.write_text("x")
     except Exception:
         pass
     return None

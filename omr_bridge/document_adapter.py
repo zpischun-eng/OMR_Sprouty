@@ -124,7 +124,7 @@ def _imread_unicode(path: str):
 # 없으므로, 입력 이미지 내용(해시)을 열쇠로 결과(.omr/.mxl)를 저장해 두고 재사용한다.
 # 프로그램과 함께 배포하는 데모곡 결과도 같은 형식으로 동봉해, 시작할 때 Audiveris를
 # 아예 돌리지 않게 한다. CACHE_VERSION을 올리면(엔진·변환 방식 변경 시) 전부 무효가 된다.
-CACHE_VERSION = "audiveris-5.11.0/r1"
+CACHE_VERSION = "audiveris-5.11.0/r2"     # [v6.82] r2: 동시 검증 중 다른 곡의 빔 옵션이 섞여 든 인식 결과를 버린다
 _CACHE_MAX_ENTRIES = 60
 
 

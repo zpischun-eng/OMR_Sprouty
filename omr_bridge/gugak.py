@@ -24,7 +24,8 @@ def _ccs(img, conn=8, *a, **k):
     return _cv2.connectedComponentsWithStats(_np.ascontiguousarray(img), conn, *a, **k)
 
 
-_BUSY = False
+import threading as _threading
+_TL = _threading.local()            # [v6.82] '타악기 줄 읽는 중' 표시를 스레드마다 — 동시 검증에서 다른 곡의 국악 처리를 막던 것
 
 
 def _long_lines(ink, il):
@@ -287,8 +288,7 @@ def _items(inner, graybox, x0, y0, il):
 
 def attach(score, img, ctx, up=1.0):
     """page_builder가 부른다: 한 줄 타악기 오선·장구 네모 칸·긴 대괄호를 찾아 score에 붙인다. 반환: 알림 문구."""
-    global _BUSY
-    if _BUSY or img is None:
+    if getattr(_TL, "busy", False) or img is None:
         return []
     notes = []
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
@@ -325,7 +325,6 @@ def attach(score, img, ctx, up=1.0):
 
 
 def _read_perc(score, gray, info, ctx, f):
-    global _BUSY
     from omr_bridge import audiveris_runner as ar
     from omr_bridge.document_adapter import run_document
     from omr_bridge.page_builder import build_page
@@ -342,15 +341,13 @@ def _read_perc(score, gray, info, ctx, f):
     with open(png, "wb") as fh:
         fh.write(buf.tobytes())
     bh = beam if beam else int(round(0.42 * info["il"]))
-    _BUSY = True
-    old = list(ar.EXTRA_OPTS)
+    _TL.busy = True
     try:
-        ar.EXTRA_OPTS[:] = ["-option", f"{ar.BEAM_OPTION_KEY}={bh}"]
-        doc = run_document(png)
-        pm = build_page(doc, sheet=1)
+        with ar.extra_options(["-option", f"{ar.BEAM_OPTION_KEY}={bh}"]):    # [v6.82] 이 스레드에만
+            doc = run_document(png)
+            pm = build_page(doc, sheet=1)
     finally:
-        ar.EXTRA_OPTS[:] = old
-        _BUSY = False
+        _TL.busy = False
     sub = pm.score
     sub.one_line = True
     sub.beats, sub.beat_type, sub.time_sig_known = ts[0], ts[1], True

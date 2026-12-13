@@ -605,6 +605,8 @@ def verify_file(path, out_dir, rel_name, progress=None, crops_per_file=10, timeo
     out_dir = Path(out_dir)
     fid = file_id(path)
     t0 = time.time()
+    from omr_bridge import audiveris_runner as _ar_
+    _ar_.reset_events()
     item = {"id": fid, "file": rel_name, "status": "ok", "error": "", "verify_version": VERIFY_VERSION,
             "pages": 0, "measures": 0, "measures_ok": 0, "bad_measures": [],
             "ink_orig": 0, "ink_ren": 0, "miss": 0, "extra": 0, "text": 0, "blobs": [], "notes": []}
@@ -651,6 +653,8 @@ def verify_file(path, out_dir, rel_name, progress=None, crops_per_file=10, timeo
         item["error"] = f"{type(ex).__name__}: {ex}"[:6000]        # Audiveris 기록 끝부분까지(원인 분석용)
         item["trace"] = traceback.format_exc()[-1500:]
     item["seconds"] = round(time.time() - t0, 1)
+    item["aud_events"] = _ar_.events()[:12]                # [v6.82] Audiveris 단계 시간 초과·재시도 등
+    item["jobs"] = _ar_.PARALLEL_JOBS
     return item
 
 
@@ -787,6 +791,8 @@ def write_reports(out_dir, items, folder="", app_version="", total=None):
                      "bad_measures": " ".join(str(m) for m in it["bad_measures"][:40]),
                      "seconds": it.get("seconds"),
                      "carried_from": it.get("carried_from") or "",
+                     "aud_events": " ".join(it.get("aud_events") or []),
+                     "jobs": it.get("jobs", ""),
                      "error": (it.get("error", "") or "").split("\n")[0][:200], "id": it["id"]})
     rows.sort(key=lambda r: (r["status"] == "ok", -(r["diff_score"] or 0)))
     cols = list(rows[0].keys()) if rows else ["file"]
@@ -806,6 +812,7 @@ def write_reports(out_dir, items, folder="", app_version="", total=None):
                "when": time.strftime("%Y-%m-%d %H:%M"), "files_total": total if total is not None else len(items),
                "files_done": len(items), "files_ok": len(ok_rows), "files_fail": len(rows) - len(ok_rows),
                "files_carried": sum(1 for it in items if it.get("carried_from")),
+               "files_aud_events": sum(1 for it in items if it.get("aud_events") and not it.get("carried_from")),
                "avg_miss_pct": round(float(np.mean([r["miss_pct"] for r in ok_rows])), 2) if ok_rows else None,
                "avg_extra_pct": round(float(np.mean([r["extra_pct"] for r in ok_rows])), 2) if ok_rows else None,
                "avg_measures_ok_pct": round(float(np.mean([r["measures_ok_pct"] for r in ok_rows])), 1)

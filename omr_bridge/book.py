@@ -197,6 +197,11 @@ class BookJob:
             from omr_bridge.audiveris_runner import outside_python as _op
             with _op():
                 subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
+        try:
+            from omr_bridge.audiveris_runner import scan_log_events as _sle
+            _sle(log, f"p{n}")                               # [v6.82] 단계 시간 초과 등 기록
+        except Exception:
+            pass
         # [v4.54] 빔 두께를 Audiveris가 못 쟀으면(16분 겹빔이 이음줄·8분 빔으로 읽힘) 우리가 재서 이 장만 다시
         from omr_bridge.audiveris_runner import beam_retry_option, _gray_of
         if (self.dir / "book.mxl").exists() and self._sheet_in_omr(n):
