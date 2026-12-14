@@ -167,6 +167,44 @@ def run(score, img, ctx, il, sheet=1, has_pdf_chords=False):
                           (dyn["x"] + dyn["w"] / 2) / uf, (dyn["y"] + dyn["h"] / 2) / uf))
     tokens, chord_items, rows = tl.locate(gray, ctx, data, il, known)
     notes = []
+    # [v7.00] 글자 자리를 못 맞춘 가사 줄: 음절 수가 그 줄 음표 수와 꼭 같으면 음표마다 한 음절씩 차례로 붙인다
+    # (Sorry Sorry: 글자가 다닥다닥 붙어 그림에서 음절을 가르지 못함 — 음표 32개에 음절 32개)
+    n_under = 0
+    try:
+        _dash = set(getattr(tl, "_DASHES", ()) or ()) | {"-", "–", "—"}
+        for r in rows:
+            if r["kind"] != "lyrics" or r["status"] in (tl.ST_OK, tl.ST_ADJUSTED) or r.get("band") is None:
+                continue
+            syl = [t for t in r["texts"] if t not in _dash]
+            ns = []
+            for m in sorted(score.measures, key=lambda q: q.number):
+                if m.system != r["line"]:
+                    continue
+                seen = set()
+                for e in m.elements:
+                    if e.kind != "note" or e.is_grace or getattr(e, "staff_no", 1) != r["staff"] or not e.src_bbox \
+                            or getattr(e, "tie_stop", False):
+                        continue
+                    if e.chord_group not in (-1, None):
+                        if (e.voice_no, e.chord_group) in seen:
+                            continue
+                        seen.add((e.voice_no, e.chord_group))
+                    ns.append(e)
+            ns.sort(key=lambda e: e.src_bbox[0])
+            if not syl or len(syl) != len(ns):
+                continue
+            a_, b_ = r["band"][0], r["band"][1]
+            cy, h = (a_ + b_) / 2.0 / 1.0, float(b_ - a_ + 1)
+            for e, t in zip(ns, syl):
+                tokens.append({"text": t, "x": (e.src_bbox[0] + e.src_bbox[2] / 2.0), "y": cy, "h": h,
+                               "line": r["line"], "staff": r["staff"], "row": r["row"], "src": "ai"})
+            r["status"] = tl.ST_ADJUSTED
+            n_under += 1
+    except Exception:
+        import traceback
+        traceback.print_exc()
+    if n_under:
+        notes.append(f"글자 자리를 가르지 못한 가사 {n_under}줄은 음절 수가 음표 수와 같아 음표마다 차례로 붙였습니다 — 확인해 주세요")
     # ---- 가사: 보표마다 출처 고르기
     pdf_tokens = list(ctx.get("lyric_tokens") or [])
     by_staff_pdf, by_staff_ai = {}, {}

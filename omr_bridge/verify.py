@@ -268,10 +268,49 @@ def diff_candidates(score, orig_bgr, by_sys, sx, sy, barlines, staff_groups, sta
         r_ = cv2.matchTemplate(sr_, tm, cv2.TM_CCOEFF_NORMED)
         return float(r_.max()) >= 0.6
 
+    # [v7.00] 줄 머리의 음자리표·조표·박자표·묶음 괄호와 셈여림 글자는 글꼴이 달라 모양·굵기가 다르다 — 원본에도
+    # 그 자리에 잉크가 있으면 '편집 악보에만 있는 기호'(파란 점선)로 보지 않는다(그대를 사랑해: 피아노 보표의
+    # 음자리표·♭·p 둘레에 파란 점선이 여럿)
+    first_x = {}
+    try:
+        firsts = {}
+        for mb in lay.measure_boxes:
+            sid_ = mb.measure.system
+            if sid_ not in firsts or mb.bbox[0] < firsts[sid_].bbox[0]:
+                firsts[sid_] = mb
+        el_x = {}
+        for g in lay.glyphs:
+            if getattr(g, "element", None) is not None:
+                el_x[id(g.element)] = min(el_x.get(id(g.element), 1e9), g.x)
+        for sid_, mb in firsts.items():
+            xs_ = [el_x[id(e)] for e in mb.measure.elements if id(e) in el_x]
+            if xs_:
+                first_x[sid_] = min(xs_) - 1.0 * il
+    except Exception:
+        first_x = {}
+    sys_span = {}
+    for line_, top_, bot_ in staves:
+        a_, b_ = sys_span.get(line_, (top_, bot_))
+        sys_span[line_] = (min(a_, top_), max(b_, bot_))
+    dyn_pts = [(d.x, d.y) for d in (getattr(lay, "dynamics", None) or [])]
+
+    def _font_only(bb):
+        if bb["extra"] < bb["miss"]:
+            return False
+        cx_, cy_ = bb["x"] + bb["w"] / 2.0, bb["y"] + bb["h"] / 2.0
+        zone = any(cx_ < first_x.get(l_, -1) and t_ - 3 * il <= cy_ <= b2_ + 3 * il for l_, (t_, b2_) in sys_span.items())
+        dyn = any(abs(cx_ - dx_) <= 2.2 * il and abs(cy_ - dy_) <= 2.0 * il for dx_, dy_ in dyn_pts)
+        if not (zone or dyn):
+            return False
+        X0, Y0 = max(0, bb["x"] - px_), max(0, bb["y"] - py_)
+        X1, Y1 = bb["x"] + bb["w"] + px_, bb["y"] + bb["h"] + py_
+        ao, bo = int(a_ns[Y0:Y1, X0:X1].sum()), int(b_ns[Y0:Y1, X0:X1].sum())
+        return ao >= 0.3 * bo
+
     for b in res["blobs"]:
         if b.get("staff_dist", 0) > 4.5:
             continue
-        if _same_amount(b) or _stem_flag_only(b) or _shifted_same(b):
+        if _same_amount(b) or _stem_flag_only(b) or _shifted_same(b) or _font_only(b):
             continue
         if b["type"] != "moved" and b["extra"] >= 0.15 * il * il and b["extra"] >= 2 * b["miss"]:
             extra_out.append((b["x"], b["y"], b["x"] + b["w"], b["y"] + b["h"], b["type"]))

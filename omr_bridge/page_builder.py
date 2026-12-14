@@ -324,6 +324,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         notes += ik.breath_marks_from_omr(score, omr, groups, sheet)                   # [v4.51] Audiveris가 읽은 숨표
         try:
             notes += ik.staccato_from_omr(score, omr, groups, sheet)                   # [v6.83] 잇지 않은 스타카토
+            notes += ik.recover_accents(score, ik._gray(img, up), groups)              # [v7.00] 놓친 악센트
             ik.dot_offsets_from_omr(score, omr, sheet)                                  # [v6.83] 점 가로 자리
             notes += ik.orphan_rests_from_omr(score, omr, groups, sheet)               # [v6.83] 마디에 안 넣은 쉼표
         except Exception:
@@ -347,6 +348,11 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         # [v2.54] 화음 속 먼 같은 음 떼기(+빔 증거면 8분 빔) — 자동 보완이 Audiveris가 빼 둔 머리를 앞 화음에
         # 붙이는 경우까지 보도록 자동 보완 뒤에
         notes += ik.split_far_unisons(score, blobs)
+        try:
+            notes += ik.split_two_stem_seconds(score, ik._gray(img, up), groups)   # [v7.00] 기둥이 따로인 2도 '화음'
+        except Exception:
+            import traceback
+            traceback.print_exc()
         notes += ik.apply_orphan_flags(score, omr, sheet)   # [v2.56] 읽은 꼬리를 길이에(4분 → 8분 등)
         notes += ik.fix_durations_by_ink(score, ik._gray(img, up), groups, blobs)   # [v3.62] 머리 속·점 수·꼬리로 길이 확인
         notes += ik.flatten_sequential_voices(score, ik._gray(img, up), groups, blobs)  # [v4.50] 앞뒤로 이어지는 두 성부
@@ -357,6 +363,17 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         if any("코드 글자" in t for t in _fud):        # 가짜 머리를 지운 자리의 늘임표(231번 30마디)
             notes += ik.recover_fermatas(score, ik._gray(img, up), groups)
         notes += ik.recover_rests(score, ik._gray(img, up), groups)           # [v4.00] 읽히지 않은 쉼표
+        try:
+            notes += ik.recover_offstaff_whole_rests(score, ik._gray(img, up), groups)   # [v7.00]
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        try:
+            notes += ik.refit_ok_measures(score, blobs, img, groups, up)    # [v7.00] 우연히 맞은 마디의 꼬리·빠진 음
+            notes += ik.recount_flags_ok(score, ik._gray(img, up), groups)  # [v7.00] 우연히 맞은 마디의 꼬리 수
+        except Exception:
+            import traceback
+            traceback.print_exc()
         # [v2.70 P-1] 숨은 다른 성부 음(머리 반대쪽으로 설명 안 되는 기둥) → 표시 + 그 마디를 '쉼표 생략'으로 봐주지 않음
         hid = ik.find_hidden_voice_stems(score, ik._gray(img, up), groups, ctx.get("barlines"))
         for h in hid:
@@ -396,6 +413,14 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             _lb = _tl.lyric_bands(ik._gray(img, up), ctx)
         except Exception:
             _lb = []
+        try:
+            notes += ik.drop_fermatas_in_lyrics(score, omr, sheet, _lb)      # [v7.00] 가사 글자를 읽은 늘임표
+            _nls = ik.drop_slurs_in_lyrics(score, omr, groups, sheet, _lb)   # [v7.00] 가사 글자를 읽은 이음줄
+            if _nls:
+                notes.append(f"가사 글자를 잘못 읽은 이음줄 {_nls}개를 뺐습니다")
+        except Exception:
+            import traceback
+            traceback.print_exc()
         ik.mark_text_blobs(blobs, list(ctx.get("text_items") or []) + list(ctx.get("header_items") or []),
                            ctx.get("lyric_tokens"), _lb)    # [v4.10] 글자 자리는 붓 후보에서 뺀다
         try:

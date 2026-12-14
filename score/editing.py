@@ -390,6 +390,10 @@ def detect_anacrusis(score: Score) -> bool:
     last = _len(last_m, _capacity_of(score, last_m))
     if first <= 0 or first >= cap - 0.01:
         return False
+    # [v7.00] 여러 페이지 악보를 뒤에서 아직 읽는 중이면 끝 마디가 없다 — 짝을 볼 수 없으니 짧은 첫 마디는
+    # 일단 못갖춘마디로 본다(그대를 사랑해: 1쪽만 불러온 동안 1마디에 ! 가 떴다가 2쪽이 들어오면 사라짐)
+    if getattr(score, "book_pending", False):
+        return True
     if abs((first + last) - cap) < 0.01:
         return True
     ms_ = score.measures
@@ -1849,3 +1853,45 @@ def beam_members(measure, element) -> list:
         return []
     mem = [x for x in measure.elements if x.beam_group == bg and x.staff_no == element.staff_no]
     return mem if len({(x.chord_group if x.chord_group != -1 else id(x)) for x in mem}) >= 2 else []
+
+
+def explain_measure(score: Score, m: Measure, status: str = None) -> str:
+    """[v7.00] 마디에 ! 표시가 붙은 까닭을 한 줄로 풀어 쓴다(배지에 마우스를 올리거나 누를 때 보여 줌).
+    성부마다 지금 길이와 마디 용량을 적고, 읽지 못한 머리 같은 단서가 있으면 덧붙인다."""
+    def num(v):
+        return ("%g" % round(v, 3))
+    cap = _capacity_of(score, m)
+    if status is None:
+        status = (validate(score).get(m.number) or ("ok",))[0]
+    by_voice = m.quarter_sum_by_voice(cap)
+    pool = _real_voice_pool(m, by_voice, cap) if len(by_voice) > 1 else dict(by_voice)
+    staffs = sorted({k[0] for k in by_voice})
+    multi_staff = len(staffs) > 1
+    parts = []
+    for (sn, vn), raw in sorted(by_voice.items()):
+        eff = pool.get((sn, vn))
+        name = (f"보표 {sn} " if multi_staff else "") + (f"성부 {vn}" if len(by_voice) > 1 else "")
+        name = name.strip() or "이 마디"
+        if eff is None:
+            parts.append(f"{name}: {num(raw)}박(음 하나뿐이라 셈에서 뺌)")
+        elif abs(eff - cap) < 0.01:
+            parts.append(f"{name}: {num(raw)}박" + (" (쉼표 생략으로 봄)" if abs(raw - cap) > 0.01 else " ✓"))
+        elif eff > cap:
+            parts.append(f"{name}: {num(raw)}박 — {num(eff - cap)}박 넘침")
+        else:
+            parts.append(f"{name}: {num(raw)}박 — {num(cap - eff)}박 부족")
+    head = {"over": "박자 넘침", "under": "박자 부족"}.get(status, "확인 필요")
+    hints = []
+    uh = sum((getattr(m, "unexplained_heads", None) or {}).values())
+    if uh:
+        hints.append(f"원본에 읽지 못한 음표 머리가 {uh}개 있습니다(원본의 주황 표시를 두 번 클릭해 넣기)")
+    if status == "over" and all(abs(v - cap) < 0.01 for v in pool.values()):
+        hints.append("길이는 맞지만 혼자 떨어진 다른 성부 음이 같은 기둥 방향의 음과 겹칩니다 — 빔·길이를 확인하세요")
+    elif status == "under" and len(by_voice) > 1:
+        hints.append("한 성부만 짧으면 그 성부에 쉼표가 빠졌거나 음이 다른 성부로 잘못 들어간 것입니다")
+    elif status == "under":
+        hints.append("빠진 음표·쉼표나 점(셈점), 더 짧게 읽힌 음표가 있는지 원본과 견주어 보세요")
+    elif status == "over":
+        hints.append("꼬리·빔을 놓쳐 길게 읽힌 음표(예: 8분 → 4분)나 잘못 붙은 점이 있는지 보세요")
+    return (f"{m.number}마디 {head} (한 마디 {num(cap)}박) · " + " / ".join(parts)
+            + (" · " + " · ".join(hints) if hints else ""))

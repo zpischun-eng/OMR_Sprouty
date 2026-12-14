@@ -34,6 +34,8 @@ TEMPLATES = {
     "segno": ("\uE047",), "coda": ("\uE048",), "ped": ("\uE650",), "ped_up": ("\uE655",),
     # [v2.90] 트레몰로(기둥 빗금 1~3개)·카이주라(//)
     "tremolo1": ("\uE220",), "tremolo2": ("\uE221",), "tremolo3": ("\uE222",), "caesura": ("\uE4D1",),
+    # [v7.00] 쉼표(4분·8분·16분) — 칠한 자리의 쉼표를 그 마디에 넣는다
+    "rest:4": ("\uE4E5",), "rest:8": ("\uE4E6",), "rest:16": ("\uE4E7",),
 }
 # [v2.80] 옥타브 기호는 칠한 범위 왼쪽의 글자 부분으로 비교(오른쪽은 점선)
 OTTAVA = {"8va": "\uE511", "8vb": "\uE51C", "15ma": "\uE514"}
@@ -374,6 +376,9 @@ def analyze(gray, strokes, radius, staff_ys_all, heads, il):
     # 테누토(짧은 가로선)
     if h <= 0.5 and 0.5 <= w <= 2.4 and fill >= 0.45 and not has_vertical:
         sc["tenuto"] = 0.85
+    # [v7.00] 온쉼표·2분쉼표(꽉 찬 네모: 폭 1.0~1.8칸, 높이 0.35~0.7칸)
+    if 0.35 <= h <= 0.7 and 1.0 <= w <= 1.8 and fill >= 0.82:
+        sc["rest:1"], sc["rest:2"] = 0.9, 0.88
     # 긴 선: 쐐기 또는 이음줄
     if w >= 1.2 and not has_vertical:
         two_lines = runs_avg >= 1.5 or max(sp_l, sp_r) >= 2.2 * max(1.0, min(sp_l, sp_r))

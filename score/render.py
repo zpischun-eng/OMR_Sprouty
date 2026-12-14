@@ -784,6 +784,20 @@ def _draw_gugak_extras(img, layout, orig_w, orig_h, F, ss, left_margin):
                 _draw_gugak_time(d, X(p["ts_x"]), lines, lines[0], il, sym, smufl.font_available())
             except Exception:
                 pass
+    for sub, p in subs:                                   # [v7.00] 한 줄 타악기 줄의 보통 박자표와 길게 내려온 마디줄
+        il = p["il"] * ky * F
+        _tx = p.get("ts_plain_x") or p.get("ts_x")
+        if _tx and p.get("ts") and not (p.get("ts_symbol") and str(p.get("ts_symbol")).startswith("gugak")):
+            lines = [Y(p["y"]) + k * il for k in (-2, -1, 0, 1, 2)]
+            try:
+                _draw_time_sig_at(d, X(_tx), lines, lines[0], il, p["ts"][0], p["ts"][1])
+            except Exception:
+                pass
+        if p.get("long_bars"):                            # 줄을 끝 마디줄까지 잇는다
+            d.line([X(p["x0"]), Y(p["y"]), X(max(p["long_bars"])), Y(p["y"])], fill=INK,
+                   width=max(1, int(round(ss * 0.06))))
+        for bx in p.get("long_bars") or []:
+            d.line([X(bx), Y(p["staff_bot"]), X(bx), Y(p["y"])], fill=INK, width=max(1, int(round(ss * 0.06))))
     for b in boxes:
         x0, y0, x1, y1 = b["rect"]
         d.rectangle([X(x0), Y(y0), X(x1), Y(y1)], outline=INK, width=lw)

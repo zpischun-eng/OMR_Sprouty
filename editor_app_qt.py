@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "6.90"
+APP_VERSION = "7.00"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -943,6 +943,13 @@ class ScorePanel(SyncedViewport):
                 self.contextRequested.emit((ev.globalPos(), g))
         ev.accept()
     marqueeSelected = Signal(list)         # [드래그 다중선택] 사각형 안의 Glyph 목록
+    badgeClicked = Signal(object, str)     # [v7.00] ! 배지 클릭 → (마디, 상태)
+
+    def _badge_at(self, pos):
+        for bx, by, r, meas, st in getattr(self, "_badge_hits", None) or []:
+            if (pos.x() - bx) ** 2 + (pos.y() - by) ** 2 <= r * r:
+                return meas, st
+        return None
     extraMarkClicked = Signal(float, float, float, float)       # [v6.50] 파란 점선(편집 악보에만 있는 기호) 클릭
     extraDismissRequested = Signal(float, float, float, float)  # [v6.50] '이 표시 지우기'
 
@@ -1049,6 +1056,16 @@ class ScorePanel(SyncedViewport):
             if d.x() * d.x() + d.y() * d.y() > 25:
                 self._marquee_rect = QRectF(self._marquee_start, event.position()).normalized()
                 self.update()
+        else:                                        # [v7.00] ! 배지 위에 올리면 그 마디가 왜 틀렸는지
+            hit = self._badge_at(event.position())
+            fn = getattr(self, "badge_explainer", None)
+            if hit is not None and fn is not None:
+                from PySide6.QtWidgets import QToolTip
+                QToolTip.showText(event.globalPosition().toPoint(), fn(hit[0], hit[1]).replace(" · ", "\n"), self)
+            elif getattr(self, "_badge_tip_on", False):
+                from PySide6.QtWidgets import QToolTip
+                QToolTip.hideText()
+            self._badge_tip_on = hit is not None
 
     def mouseReleaseEvent(self, event: QMouseEvent):
         if event.button() == Qt.RightButton:
@@ -1067,6 +1084,10 @@ class ScorePanel(SyncedViewport):
         if self._press_pos is None:
             return
         d = event.position() - self._press_pos
+        if d.x() * d.x() + d.y() * d.y() <= 25 and self._badge_at(event.position()) is not None:
+            self._press_pos = None
+            self.badgeClicked.emit(*self._badge_at(event.position()))
+            return
         if d.x() * d.x() + d.y() * d.y() <= 25 and self.layout_obj is not None:
             wx, wy = self.widget_to_world(event.position())
             ctrl = bool(event.modifiers() & Qt.ControlModifier)
@@ -1209,6 +1230,7 @@ class ScorePanel(SyncedViewport):
         for s in L.systems:
             systems_by_idx.setdefault(s.index, []).append(s)
 
+        self._badge_hits = []                        # [v7.00] ! 배지 자리(화면 좌표) — 올리면 까닭을 보여 준다
         for mb in L.measure_boxes:
             sys_members = sorted(systems_by_idx[mb.measure.system],
                                  key=lambda s: s.staff_top)
@@ -1265,6 +1287,7 @@ class ScorePanel(SyncedViewport):
                 painter.setFont(bold)
                 painter.drawText(QRectF(BX - r, BY - r, 2 * r, 2 * r), Qt.AlignCenter, "!")
                 painter.setFont(mono)
+                self._badge_hits.append((BX, BY, r + 4, mb.measure, mb.status))
 
 
 # ----------------------------------------------------------------------------
@@ -2957,6 +2980,10 @@ class ScoreEditorWindow(QMainWindow):
             extras=[self.bottom_bar.sig_label, _sep, self.bottom_bar.selected_label]))
         self.score_panel = ScorePanel()
         self.score_panel.contextRequested.connect(self._score_context_menu)   # [v2.41] 오른쪽 버튼 메뉴
+        self.score_panel.setMouseTracking(True)                               # [v7.00] ! 배지 설명
+        self.score_panel.badge_explainer = lambda meas, st: ed.explain_measure(self.score, meas, st)
+        self.score_panel.badgeClicked.connect(
+            lambda meas, st: self._set_status("❗ " + ed.explain_measure(self.score, meas, st)))
         right_v.addWidget(self.score_panel, 1)
         panels.addWidget(right_card, 1)
 
@@ -2970,6 +2997,7 @@ class ScoreEditorWindow(QMainWindow):
             f"color:{Tokens.TEXT_DIM}; font-size:11.5px; padding:0 6px;")
         status_row = QHBoxLayout()
         status_row.setContentsMargins(0, 0, 4, 0)
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)   # 긴 글이 창을 넓히지 않게
         status_row.addWidget(self.status, 1)
         self.ai_badge = QPushButton("")                # [v6.00] AI 글자 읽기 상태 — 누르면 설정
         self.ai_badge.setCursor(Qt.PointingHandCursor)
@@ -3423,6 +3451,10 @@ class ScoreEditorWindow(QMainWindow):
             snap.staff_parts, snap.staff_clefs, snap.part_names = st.staff_parts, st.staff_clefs, st.part_names
             renumber_endings(snap)
         self.doc_pages = st.pages
+        _pend = self._book_job.n_pages - len(st.pages) > 0      # [v7.00] 아직 읽는 페이지가 남았는가(못갖춘마디 판정)
+        self.score.book_pending = _pend
+        for snap in self._undo:
+            snap.book_pending = _pend
         self._last_load_info = list(getattr(self, "_last_load_info", []) or []) + \
             [x for x in st.notes if x.startswith(f"{n}페이지")]
         self.page_nav.set_ready(len(st.pages))
@@ -3450,6 +3482,7 @@ class ScoreEditorWindow(QMainWindow):
         self._title_credits = st.title_credits
         self.sx = self.sy = 1.0
         self.doc_pages = st.pages
+        self.score.book_pending = job.n_pages - len(st.pages) > 0   # [v7.00]
         self._cur_page = 0
         self._sync_meta_from_items()
         self._undo.clear()
@@ -4169,9 +4202,25 @@ class ScoreEditorWindow(QMainWindow):
         self._snapshot()
         el = accept_suggestion(self.score, sug)
         self.selected_suggestion = None
+        n_fix = 0
+        try:                                   # [v7.00] 넣어서 넘치면 그 마디의 꼬리를 원본에서 다시 센다
+            from omr_bridge import ink_check as ik
+            meas = next((mm for mm in self.score.measures if mm.number == sug["measure"]), None)
+            if meas is not None and sug.get("kind") != "grace":
+                if getattr(self, "_book_state", None) is not None:
+                    pg = getattr(meas, "page", 1)
+                    gray = ik._OffsetGray(ik._gray(self._book_job.page_image(pg), 1.0),
+                                          self._book_state.pages[pg - 1].dy_orig)
+                else:
+                    gray = ik._gray(self.original_bgr, 1.0 / getattr(self, "sx", 1.0))
+                n_fix = ik.refit_after_accept(self.score, meas, gray, self.staff_groups)
+        except Exception:
+            import traceback
+            traceback.print_exc()
         self._refresh_ink_marks()
         self._after_edit(el)
-        self._set_status(f"넣음: {sug['text']}")
+        self._set_status(f"넣음: {sug['text']}" + (f" — 원본의 꼬리를 다시 세어 음표 {n_fix}개의 길이를 고쳐 마디가 맞습니다"
+                                                 if n_fix else ""))
 
     def _dismiss_suggestion(self):
         sug = getattr(self, "selected_suggestion", None)
@@ -5424,6 +5473,8 @@ class ScoreEditorWindow(QMainWindow):
                      "cresc_text": "cresc.", "dim_text": "dim.", "decresc_text": "decresc.",
                      "chord": "코드 이름…",
                      "tempo_text": "빠르기말…",
+                     "rest:1": "온쉼표", "rest:2": "2분쉼표", "rest:4": "4분쉼표", "rest:8": "8분쉼표",
+                     "rest:16": "16분쉼표",
                      # [v6.70] 국악 시김새·낯선 기호
                      "yoseong": "요성(떠는 소리) ∿", "toeseong": "퇴성(흘려 내림) ↘", "chuseong": "추성(밀어 올림) ↗",
                      "orn_shape": "원본 모양 그대로",
@@ -5445,6 +5496,8 @@ class ScoreEditorWindow(QMainWindow):
     def _brush_icon(self, key):
         try:
             from omr_bridge import brush as _br
+            if key in ("rest:1", "rest:2"):
+                return _smufl_icon("\uE4E3" if key == "rest:1" else "\uE4E4", 120)
             if key in _br.TEMPLATES:
                 return _smufl_icon(_br.TEMPLATES[key][0], 120)
             if key in _br.OTTAVA:
@@ -5713,6 +5766,61 @@ class ScoreEditorWindow(QMainWindow):
             e.articulations = list(e.articulations or []) + [
                 {"kind": key, "above": cy_song < hy, "dx": cx - hx, "dy": cy_song - hy}]
             target = e
+        elif key.startswith("rest:"):
+            # [v7.00] 칠한 자리의 쉼표를 그 마디에 넣는다 — 보표는 세로 자리로, 성부는 그 길이만큼 모자란 성부
+            # (없으면 세로로 가장 가까운 음의 성부), 순서는 가로 자리로
+            base = int(key.split(":")[1])
+            tb = geom.get("tbox") or geom["box"]
+            rx0, rx1 = float(tb[0]), float(tb[2])
+            ry0, ry1 = float(tb[1]) + dy, float(tb[3]) + dy
+            rcx, rcy = (rx0 + rx1) / 2.0, (ry0 + ry1) / 2.0
+            grp = self.staff_groups.get(ctx["line"]) or []
+            sn = 1 + min(range(len(grp)), key=lambda i: abs((grp[i][0] + grp[i][4]) / 2.0 - rcy)) if grp else 1
+            meas = None
+            for m_ in ctx["meas"]:
+                bd = getattr(m_, "_src_bounds", None)
+                if bd and bd[0] <= rcx <= bd[1]:
+                    meas = m_
+                    break
+            if meas is None:
+                near_ = [(abs(e.src_bbox[0] - rcx), m_) for m_ in ctx["meas"] for e in m_.elements if e.src_bbox]
+                meas = min(near_, key=lambda t: t[0])[1] if near_ else None
+            if meas is None:
+                self._set_status("붓: 쉼표를 넣을 마디를 찾지 못했습니다")
+                return
+            from score.model import Element
+            cap_ = ed._capacity_of(self.score, meas)
+            mine = [e for e in meas.elements if e.staff_no == sn and not e.is_grace]
+            tot = {}
+            seen_ = set()
+            for e in mine:
+                if e.chord_group != -1:
+                    if (e.voice_no, e.chord_group) in seen_:
+                        continue
+                    seen_.add((e.voice_no, e.chord_group))
+                tot[e.voice_no] = tot.get(e.voice_no, 0.0) + e.quarter_length()
+            dur_ = cap_ if base == 1 else 4.0 / base
+            short = [v for v, t in tot.items() if abs(cap_ - t - dur_) < 1e-6]
+            if len(short) == 1:
+                vno = short[0]
+            elif mine:
+                vno = min((e for e in mine if e.src_bbox),
+                          key=lambda e: abs(e.src_bbox[1] + e.src_bbox[3] / 2.0 - rcy) + 0.3 * abs(e.src_bbox[0] - rcx),
+                          default=mine[0]).voice_no
+                if base == 1 and tot:                       # 온쉼표는 다른 성부가 통째로 쉬는 것 — 새 성부로
+                    vno = max(tot) + 1
+            else:
+                vno = 1
+            self._snapshot()
+            el = Element(kind="rest", duration_base=base, dotted=False)
+            el.staff_no, el.voice_no = sn, vno
+            el.src_bbox = (rx0, ry0, rx1 - rx0, ry1 - ry0)
+            el.src_x = rx0
+            el.from_original = True
+            pos = next((i for i, e in enumerate(meas.elements) if e.src_bbox and e.src_bbox[0] > rx0), len(meas.elements))
+            meas.elements.insert(pos, el)
+            target = el
+            self._brush_extra = f" — {meas.number}마디 성부 {vno}"
         elif key == "tempo_text":
             # [v6.60] 빠르기말(Moderato, Andante …)을 글자로 넣는다 — 이미 있는 빠르기말이 있으면 그 글자를 고친다
             tb = geom.get("tbox") or geom["box"]
@@ -6526,6 +6634,7 @@ class ScoreEditorWindow(QMainWindow):
 
     def _set_status(self, text):
         self.status.setText(text)
+        self.status.setToolTip(text if len(text) > 60 else "")     # [v7.00] 긴 설명은 올려서 다 읽기
 
 
 class _FileOpenFilter(QObject):

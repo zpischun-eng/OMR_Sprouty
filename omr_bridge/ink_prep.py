@@ -101,6 +101,9 @@ def cut_dangling_bars(gray):
                 groups.append(cur)
                 cur = [c]
         groups.append(cur)
+        cut_ends, n0 = [], n
+        mid_cols = np.where(bw[int(round(s_[2])) - 1:int(round(s_[2])) + 2].any(axis=0))[0]
+        x_end = int(mid_cols[-1]) if len(mid_cols) else W
         for g in groups:
             x0, x1 = int(g[0]), int(g[-1])
             if x1 - x0 > 0.5 * il:
@@ -143,6 +146,19 @@ def cut_dangling_bars(gray):
                 out = gray.copy()
             out[y4 + max(1, lt):y, max(0, x0 - 1):x1 + 2] = 255
             n += 1
+            cut_ends.append(y)
+        # [v7.00] 이 줄에서 마디줄을 끊었으면(= 아래에 한 줄 타악기 줄이 붙은 줄) 줄 끝의 끝세로줄·도돌이표(굵은 줄
+        # 포함)도 같은 높이까지 끊는다 — 그대로 두면 Audiveris가 끝 마디줄을 못 읽어 끝 마디의 오선·도돌이표가 빠진다
+        if n > n0:
+            y_cut = max(cut_ends)
+            for g in groups:
+                x0, x1 = int(g[0]), int(g[-1])
+                if x1 < x_end - 2 * il or x1 - x0 > 1.2 * il:
+                    continue
+                if vert[int(s_[0]) + 2:y4, (x0 + x1) // 2].mean() < 0.95:
+                    continue
+                out[y4 + max(1, lt):y_cut, max(0, x0 - 1):x1 + 2] = 255
+                n += 1
     return out, n
 
 
@@ -160,7 +176,7 @@ def needs_prep_tag(img_bgr) -> str:
         if dheads.find_diamond_heads(g)[0]:
             tag += "+dh1"                                 # [v6.83] 마름모 머리
         if cut_dangling_bars(g)[1]:
-            tag += "+cb1"                                 # [v6.83] 늘어진 마디줄 끊기
+            tag += "+cb2"                                 # [v6.83] 늘어진 마디줄 끊기
     except Exception:
         pass
     return tag

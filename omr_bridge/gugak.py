@@ -182,6 +182,14 @@ def make_five_line_image(gray, info, bar_xs, ts, clef_x0):
     lead = [c for c in clusters if c[0] < 14 * il]
     head_end = (clef_x0 - x0) + 3.3 * il               # 음자리표를 붙일 자리 — 그 안의 조각(대괄호 꺾쇠 등)은 지운다
     while lead and (lead[0][1] - lead[0][0] < 1.0 * il or lead[0][1] < head_end):
+        # [v7.00] 보통 박자표(숫자 둘을 위아래로 쌓은 것: 폭 0.7~2.2칸, 줄 위아래로 1.2칸 넘게) — 자리를 적어 둔다
+        a_, b_ = lead[0]
+        if 0.7 * il <= b_ - a_ <= 2.2 * il:
+            seg = strip[:, a_:b_ + 1]
+            rows_ = np.nonzero(seg.any(axis=1))[0]
+            if rows_.size and (yl - ya) - rows_.min() >= 1.2 * il and rows_.max() - (yl - ya) >= 1.2 * il \
+                    and seg.mean() >= 0.18:
+                info["ts_plain_x"] = x0 + (a_ + b_) / 2.0
         canvas[ya:yb, x0 + lead[0][0] - 2:x0 + lead[0][1] + 3] = 255
         lead.pop(0)
     if lead and 1.0 * il <= lead[0][1] - lead[0][0] <= 4 * il and len(clusters) > 3:
@@ -363,10 +371,26 @@ def _read_perc(score, gray, info, ctx, f):
             if e.kind == "note":
                 cy = (e.src_bbox[1] + e.src_bbox[3] / 2.0) if e.src_bbox else None
                 up_side = (cy is not None and cy < info["perc"][0] / 1.0) if cy is not None else (e.octave >= 5)
+                # [v7.00] 머리가 줄 위에 얹힌(줄 가운데) 음은 원본 기둥 방향을 따른다(Sorry Sorry 컵타 줄: 기둥이 모두 위)
+                st_ = getattr(e, "src_stem", None)
+                if cy is not None and st_ and abs(cy - info["perc"][0]) <= 0.3 * info["il"]:
+                    up_side = (cy - st_[1]) > (st_[2] - cy)
                 e.perc_side = "up" if up_side else "down"
                 e.stem_dir_img = e.perc_side
     lay_args = dict(staves_by_system=pm.by_sys, sx=pm.sx, sy=pm.sy, barlines=pm.barlines,
                     staff_groups=pm.staff_groups, staff_left_by_line=pm.staff_left,
                     staff_clefs=pm.staff_clefs, staff_parts=pm.staff_parts)
+    # [v7.00] 노래 오선의 마디줄이 이 줄까지 내려와 있으면(원본 잉크로 확인) 그 자리를 적어 둔다 — 그릴 때 잇는다
+    long_bars = []
+    try:
+        yb0, yb1 = int(info["staff"][4] + 0.5 * info["il"]), int(info["perc"][0] - 0.3 * info["il"])
+        if yb1 - yb0 > info["il"]:
+            for bx in bar_xs:
+                c = int(round(bx))
+                if 2 <= c < gray.shape[1] - 2 and (gray[yb0:yb1, c - 2:c + 3] < 140).any(axis=1).mean() >= 0.85:
+                    long_bars.append(float(bx))
+    except Exception:
+        long_bars = []
     return {"score": sub, "lay_args": lay_args, "y": info["perc"][0], "x0": info["perc"][1], "x1": info["perc"][2],
-            "il": info["il"], "line": sid, "ts_x": info.get("ts_x"), "ts_symbol": getattr(score, "ts_symbol", None)}
+            "il": info["il"], "line": sid, "ts_x": info.get("ts_x"), "ts_symbol": getattr(score, "ts_symbol", None),
+            "ts_plain_x": info.get("ts_plain_x"), "ts": ts, "long_bars": long_bars, "staff_bot": info["staff"][4]}
