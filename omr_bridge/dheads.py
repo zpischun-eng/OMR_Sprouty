@@ -47,8 +47,35 @@ def staves(bw, il):
 
 
 
+_MEMO = []          # [v7.11] [(열쇠, 결과)] — 한 페이지에 세 번(캐시 열쇠 두 번 + 표시) 부르므로 같은 그림이면 다시 쓴다
+
+
 def find_diamond_heads(gray):
-    """회색 그림 → ([[점수, cx, cy, w, kind('df'|'dv'), _, 기둥x]], il)."""
+    """회색 그림 → ([[점수, cx, cy, w, kind('df'|'dv'), _, 기둥x]], il). 같은 그림이면 지난 결과를 다시 쓴다."""
+    import hashlib
+    key = (gray.shape, hashlib.blake2b(np.ascontiguousarray(gray[::3, ::3]).tobytes(), digest_size=16).digest())
+    for k, v in _MEMO:
+        if k == key:
+            return [list(a) for a in v[0]], v[1]
+    res = _find_diamond_heads(gray)
+    _MEMO.append((key, res))
+    del _MEMO[:-4]
+    return [list(a) for a in res[0]], res[1]
+
+
+def _bands(st, il, H, pad):
+    """오선마다 위아래 pad 띠를 겹치면 합쳐 [(ya, yb)]로."""
+    out = []
+    for ys_ in sorted(st, key=lambda q: q[0]):
+        a, b = max(0, int(ys_[0] - pad)), min(H, int(ys_[4] + pad) + 1)
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
+def _find_diamond_heads(gray):
     bw = (gray < 160).astype(np.uint8)
     lt, il = xheads.staff_metrics(bw)
     if il < 8 or il > 120:
@@ -60,19 +87,27 @@ def find_diamond_heads(gray):
     th = max(2, lt+1)
     H, W = bw.shape
     src = {'df': bw.astype(np.float32), 'dv': nol.astype(np.float32)}
+    # [v7.11] 본 맞추기는 오선 둘레 띠에서만(마름모는 오선 위아래 4.5칸 안에서만 받는다 — 제목·가사 자리는 볼 필요 없음).
+    # 띠 가장자리 여유 2칸은 본 크기(타원 본 1.3배 폭)만큼 — 띠 안 결과는 페이지 전체에서 맞춘 것과 같다
+    bands = _bands(st, il, H, 6.5 * il)
     cand = []
     for kind, alt in (('df', 'ef'), ('dv', 'ev')):
         for sc in (0.95, 1.05, 1.15, 1.3):
             w = max(7, int(round(il*sc)))
-            r = cv2.matchTemplate(src[kind], tmpl(w, w, kind, th), cv2.TM_CCOEFF_NORMED)
-            ra = cv2.matchTemplate(src[kind], tmpl(int(w*1.3), int(w*0.9), alt, th), cv2.TM_CCOEFF_NORMED)
-            ys, xs = np.where(r > 0.6)
-            for y, x in zip(ys, xs):
-                cx, cy = x + w/2.0, y + w/2.0
-                ax, ay = int(cx - w*0.65), int(cy - w*0.45)
-                sa = float(ra[ay, ax]) if 0 <= ay < ra.shape[0] and 0 <= ax < ra.shape[1] else 0.0
-                if r[y, x] < sa + 0.12: continue
-                cand.append((float(r[y, x]), cx, cy, w, kind, sa))
+            t_main, t_alt = tmpl(w, w, kind, th), tmpl(int(w*1.3), int(w*0.9), alt, th)
+            for ya, yb in bands:
+                sub = src[kind][ya:yb]
+                if sub.shape[0] < t_alt.shape[0] + 1 or sub.shape[0] < w + 1:
+                    continue
+                r = cv2.matchTemplate(sub, t_main, cv2.TM_CCOEFF_NORMED)
+                ra = cv2.matchTemplate(sub, t_alt, cv2.TM_CCOEFF_NORMED)
+                ys, xs = np.where(r > 0.6)
+                for y, x in zip(ys, xs):
+                    cx, cy = x + w/2.0, y + w/2.0
+                    ax, ay = int(cx - w*0.65), int(cy - w*0.45)
+                    sa = float(ra[ay, ax]) if 0 <= ay < ra.shape[0] and 0 <= ax < ra.shape[1] else 0.0
+                    if r[y, x] < sa + 0.12: continue
+                    cand.append((float(r[y, x]), cx, cy + ya, w, kind, sa))
     cand.sort(reverse=True)
     acc = []
     for s, cx, cy, w, kind, sa in cand:

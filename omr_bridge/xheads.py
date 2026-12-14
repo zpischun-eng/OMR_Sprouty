@@ -35,8 +35,23 @@ def staff_metrics(bw):
     return max(runs, key=runs.get), max(pairs, key=pairs.get)
 
 
+_MEMO = []          # [v7.11] 같은 그림이면 지난 결과를 다시 쓴다(캐시 열쇠·인식용 사본·표시에서 여러 번 부름)
+
+
 def find_x_heads(gray):
     """회색 그림 → ([(cx, cy, w, stem_side, stem_x)], il). stem_side: "up"(오른쪽 위) | "down"(왼쪽 아래)."""
+    import hashlib
+    key = (gray.shape, hashlib.blake2b(np.ascontiguousarray(gray[::3, ::3]).tobytes(), digest_size=16).digest())
+    for k, v in _MEMO:
+        if k == key:
+            return list(v[0]), v[1]
+    res = _find_x_heads(gray)
+    _MEMO.append((key, res))
+    del _MEMO[:-4]
+    return list(res[0]), res[1]
+
+
+def _find_x_heads(gray):
     bw = (gray < 160).astype(np.uint8)
     lt, il = staff_metrics(bw)
     if il < 8 or il > 120:
