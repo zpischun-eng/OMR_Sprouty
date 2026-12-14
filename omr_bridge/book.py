@@ -41,7 +41,7 @@ def n_pdf_pages(pdf_path: str) -> int:
 # [v2.53] 책 캐시 판(版). 예전엔 열쇠가 PDF 내용뿐이라, 처음 인식한 결과(그때 프로그램·그때 실행 상태
 # 그대로)를 영원히 다시 썼다 — 한 페이지 캐시는 CACHE_VERSION이 바뀌면 무효가 되는데 책은 그렇지 않았다.
 # 인식 방식(장 처리·자르기·내보내기)이 바뀌면 올린다.
-BOOK_CACHE_VERSION = "book-r5"   # r3: [v3.80] 색 잉크 전처리, r4: [v4.50] X 머리, r5: [v4.54] 빔 두께 재인식
+BOOK_CACHE_VERSION = "book-r6"   # r3: [v3.80] 색 잉크 전처리, r4: [v4.50] X 머리, r5: [v4.54] 빔 두께 재인식, r6: [v6.83] 마름모 머리
 
 
 class BookJob:
@@ -94,7 +94,12 @@ class BookJob:
             # [v4.50] X 머리는 인식용 장(TIFF)에서만 검은 머리로(화면용 pageN.png는 원본 그대로)
             from omr_bridge.ink_prep import paint_x_heads
             _g, _nx = paint_x_heads(np.array(pil))
-            frames.append(Image.fromarray(_g) if _nx else pil)
+            try:
+                from omr_bridge.ink_prep import cut_dangling_bars
+                _g, _ncb = cut_dangling_bars(_g)          # [v6.83] 보표 밖으로 늘어진 마디줄 끊기
+            except Exception:
+                _ncb = 0
+            frames.append(Image.fromarray(_g) if (_nx or _ncb) else pil)
             if progress:
                 progress(i + 1, self.n_pages)
         import cv2

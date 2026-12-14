@@ -947,9 +947,10 @@ def toggle_fermata(element: Element):
 
 
 def toggle_x_head(element: Element):
-    """[v4.50] X표 머리(말붙임·손뼉) 켜기/끄기 — 음표만. 내부 키 "x" / ""(보통)."""
+    """[v4.50] 머리 모양 바꾸기 — 음표만. [v6.83] 누를 때마다 보통 → X표 → 마름모 → 보통.
+    내부 키 "" / "x" / "diamond"."""
     if element.kind == "note":
-        element.head = "" if getattr(element, "head", "") == "x" else "x"
+        element.head = {"": "x", "x": "diamond"}.get(getattr(element, "head", "") or "", "")
 
 
 def toggle_grace(element: Element):

@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "6.82"
+APP_VERSION = "6.90"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -2639,7 +2639,7 @@ class BottomEditBar(QFrame):
         xa = getattr(self, "xhead_act", None)            # [v4.50] X표 머리
         if xa is not None:
             xa.setEnabled(bool(notes))
-            xa.setChecked(bool(notes) and all(getattr(e, "head", "") == "x" for e in notes))
+            xa.setChecked(bool(notes) and all(getattr(e, "head", "") in ("x", "diamond") for e in notes))
 
     def set_multi_mode(self, n: int, all_notes: bool):
         """[3-B] n>=2 면 다중 선택 모드. 여러 요소에 '공통으로' 적용

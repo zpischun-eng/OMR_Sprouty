@@ -500,7 +500,7 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                 if prev_f != m.key_change:
                     off = space * (2.2 if getattr(m, "start_repeat", False) else 0.9)
                     layout.key_marks.append({"x": mb[0] + off, "sid": sid,
-                                             "fifths": m.key_change, "prev": prev_f})
+                                             "fifths": m.key_change, "prev": prev_f, "measure": m.number})
 
             # 빔그룹: beam_group 키로 판정(이음줄로만 붙은 음표는 다른 키 → 분리).
             bg_count = {}
@@ -906,6 +906,19 @@ def _assign_voice_stems(glyphs, by_staff_no, sy):
                     continue
                 poly.update((va, vb))
         if len(poly) < 2:
+            # [v6.83] 성부가 둘 이상인데 겹치는 자리가 없는 마디(위 성부는 쉼표뿐 — 음악사 9마디의 온쉼표):
+            # 쉼표를 원본 높이에 둔다(가운데에서 2칸 넘게 떨어진 것만 — 보통 자리 쉼표는 그대로)
+            if len({g.element.voice_no for g in gs}) >= 2:
+                mid = top + 2 * space
+                for g in gs:
+                    bb = g.element.src_bbox
+                    if g.element.kind != "rest" or not bb or not bb[3] or getattr(g.element, "synthetic", False):
+                        continue
+                    nat = {1: -0.75, 2: -0.25}.get(g.element.duration_base, 0.0)
+                    k = round(((bb[1] + bb[3] / 2.0) * sy - mid) / space - nat)
+                    if abs(k) >= 2:
+                        g.rest_dy = max(-6, min(6, k)) * space
+                        g.y = mid + g.rest_dy
             continue
         mean_y = {}
         for v in poly:
@@ -942,13 +955,14 @@ def _assign_voice_stems(glyphs, by_staff_no, sy):
                 g.stem_up = up
                 nat = {1: -0.75, 2: -0.25}.get(g.element.duration_base, 0.0)
                 bb = g.element.src_bbox
-                if bb and bb[3]:
+                if bb and bb[3] and not getattr(g.element, "synthetic", False):
+                    # [v6.83] 원본 쉼표 자리를 그대로 쓴다. 전엔 성부의 위/아래(평균 음높이로 정함)와 반대쪽이면
+                    # 관례 자리로 옮겼는데, 아래 성부가 높은 음(마름모 리듬 성부)인 악보에서 쉼표가 음표와 겹쳤다
+                    # (노래로 배우는 음악사 8·9마디)
                     cy = (bb[1] + bb[3] / 2.0) * sy
                     k = round((cy - mid) / space - nat)
                 else:
                     k = -2 if up else 2
-                if up and k > 0 or (not up) and k < 0:
-                    k = -2 if up else 2          # 원본 위치가 반대쪽이면 관례 자리로
                 g.rest_dy = max(-5, min(5, k)) * space
                 g.y = mid + g.rest_dy
 

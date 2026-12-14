@@ -31,6 +31,27 @@ class PageModel:
     warnings: list = field(default_factory=list)
 
 
+def _ink_tempo_marks(img, ctx, il):
+    """[v6.83] tempo_marks.find를 이 페이지에 돌려, 이미 있는 빠르기 글자(PDF 글자 층·AI)와 겹치지 않는 것만 돌려준다."""
+    from omr_bridge import tempo_marks, ink_check as _ik
+    groups = ctx.get("staff_groups") or {}
+    if not groups:
+        return []
+    up = ctx.get("_upscale_factor") or 1.0
+    gray = _ik._gray(img, 1.0)
+    tops = [grp[0][0] / up for _l, grp in sorted(groups.items()) if grp]
+    il0 = il / up
+    have = [it for it in (ctx.get("header_items") or []) + (ctx.get("text_items") or [])
+            if "=" in (it.get("text") or "") or it.get("kind") == "tempo"]
+    out = []
+    for t in tempo_marks.find(gray, tops, il0):
+        if any(abs(h.get("y", 0) - t["y"]) < 2.5 * il0 and h.get("x0", 0) - 3 * il0 <= t["x1"]
+               and t["x0"] <= h.get("x1", 0) + 3 * il0 for h in have):
+            continue
+        out.append(t)
+    return out
+
+
 def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     """DocumentResult 하나(한 페이지)를 편집 모델로 만든다.
     carry_time: [v4.20] 여러 페이지 악보에서 앞 페이지 끝의 박자 (beats, beat_type) — 이 페이지 머리에 박자표가
@@ -45,6 +66,14 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     score.header_x = dict(ctx.get("header_x") or {})     # [v2.30] 줄 머리 기호 원본 x
     il = ctx["staves"][1] - ctx["staves"][0] if len(ctx.get("staves") or []) > 1 else 20.0
     rec_ = ctx.get("recognition") or {}
+    # [v6.83] 그림으로만 찍힌 메트로놈 표시(♩ = 80)를 잉크에서 찾아 빠르기 글자로 더한다(PDF 글자 층·AI에 없는 것)
+    try:
+        _found_tm = _ink_tempo_marks(img, ctx, il)
+        if _found_tm:
+            ctx["header_items"] = list(ctx.get("header_items") or []) + _found_tm
+            notes.append("그림으로 찍힌 빠르기 표시를 읽었습니다: " + ", ".join(t["text"] for t in _found_tm[:6]))
+    except Exception:
+        pass
     # [v4.20] 이어지는 페이지: 머리에 박자표가 없고 k마디에서 처음 나온다. 예전엔 그 값을 페이지 머리 박자로 삼아
     # 책을 이을 때 페이지 첫 마디에 없는 박자 바뀜이 들어갔다(천 개의 바람이 되어 3쪽: 7마디가 통째로 '넘침',
     # 노래로 배우는 음악사 15마디) — 그리고 이 페이지 안의 검사·보완도 틀린 박자로 했다.
@@ -76,6 +105,13 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         _nxh = _xh.mark_score(score, _ikx._gray(img, ctx.get("_upscale_factor") or 1.0))
         if _nxh:
             notes.append(f"X표 머리 음표 {_nxh}개를 찾았습니다(말붙임·손뼉)")
+    except Exception:
+        pass
+    try:                                               # [v6.83] 마름모 머리 자리의 음표에 표시
+        from omr_bridge import dheads as _dh, ink_check as _ikd
+        _ndh = _dh.mark_score(score, _ikd._gray(img, ctx.get("_upscale_factor") or 1.0))
+        if _ndh:
+            notes.append(f"마름모 머리 음표 {_ndh}개를 찾았습니다")
     except Exception:
         pass
     pdf_ts = apply_pdf_time_signatures(score, ctx.get("pdf_time_sigs") or [], ctx.get("staff_groups") or {},
@@ -286,6 +322,13 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         notes += ik.recover_arcs(score, ik._gray(img, up), groups)                     # [v4.00] 붙임줄·이음줄
         notes += ik.recover_accidentals(score, ik._gray(img, up), groups)              # [v3.90]
         notes += ik.breath_marks_from_omr(score, omr, groups, sheet)                   # [v4.51] Audiveris가 읽은 숨표
+        try:
+            notes += ik.staccato_from_omr(score, omr, groups, sheet)                   # [v6.83] 잇지 않은 스타카토
+            ik.dot_offsets_from_omr(score, omr, sheet)                                  # [v6.83] 점 가로 자리
+            notes += ik.orphan_rests_from_omr(score, omr, groups, sheet)               # [v6.83] 마디에 안 넣은 쉼표
+        except Exception:
+            import traceback
+            traceback.print_exc()
         try:
             ik.snap_measure_rests(score, ik._gray(img, up), groups)                    # [v6.74] 온마디 쉼표 자리
         except Exception:

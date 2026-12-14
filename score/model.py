@@ -148,7 +148,7 @@ class Element:
     double_dot: bool = False       # [v1.10 겹점] True면 점 두 개(dotted도 True). 길이 = 기본 × 1.75
     clef_change: Optional[str] = None  # [v1.10 음자리표 변경] 이 요소부터 그 보표에 적용되는 새 음자리표
                                     # ("G"/"F"/"C" 내부 키). 마디 처음·중간 어디든 올 수 있다.
-    head: str = ""                 # [v4.50] 머리 모양 내부 키: ""(보통) | "x"(X표 — 말붙임·손뼉)
+    head: str = ""                 # [v4.50] 머리 모양 내부 키: ""(보통) | "x"(X표 — 말붙임·손뼉) | "diamond"(마름모, v6.83)
     synthetic: bool = False        # [편집 기능] 원본에 실제 잉크가 없는,
                                     # "앞/뒤에 삽입"으로 사람이 새로 만든
                                     # 요소인지. True면 음정이 바뀔 때마다

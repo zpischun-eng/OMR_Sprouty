@@ -2,7 +2,7 @@
 
 > 광학 악보 인식기 **콩나물지기(OMR_Sprouty)** 의 지금까지 개발 내용과 앞으로의 계획을 한 곳에 정리한 문서입니다.
 > 새 대화(채팅)에서 작업을 이어갈 때 **이 문서와 최신 코드 묶음(OMR_Sprouty_vX.XX.zip)** 을 함께 올리면 됩니다.
-> 기준 버전: **v6.82** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-14
+> 기준 버전: **v6.90** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-14
 
 ---
 
@@ -318,6 +318,15 @@ OMR_Sprouty_v1.00/
 ### v2.02 — 볼타 그리기·배포 zip
 - **볼타 꺾쇠**: 번호 글자가 옛 엔진 기준 크기(ss×2.6×3 ≈ 7칸)로 남아 오선을 덮었다 → 숫자 높이 약 2칸(_font(ss×2.7)). 다리 2칸, 선 굵기 0.1칸, 가로선은 왼쪽 다리에서 시작(마디선 쪽으로 삐져나오지 않게). 높이는 오선 위 4칸(원본과 같게). 줄 첫 마디의 볼타는 음자리표·조표 뒤(첫 음 1.2칸 앞)에서 시작. 오른쪽 다리는 되돌이(:|)로 끝나는 볼타만(마지막 볼타·줄을 넘는 볼타는 열린 끝).
 - **배포 zip 한글 파일명**: 리눅스 `zip` 명령은 파일명을 UTF-8로 넣으면서 'UTF-8 표시(일반 목적 플래그 11번)'를 켜지 않아, Windows가 CP949로 읽어 `OMR_Sprouty_媛쒕컻珥앷큵.md`처럼 깨졌다. 이제 파이썬 `zipfile`로 묶는다(한글 이름에 UTF-8 표시가 자동으로 켜짐). 개발총괄 문서는 소스의 `docs/`에 들어 있다.
+
+### v6.90 — 음악사 등 10곡 집중 검토
+- dheads.py(마름모 머리 찾기·칠해 주기·mark_score), ink_prep.paint_x_heads가 마름모도 처리, cut_dangling_bars(한 줄 오선까지 내려온 마디줄 자르기, 끝이 한 줄 오선이고 위아래 ±1·2칸에 오선이 없을 때만).
+- tempo_marks.py(♩ = N: 작은 머리+기둥, '=' 두 줄, Tesseract 숫자) → page_builder._ink_tempo_marks.
+- ink_check: staccato_from_omr, dot_offsets_from_omr, orphan_rests_from_omr(처음·끝·구간 끝 마디 제외), 꼬리 끝 작은 머리 제외.
+- merge: 가사 자리 필터가 최저 머리 바로 아래 스타카토(≤1.6칸)·악센트(≤2.4칸)는 살림.
+- layout/render: 다성부 쉼표 원본 높이, 중간 박자표를 조표 뒤로, dot_dx, 마름모 글리프(E0D8/E0D9/E0DB). editing.toggle_x_head 3단 순환.
+- BOOK_CACHE_VERSION book-r6, prep 태그 +dh1 +cb1.
+- 남은 것: 음악사 m41·m72 성부 배정, m100·102 쉼표 여럿 빠짐, m102 가사 위 가짜 FERMATA_BELOW(0.606), rit. 글자.
 
 ### v6.82 — 동시 검증 경합(race) 고침
 - 원인: gugak._read_perc가 ar.EXTRA_OPTS(전역 목록)를 타악기 줄용 빔 두께 옵션으로 바꾼 채 Audiveris를 돌림 → PY_LOCK이 풀린 사이 다른 스레드의
@@ -1219,4 +1228,4 @@ QT_QPA_PLATFORM=offscreen python3 ...      # 실행 후 win._loading 이 False �
 
 ## 14. 새 대화 첫 메시지 예시
 
-> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v6.82.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.
+> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v6.90.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.

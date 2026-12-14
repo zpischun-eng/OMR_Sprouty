@@ -889,8 +889,12 @@ def build_ctx(omr_path: str, mxl_path: str, original_w: int, original_h: int,
             pidx = parts_ln[sn_ - 1] if 0 < sn_ <= len(parts_ln) else None
             pname = music.part_names[pidx] if pidx is not None and pidx < len(music.part_names) else ""
             grp_ = staff_groups.get(ln_) or []
-            if _is_vocal(pname) and 0 < sn_ <= len(grp_) and cy > grp_[sn_ - 1][4] + 0.5 * il:
+            if _is_vocal(pname) and 0 < sn_ <= len(grp_) and cy > grp_[sn_ - 1][4] + 0.5 * il \
+                    and not (cy > max(hp[1] for hp in heads_) and near <= (1.6 if kind in ("staccato", "staccatissimo")
+                                                                          else 2.4) * il):
                 continue                                 # 노래 보표 아래 = 가사 자리
+                # [v6.83] 단, 오선 아래로 내려간 머리 바로 밑의 점·악센트는 진짜다(음악사 2쪽 '교향곡의 아버지'
+                # 스타카토, '모차르트' 악센트 — 머리에서 1.6칸(악센트 2.4칸) 안)
             hx = rep[0] + head_w_.get(eid0, il) / 2.0
             above = cy < min(hp[1] for hp in heads_)
             articulations.append({"elem_id": eid0, "kind": kind, "above": above,

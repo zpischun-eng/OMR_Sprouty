@@ -141,6 +141,27 @@ def _is_head_ink(gray, box, il):
     return False, False
 
 
+def _flag_tip_of(gray, box, heads, il):
+    """[v6.83] 작은 머리 후보(box = x, y, w, h)가 다른 음표 기둥 끝의 꼬리 뭉치인가: 같은 세로 자리(머리 폭 안)에
+    인식된 머리가 2~4.5칸 떨어져 있고 그 사이를 기둥이 잇는다."""
+    H, W = gray.shape[:2]
+    gx, gy, gw, gh = box
+    gcx, gcy = gx + gw / 2.0, gy + gh / 2.0
+    for hx, hy, hw, hh, _sh in heads:
+        if not (hx - 0.6 * il <= gcx <= hx + hw + 1.0 * il):
+            continue
+        hcy = hy + hh / 2.0
+        if not (2.0 * il <= abs(gcy - hcy) <= 4.5 * il):
+            continue
+        ya, yb = int(min(hcy, gcy) + 0.6 * il), int(max(hcy, gcy) - 0.3 * il)
+        if yb - ya < 3:
+            continue
+        for c in range(int(hx - 2), int(hx + hw + 3)):
+            if 0 <= c < W and (gray[max(0, ya):min(H, yb), c] < 140).mean() > 0.85:
+                return True
+    return False
+
+
 def find_unrecognized(img_bgr, omr_path, staff_groups, score, scale=1.0):
     """반환: [{"kind": "head"|"dot"|"other", "box": (x0,y0,x1,y1), "line", "staff_no", "il",
     "hollow": bool}] — Audiveris 이미지 좌표."""
@@ -155,9 +176,14 @@ def find_unrecognized(img_bgr, omr_path, staff_groups, score, scale=1.0):
     if small_omr:
         try:
             _b2, _s2, heads2 = _omr_boxes(small_omr, getattr(score, "_omr_small_sheet", 1))
+            _gs = _gray(img_bgr, scale)
+            _ils = [(g[4] - g[0]) / 4.0 for gs in staff_groups.values() for g in gs]
+            _il = float(np.median(_ils)) if _ils else 20.0
             for hx, hy, hw, hh, shape in heads2:
                 if "SMALL" not in shape:
                     continue
+                if _flag_tip_of(_gs, (hx, hy, hw, hh), omr_heads, _il):
+                    continue                          # [v6.83] 보통 음표 꼬리 끝(음악사 19·21마디의 가짜 꾸밈음)
                 if any(abs(hx + hw / 2 - (x + w / 2)) < 0.6 * max(w, hw) and abs(hy + hh / 2 - (y + h / 2)) < 0.6 * max(h, hh)
                        for x, y, w, h, _sh in omr_heads):
                     continue
@@ -4184,6 +4210,171 @@ def wedges_from_omr(score, omr_path, staff_groups, sheet=1):
         score.hairpins.append(Hairpin(start=a, stop=c, kind=kind, auto=True, x1=x, x2=x + w, y=cy, h=h))
         out.append(f"Audiveris가 읽고도 내보내지 않은 {'크레셴도' if kind == 'cresc' else '디크레셴도'} 쐐기를 넣었습니다")
     return out
+
+
+def dot_offsets_from_omr(score, omr_path, sheet=1):
+    """[v6.83] 점음표의 점 가로 자리를 원본(.omr의 AUGMENTATION_DOT)에서 가져와 e.dot_dx(머리 가운데 → 점 가운데,
+    원본 화소)로 적는다. 편집 악보가 점을 머리에 붙여 그려 원본과 어긋나 보였다(그대를 사랑해: 점 34곳)."""
+    if not omr_path:
+        return 0
+    try:
+        root = _sheet_root(omr_path, sheet)
+    except Exception:
+        return 0
+    dots = []
+    for el in root.iter():
+        if el.get("shape") != "AUGMENTATION_DOT":
+            continue
+        b = el.find("bounds")
+        if b is None:
+            continue
+        dots.append((float(b.get("x")) + float(b.get("w")) / 2.0, float(b.get("y")) + float(b.get("h")) / 2.0))
+    if not dots:
+        return 0
+    n = 0
+    for m in score.measures:
+        for e in m.elements:
+            if not e.dotted or not e.src_bbox or e.kind != "note":
+                continue
+            x, y, w, h = e.src_bbox
+            il = h / 0.95 if h else 20.0
+            hx, hy = x + w / 2.0, y + h / 2.0
+            c = [(dx, dy) for dx, dy in dots if x + w <= dx <= x + w + 2.2 * il and abs(dy - hy) <= 0.85 * il]
+            if c:
+                dx, _dy = min(c, key=lambda t: t[0])
+                e.dot_dx = dx - hx
+                n += 1
+    return n
+
+
+def staccato_from_omr(score, omr_path, staff_groups, sheet=1):
+    """[v6.83] Audiveris가 스타카토 점을 찾았지만 어느 화음에도 잇지 않아 MusicXML에서 빠진 것을 붙인다
+    (노래로 배우는 음악사 3쪽 '요술피리': 마름모 리듬 성부 위의 점 30여 개). 점 바로 위·아래(0.3~1.5칸)에
+    같은 세로 자리(머리 폭 안)의 음표 머리가 있으면 그 음에 붙인다. 이미 스타카토가 있는 음은 건너뛴다."""
+    if not omr_path:
+        return []
+    try:
+        root = _sheet_root(omr_path, sheet)
+    except Exception:
+        return []
+    dots = []
+    for el in root.iter():
+        if el.get("shape") not in ("STACCATO", "STACCATISSIMO", "STACCATISSIMO_BELOW", "STACCATO_BELOW"):
+            continue
+        b = el.find("bounds")
+        if b is None or float(el.get("grade") or 0) < 0.7:
+            continue
+        kind = "staccato" if el.get("shape").startswith("STACCATO") else "staccatissimo"
+        dots.append((float(b.get("x")) + float(b.get("w")) / 2.0, float(b.get("y")) + float(b.get("h")) / 2.0, kind))
+    if not dots:
+        return []
+    notes = [(e, e.src_bbox) for m in score.measures for e in m.elements
+             if e.kind == "note" and e.src_bbox and not e.is_grace]
+    ils = [(g[4] - g[0]) / 4.0 for gs in (staff_groups or {}).values() for g in gs]
+    il = float(np.median(ils)) if ils else 20.0
+    done = 0
+    for cx, cy, kind in dots:
+        best = None
+        for e, (x, y, w, h) in notes:
+            hx_ = x + w / 2.0
+            if abs(cx - hx_) > 0.6 * il:
+                continue
+            hy = y + h / 2.0
+            gap = abs(cy - hy)
+            # 머리 바로 옆(0.3~1.5칸) 또는 기둥 끝(빔) 너머(4.5칸 안 — 빔 쪽에 찍은 점)
+            if 0.3 * il <= gap <= 4.5 * il:
+                sc_ = abs(cx - hx_) + 0.2 * gap
+                if best is None or sc_ < best[0]:
+                    best = (sc_, e, hx_, hy)
+        if best is None:
+            continue
+        _g, e, hx, hy = best
+        if any(a_.get("kind") in ("staccato", "staccatissimo") for a_ in (e.articulations or [])):
+            continue
+        e.articulations = list(e.articulations or []) + [{"kind": kind, "above": cy < hy, "dx": cx - hx, "dy": cy - hy}]
+        done += 1
+    return [f"Audiveris가 읽고도 음표에 잇지 않은 스타카토 {done}개를 붙였습니다"] if done else []
+
+
+def orphan_rests_from_omr(score, omr_path, staff_groups, sheet=1):
+    """[v6.83] Audiveris가 쉼표로 읽었지만 마디에 넣지 않은 쉼표(MusicXML에 없음)로 모자란 마디를 채운다
+    (노래로 배우는 음악사 3쪽 100·102마디 아래 성부의 8분쉼표). 마디가 '부족'이고, 쉼표 자리가 그 마디 안이며,
+    쉼표 길이만큼 모자란 성부가 하나뿐일 때만 넣는다(넣은 뒤 마디가 맞아야 남긴다)."""
+    from score import editing as ed
+    from score.model import Element
+    if not omr_path:
+        return []
+    try:
+        root = _sheet_root(omr_path, sheet)
+    except Exception:
+        return []
+    base_of = {"EIGHTH_REST": 8, "QUARTER_REST": 4, "16TH_REST": 16, "HALF_REST": 2}
+    rests = []
+    for el in root.iter():
+        sh = el.get("shape")
+        if sh not in base_of:
+            continue
+        b = el.find("bounds")
+        if b is None or float(el.get("grade") or 0) < 0.6:
+            continue
+        rests.append((float(b.get("x")), float(b.get("y")), float(b.get("w")), float(b.get("h")), base_of[sh]))
+    if not rests:
+        return []
+    have = [e.src_bbox for m in score.measures for e in m.elements if e.kind == "rest" and e.src_bbox]
+    st = ed.validate(score)
+    out = []
+    for x, y, w, h, base in rests:
+        if any(abs(x - bx) <= 6 and abs(y - by) <= 6 for bx, by, _w, _h in have):
+            continue
+        cx, cy = x + w / 2.0, y + h / 2.0
+        line = sn = None
+        for sid, grp in (staff_groups or {}).items():
+            for si, ys in enumerate(grp):
+                il_ = (ys[4] - ys[0]) / 4.0
+                if ys[0] - 3.5 * il_ <= cy <= ys[4] + 3.5 * il_:
+                    line, sn = sid, si + 1
+        if line is None:
+            continue
+        m = next((mm for mm in score.measures if mm.system == line and getattr(mm, "_src_bounds", None)
+                  and mm._src_bounds[0] <= cx <= mm._src_bounds[1]), None)
+        if m is None or (st.get(m.number) or ("",))[0] != "under":
+            continue
+        _nums = [mm.number for mm in score.measures]
+        if m.number in (min(_nums), max(_nums)) or m.end_barline in ("double", "final", "repeat_end"):
+            continue          # 못갖춘마디·끝마디·단락 끝은 짧은 게 정상일 수 있다(오 내 사랑 끝마디에 쉼표를 넣어 1마디가 '부족'이 됨)
+        cap = ed._capacity_of(score, m)
+        dur = 4.0 / base
+        voices = {}
+        for e in m.elements:
+            if e.staff_no == sn and not e.is_grace:
+                voices.setdefault(e.voice_no, []).append(e)
+        def _vtot(es):
+            seen, t = set(), 0.0
+            for q in es:
+                if q.chord_group not in (None, -1):
+                    if q.chord_group in seen:
+                        continue
+                    seen.add(q.chord_group)
+                t += q.quarter_length()
+            return t
+        short = [v for v, es in voices.items() if abs(cap - _vtot(es) - dur) < 1e-6]
+        if len(short) != 1:
+            continue
+        v = short[0]
+        el = Element(kind="rest", duration_base=base, dotted=False)
+        el.voice_no, el.staff_no = v, sn
+        el.src_bbox = (x, y, w, h)
+        el.src_x = x
+        pos = sum(1 for e in m.elements if e.src_bbox and e.src_bbox[0] < x)
+        m.elements.insert(pos, el)
+        st2 = ed.validate(score)
+        if (st2.get(m.number) or ("",))[0] in ("ok", "anacrusis", "time_change"):
+            st = st2
+            out.append(m.number)
+        else:
+            m.elements.remove(el)
+    return [f"Audiveris가 읽고도 마디에 넣지 않은 쉼표로 {len(out)}마디를 채웠습니다: " +
+            ", ".join(str(n) for n in out[:8])] if out else []
 
 
 def breath_marks_from_omr(score, omr_path, staff_groups, sheet=1):

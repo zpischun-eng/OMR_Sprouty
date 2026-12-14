@@ -47,15 +47,103 @@ def ink_gray(rgb):
 
 
 def paint_x_heads(gray):
-    """[v4.50] X 머리를 찾아 검은 머리로 칠한 사본과 개수를 돌려준다(없으면 원본 그대로, 0)."""
+    """[v4.50] X 머리를 찾아 검은 머리로 칠한 사본과 개수를 돌려준다(없으면 원본 그대로, 0).
+    [v6.83] 마름모 머리도 타원 머리로 칠한다(꽉 찬 것 → 검은 타원, 속 빈 것 → 빈 타원)."""
+    n = 0
     try:
         from omr_bridge import xheads
         xs, il = xheads.find_x_heads(gray)
         if xs:
-            return xheads.paint_heads(gray, xs, il), len(xs)
+            gray, n = xheads.paint_heads(gray, xs, il), len(xs)
     except Exception:
         pass
-    return gray, 0
+    try:
+        from omr_bridge import dheads
+        ds, il = dheads.find_diamond_heads(gray)
+        if ds:
+            gray, n = dheads.paint_heads(gray, ds, il), n + len(ds)
+    except Exception:
+        pass
+    return gray, n
+
+
+def cut_dangling_bars(gray):
+    """[v6.83] 5선 보표에서 아래로 길게 뻗어 '다른 5선 보표가 아닌 곳'(한 줄 타악기 줄·가사 상자)까지 내려간 세로줄을
+    보표 밑에서 끊는다(인식용 사본만). Audiveris는 그런 줄을 마디줄로 받지 않아 그 줄 전체가 한 마디로 합쳐졌다
+    (Sorry Sorry 1줄: 마디 4개 → 1개, 음표 24개가 사라짐). 반환 (그림, 끊은 수)."""
+    from omr_bridge import dheads, xheads
+    bw = (gray < 160).astype(np.uint8)
+    lt, il = xheads.staff_metrics(bw)
+    if il < 8 or il > 120:
+        return gray, 0
+    st = dheads.staves(bw, il)
+    if not st:
+        return gray, 0
+    vert = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, int(il * 3))))
+    out, n = gray, 0
+    H, W = bw.shape
+    tops = sorted(s_[0] for s_ in st)
+    for s_ in st:
+        y4 = int(round(s_[4]))
+        nxt = [t for t in tops if t > s_[4] + 1]
+        nxt_top = nxt[0] if nxt else H
+        yb = int(y4 + 1.5 * il)
+        if yb >= H:
+            continue
+        cols = np.where(vert[yb] > 0)[0]
+        if not len(cols):
+            continue
+        groups, cur = [], [cols[0]]
+        for c in cols[1:]:
+            if c - cur[-1] <= 1:
+                cur.append(c)
+            else:
+                groups.append(cur)
+                cur = [c]
+        groups.append(cur)
+        for g in groups:
+            x0, x1 = int(g[0]), int(g[-1])
+            if x1 - x0 > 0.5 * il:
+                continue
+            xc = (x0 + x1) // 2
+            if vert[int(s_[0]) + 2:y4, xc].mean() < 0.95:
+                continue                                   # 보표 안(맨 윗줄부터)에서 시작한 세로줄만
+            ya = int(s_[0] - 1.0 * il)
+            if ya >= 0 and bw[ya:int(s_[0] - 0.3 * il), max(0, x0 - 1):x1 + 2].any():
+                continue                                   # 맨 윗줄 위로도 이어지면 기둥(보표 위 음표)
+            # 옆으로 붙은 잉크(음표 머리·꼬리)가 없어야 마디줄 — 오선 줄 자리는 빼고 본다
+            lines_ = cv2.morphologyEx(bw[int(s_[0]) - 2:y4 + 3], cv2.MORPH_OPEN,
+                                      cv2.getStructuringElement(cv2.MORPH_RECT, (max(5, int(il * 2)), 1)))
+            band = bw[int(s_[0]) - 2:y4 + 3] & (1 - lines_)
+            lx0, lx1 = max(0, x0 - int(0.45 * il)), min(W, x1 + int(0.45 * il) + 1)
+            side = band[:, lx0:lx1].copy()
+            side[:, max(0, x0 - 1 - lx0):x1 + 2 - lx0] = 0
+            if side.sum() > 0.6 * il * il * 0.3:
+                continue
+            y = y4
+            while y < H and vert[y, max(0, x0 - 1):x1 + 2].any():
+                y += 1
+            if y - y4 < 2 * il:
+                continue
+            if nxt and y >= nxt_top - 0.6 * il:
+                continue                                   # 다음 5선 보표까지 이어지는 정상 마디줄(큰보표)
+            # 끝이 '한 줄 오선'(길게 가로지르는 줄 하나, 위아래 1·2칸에 다른 오선 줄 없음)에 닿은 것만 끊는다
+            def _hline(yy):
+                if not (0 <= yy < H):
+                    return False
+                r = bw[max(0, yy - 2):yy + 3, max(0, xc - int(4 * il)):min(W, xc + int(4 * il))].any(axis=0)
+                return r.mean() > 0.9
+            hits = [yy for yy in range(int(y - 1.2 * il), y + 3) if _hline(yy)]
+            if not hits:
+                continue
+            ye = hits[0]
+            if sum(_hline(int(ye + k * il)) for k in (-2, -1, 1, 2)) >= 2:
+                continue                                   # 5선 보표의 줄이다
+            if out is gray:
+                out = gray.copy()
+            out[y4 + max(1, lt):y, max(0, x0 - 1):x1 + 2] = 255
+            n += 1
+    return out, n
 
 
 def needs_prep_tag(img_bgr) -> str:
@@ -68,6 +156,11 @@ def needs_prep_tag(img_bgr) -> str:
         g = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY) if img_bgr.ndim == 3 else img_bgr
         if xheads.find_x_heads(g)[0]:
             tag += "+xh2"
+        from omr_bridge import dheads
+        if dheads.find_diamond_heads(g)[0]:
+            tag += "+dh1"                                 # [v6.83] 마름모 머리
+        if cut_dangling_bars(g)[1]:
+            tag += "+cb1"                                 # [v6.83] 늘어진 마디줄 끊기
     except Exception:
         pass
     return tag
@@ -84,7 +177,11 @@ def prepare_for_omr(image_path, work_dir):
         colored = has_color(img)
         g = ink_gray(img) if colored else cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         g, n_x = paint_x_heads(g)                     # [v4.50] X 머리 → 인식용 사본에서만 검은 머리로
-        if not colored and not n_x:
+        try:
+            g, n_cut = cut_dangling_bars(g)           # [v6.83] 보표 밖으로 늘어진 마디줄 끊기
+        except Exception:
+            n_cut = 0
+        if not colored and not n_x and not n_cut:
             return str(image_path)
         out = Path(work_dir) / f"ink_{Path(image_path).stem}.png"
         ok, enc = cv2.imencode(".png", g)

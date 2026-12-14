@@ -383,6 +383,14 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
         _tsx = (getattr(layout, "ts_x", None) or {}).get(m.number)
         if _tsx is not None:
             tx = X(_tsx) + ss * TS_SRC_DX            # [v4.00] 원본 자리
+        # [v6.83] 같은 마디에서 조표도 바뀌면(줄 가운데) 박자표는 새 조표(+제자리표) 뒤에 — 음악사 19마디: ♭♭ 위에 4/4
+        _km = next((k_ for k_ in getattr(layout, "key_marks", []) if k_.get("measure") == m.number), None)
+        if _km is not None and not getattr(m, "first_in_system", False):
+            _pf, _nf = _km.get("prev") or 0, _km["fifths"] or 0
+            _ncan = abs(_pf) if (_pf and (_nf == 0 or (_pf > 0) != (_nf > 0) or abs(_nf) < abs(_pf))) else 0
+            _nacc = _ncan + abs(_nf)
+            if _nacc:
+                tx = max(tx, X(_km["x"]) + (_nacc - 1) * ss * 1.0 + ss * 1.9)
         for sm in sys_members:
             sm_lines = _sysline(sm, F)
             sm_top = sm.staff_top * F
@@ -1574,6 +1582,8 @@ def _draw_element(d, g, layout, F, ss, xoff=0):
 def _head_glyph(e):
     if getattr(e, "head", "") == "x":                 # [v4.50] X표 머리(말붙임·손뼉)
         return {1: "\uE0A7", 2: "\uE0A8"}.get(e.duration_base, "\uE0A9")   # noteheadXWhole/Half/Black
+    if getattr(e, "head", "") == "diamond":           # [v6.83] 마름모 머리
+        return {1: "\uE0D8", 2: "\uE0D9"}.get(e.duration_base, "\uE0DB")   # noteheadDiamondWhole/Half/Black
     if e.duration_base == 1:
         return smufl.GLYPHS["noteheadWhole"]
     if e.duration_base == 2:
@@ -1739,9 +1749,13 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
     if e.dotted:
         # 점은 음표 머리 오른쪽. 머리가 줄 '위'에 있으면(줄 사이 칸이 아니면)
         # 점이 오선에 겹쳐 가리므로, 바로 윗칸으로 살짝 올려 찍는다.
-        _dot(d, x + dot_rx + ss * 0.5, _dot_y(y, sysL, ss, F), ss)
+        _ddx = getattr(e, "dot_dx", None)
+        _dx0 = dot_rx + ss * 0.5
+        if _ddx is not None and ss * 0.3 < _ddx * F < ss * 3.0:
+            _dx0 = max(dot_rx + ss * 0.25, _ddx * F)     # [v6.83] 원본 점 자리(머리 가운데에서)
+        _dot(d, x + _dx0, _dot_y(y, sysL, ss, F), ss)
         if getattr(e, "double_dot", False):               # [v1.10 겹점]
-            _dot(d, x + dot_rx + ss * 1.0, _dot_y(y, sysL, ss, F), ss)
+            _dot(d, x + _dx0 + ss * 0.5, _dot_y(y, sysL, ss, F), ss)
 
     if e.duration_base == 1:                               # 온음표: 기둥 없음
         return

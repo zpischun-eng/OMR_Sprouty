@@ -720,6 +720,8 @@ def _emit_slot(m, s, vnum, staff, n_staves, cap, marks, hp_start, hp_stop, beam_
             _sub(note, "stem", stem)                # 두 성부 이상: 위 성부 위로, 아래 성부 아래로
         if e.kind == "note" and getattr(e, "head", "") == "x":
             _sub(note, "notehead", "x")             # [v4.50] X표 머리(MusicXML 순서: stem 다음, staff 앞)
+        elif e.kind == "note" and getattr(e, "head", "") == "diamond":
+            _sub(note, "notehead", "diamond")       # [v6.83] 마름모 머리
         if n_staves > 1:
             _sub(note, "staff", staff)
         bp = beam_pos.get(id(rep))
