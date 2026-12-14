@@ -656,6 +656,21 @@ def verify_file(path, out_dir, rel_name, progress=None, crops_per_file=10, timeo
         item["measures"] = len(v)
         item["measures_ok"] = sum(1 for s in v.values() if s[0] in GOOD)
         item["bad_measures"] = sorted(k for k, s in v.items() if s[0] not in GOOD)
+        try:                                               # [v7.10] 틀린 마디마다 까닭·후보 분류 코드
+            from omr_bridge import misrec as _mr
+            det = []
+            for m_ in score.measures:
+                st_ = (v.get(m_.number) or ("ok",))[0]
+                if st_ in GOOD:
+                    continue
+                codes_, feat_ = _mr.classify_measure(score, m_, st_)
+                det.append({"measure": m_.number, "status": st_, "diff": feat_["diff"], "cap": feat_["cap"],
+                            "voices": feat_["voices"], "unexplained_heads": feat_["unexplained_heads"],
+                            "codes": codes_, "explain": ed.explain_measure(score, m_, st_)})
+            item["bad_detail"] = det
+            item["song_codes"] = _mr.song_level_codes(det, len(v))
+        except Exception:
+            item["bad_detail"] = []
         item["pages"] = len(pages)
         (out_dir / "pages").mkdir(parents=True, exist_ok=True)
         (out_dir / "crops").mkdir(parents=True, exist_ok=True)
@@ -686,6 +701,12 @@ def verify_file(path, out_dir, rel_name, progress=None, crops_per_file=10, timeo
                 if _imwrite(out_dir / "crops" / name, crop_triptych(pd, masks, b)):
                     b["crop"] = name
             all_blobs += res["blobs"]
+        try:
+            from omr_bridge import misrec as _mr
+            for b_ in all_blobs:
+                b_["codes"] = " ".join(_mr.BLOB_CODES.get(b_.get("type"), [])[:3])
+        except Exception:
+            pass
         item["blobs"] = all_blobs
     except Exception as ex:                                   # 인식 실패·시간 초과·알 수 없는 형식
         item["status"] = "fail"
@@ -839,7 +860,19 @@ def write_reports(out_dir, items, folder="", app_version="", total=None):
         w = csv.DictWriter(f, fieldnames=cols)
         w.writeheader()
         w.writerows(rows)
-    bcols = ["file", "id", "page", "measure", "type", "x", "y", "w", "h", "miss", "extra", "staff_dist", "crop"]
+    # [v7.10] 틀린 마디 목록(까닭·후보 분류 코드) — docs/오인식_분류표.md의 코드
+    cause_counts = {}
+    with open(out_dir / "causes.csv", "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["file", "id", "measure", "status", "diff", "cap", "voices",
+                                          "unexplained_heads", "codes", "song_codes", "explain"], extrasaction="ignore")
+        w.writeheader()
+        for it in items:
+            for d_ in it.get("bad_detail") or []:
+                w.writerow({**d_, "codes": " ".join(d_.get("codes") or []), "file": it["file"], "id": it["id"],
+                            "song_codes": " ".join(it.get("song_codes") or [])})
+                c0 = (d_.get("codes") or ["?"])[0]
+                cause_counts[c0] = cause_counts.get(c0, 0) + 1
+    bcols = ["file", "id", "page", "measure", "type", "codes", "x", "y", "w", "h", "miss", "extra", "staff_dist", "crop"]
     with open(out_dir / "blobs.csv", "w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, fieldnames=bcols, extrasaction="ignore")
         w.writeheader()
@@ -857,6 +890,7 @@ def write_reports(out_dir, items, folder="", app_version="", total=None):
                "avg_measures_ok_pct": round(float(np.mean([r["measures_ok_pct"] for r in ok_rows])), 1)
                if ok_rows else None,
                "type_counts": {t: sum(r[f"n_{t}"] for r in rows) for t in TYPE_ORDER},
+               "cause_counts": dict(sorted(cause_counts.items(), key=lambda kv: -kv[1])),
                "seconds_total": round(sum((it.get("seconds") or 0) for it in items), 1),
                "env": _env_info()}
     with open(out_dir / "summary.json", "w", encoding="utf-8") as f:
@@ -964,7 +998,7 @@ def make_send_zip(out_dir, items, summary, per_type=70, per_file=2, max_mb=14):
     zp = out_dir / f"sprouty_verify_send_{time.strftime('%Y%m%d_%H%M')}.zip"
     budget = max_mb * 1024 * 1024
     with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
-        for name in ("summary.csv", "blobs.csv", "summary.json"):
+        for name in ("summary.csv", "blobs.csv", "summary.json", "causes.csv"):
             if (out_dir / name).exists():
                 z.write(out_dir / name, name)
         fails = [{"file": it["file"], "error": it.get("error"), "trace": it.get("trace")}
