@@ -488,6 +488,10 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         import traceback
         traceback.print_exc()
     header_items = list(ctx.get("header_items") or []) + (_ai["header_items"] if _ai else []) + text_items
+    # [v7.13] 종류(kind)가 빠진 글자 항목이 있으면 그리기에서 죽었다(천재교육 그리운 금강산 — KeyError: 'kind').
+    # 글자 위치가 없는 항목은 버리고, 종류가 없으면 보통 글자로 본다
+    header_items = [dict(it, kind=it.get("kind") or "text") for it in header_items
+                    if isinstance(it, dict) and all(k in it for k in ("x0", "x1", "y", "h"))]
     try:
         header_items = absorb_volta_numbers(score, header_items, ctx.get("staff_groups") or {}, il)   # [v6.72]
     except Exception:

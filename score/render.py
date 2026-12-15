@@ -608,12 +608,12 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
         kw = dict(fill=INK, font=fnt, stroke_width=sw, stroke_fill=INK)
         if any(ch in it["text"] for ch in _TEMPO_GLYPH):
             # [v1.10 빠르기 ♩] 음표가 섞인 줄은 음표만 Bravura 메트로놈 글리프로 그린다
-            ax = {"title": "m", "credit": "r"}.get(it["kind"], "l")
+            ax = {"title": "m", "credit": "r"}.get(it.get("kind"), "l")
             xr = {"m": X((it["x0"] + it["x1"]) / 2), "r": X(it["x1"])}.get(ax, X(it["x0"]))
             _draw_text_with_notes(d, xr, Y(it["y"]), it["text"], it["h"] * F, ax, kw)
-        elif it["kind"] == "title":
+        elif it.get("kind") == "title":
             d.text((X((it["x0"] + it["x1"]) / 2), Y(it["y"])), it["text"], anchor="mm", **kw)
-        elif it["kind"] == "credit":
+        elif it.get("kind") == "credit":
             d.text((X(it["x1"]), Y(it["y"])), it["text"], anchor="rm", **kw)
         else:
             d.text((X(it["x0"]), Y(it["y"])), it["text"], anchor="lm", **kw)

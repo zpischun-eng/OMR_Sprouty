@@ -35,8 +35,30 @@ _SKIP = {"head-chord", "rest-chord", "beam-group", "key", "time-pair", "slur", "
          "ending", "segment"}
 
 
+_ROOT_MEMO = []      # [v7.13] [(열쇠, 루트)] — 한 페이지를 만들며 같은 .omr을 수십 번 읽었다(읽기 전용으로만 쓴다)
+
+
 def _sheet_root(omr_path, sheet=1):
-    """[v2.00] .omr 안의 sheet#N/sheet#N.xml 루트(여러 페이지 책 지원)."""
+    """[v2.00] .omr 안의 sheet#N/sheet#N.xml 루트(여러 페이지 책 지원). [v7.13] 같은 파일·같은 수정 시각이면 다시 쓴다
+    — 돌려받은 트리를 고치지 말 것."""
+    import os as _os
+    try:
+        st_ = _os.stat(omr_path)
+        key = (str(omr_path), int(sheet), st_.st_mtime_ns, st_.st_size)
+    except OSError:
+        key = None
+    if key is not None:
+        for k_, r_ in _ROOT_MEMO:
+            if k_ == key:
+                return r_
+    r_ = _sheet_root_read(omr_path, sheet)
+    if key is not None:
+        _ROOT_MEMO.append((key, r_))
+        del _ROOT_MEMO[:-6]
+    return r_
+
+
+def _sheet_root_read(omr_path, sheet=1):
     with zipfile.ZipFile(omr_path) as z:
         want = f"sheet#{sheet}/sheet#{sheet}.xml"
         names = z.namelist()
@@ -2244,10 +2266,13 @@ def _fix_durations_by_ink_core(score, gray, staff_groups, blobs=None):
                 lv = _beam_at_stem(gray, e, il)
                 nobeam = getattr(e, "beam_group", -1) == -1
                 fs_ = _flag_strokes(gray, e, il) if (e.duration_base == 4 and nobeam) else 0
+                fb_ = _flag_base(gray, e, il) if (nobeam and e.duration_base in (4, 8, 16) and fs_ != 1) else None
                 if e.duration_base == 4 and nobeam and (lv >= 1 or flag_ink(e, il) >= 0.16 or fs_ >= 1):
-                    hv.append((e, 16 if (lv >= 2 or fs_ >= 2) else 8))
+                    hv.append((e, 32 if fb_ == 32 else (16 if (lv >= 2 or fs_ >= 2) else 8)))
                 elif e.duration_base == 8 and (lv >= 2 or (nobeam and _flag_strokes(gray, e, il) >= 2)):
-                    hv.append((e, 16))
+                    hv.append((e, 32 if fb_ == 32 else 16))
+                elif e.duration_base == 16 and nobeam and fb_ == 32:          # [v7.13] 32분을 16분으로
+                    hv.append((e, 32))
             done_c = False
             if 2 <= len(hv) <= 12:
                 # [v6.15] 근거가 있는 음을 한꺼번에 모두 고치는 경우를 먼저(홍보가 7마디: 꼬리 달린 8분음표 8개 중
@@ -2601,7 +2626,16 @@ def _beam_at_stem(gray, e, il):
     return best
 
 
-def _flag_strokes(gray, e, il):
+def _flag_base(gray, e, il):
+    """[v7.13] 꼬리 수로 본 길이: 0 → 4분, 1 → 8분, 2 → 16분, 3 → 32분(None: 모름). 꼬리 셋은 2.3칸 창에 다 들지 않아
+    (기둥도 길어짐) 꼬리가 둘 이상 보이면 2.9칸 창으로 한 번 더 센다(천재교육 Reality·여자의 마음: 32분음표를 4분으로)."""
+    fl = _flag_strokes(gray, e, il)
+    if fl >= 2 and _flag_strokes(gray, e, il, reach=2.9) >= 3:
+        return 32
+    return {0: 4, 1: 8, 2: 16}.get(fl)
+
+
+def _flag_strokes(gray, e, il, reach=2.3):
     """[v4.00] 꼬리 줄 수(빔 없는 음표): 기둥 끝에서 머리 쪽으로 2.3칸, 기둥 오른쪽 세 군데 세로줄의 잉크 토막 수(가운데 값).
     잉크 비율로는 기둥 아래 16분(0.31)과 기둥 위 8분(0.29)이 갈리지 않는다(성가 480번)."""
     st_ = getattr(e, "src_stem", None)
@@ -2611,7 +2645,13 @@ def _flag_strokes(gray, e, il):
     sx, sy0, sy1 = st_
     up = (e.src_bbox[1] + e.src_bbox[3] / 2.0) > (sy0 + sy1) / 2.0
     ty = sy0 if up else sy1
-    ya, yb = (int(ty - 0.2 * il), int(ty + 2.3 * il)) if up else (int(ty - 2.3 * il), int(ty + 0.2 * il))
+    ya, yb = (int(ty - 0.2 * il), int(ty + reach * il)) if up else (int(ty - reach * il), int(ty + 0.2 * il))
+    if reach > 2.3:                                   # 넓힌 창도 머리에는 닿지 않게(머리 가장자리 0.3칸 앞까지)
+        hy0, hy1 = e.src_bbox[1], e.src_bbox[1] + e.src_bbox[3]
+        if up:
+            yb = min(yb, int(hy0 - 0.3 * il))
+        else:
+            ya = max(ya, int(hy1 + 0.3 * il))
     ya, yb = max(0, ya), min(H, yb)
     cnts = []
     for fx in (0.3, 0.45, 0.6):
@@ -2631,7 +2671,7 @@ def _flag_strokes(gray, e, il):
     return sorted(cnts)[len(cnts) // 2] if cnts else 0
 
 
-_REST_GLYPH = {4: "\uE4E5", 8: "\uE4E6", 16: "\uE4E7"}
+_REST_GLYPH = {4: "\uE4E5", 8: "\uE4E6", 16: "\uE4E7", 32: "\uE4E8"}   # [v7.13] 32분쉼표
 
 
 def recover_whole_notes(score, gray, staff_groups, staff_clefs=None, _dbg=None):
@@ -3252,9 +3292,9 @@ def refit_ok_measures(score, blobs, img_bgr, staff_groups, scale=1.0):
                 continue
             ys = grp[e.staff_no - 1]
             il = (ys[4] - ys[0]) / 4.0
-            fl = _flag_strokes(gray, e, il)
-            if fl in (1, 2) and (8 if fl == 1 else 16) > e.duration_base:
-                cand.append((e, 8 if fl == 1 else 16))
+            fb = _flag_base(gray, e, il)                  # [v7.13] 32분까지
+            if fb in (8, 16, 32) and fb > e.duration_base:
+                cand.append((e, fb))
         if not cand:
             continue
         saved = {id(e): (e.voice_no, e.chord_group, e.duration_base) for e in m.elements}
@@ -3315,11 +3355,11 @@ def refit_after_accept(score, m, gray, staff_groups):
         ys = grp[e.staff_no - 1]
         il = (ys[4] - ys[0]) / 4.0
         try:
-            fl = _flag_strokes(gray, e, il)
+            fl = _flag_base(gray, e, il)                  # [v7.13] 32분까지
         except Exception:
             continue
-        if fl in (1, 2) and (8 if fl == 1 else 16) > e.duration_base:
-            cand.append((e, 8 if fl == 1 else 16))
+        if fl in (8, 16, 32) and fl > e.duration_base:
+            cand.append((e, fl))
     if not cand:
         return 0
     saved = [(e, e.duration_base) for e, _b in cand]
@@ -3597,7 +3637,7 @@ def recount_flags_ok(score, gray, staff_groups):
         grp = (staff_groups or {}).get(m.system) or []
         cand, n_seen = [], 0
         for e in m.elements:
-            if e.kind != "note" or e.is_grace or e.duration_base not in (4, 8, 16) or e.dotted or not e.src_bbox \
+            if e.kind != "note" or e.is_grace or e.duration_base not in (4, 8, 16, 32) or e.dotted or not e.src_bbox \
                     or e.staff_no - 1 >= len(grp) or getattr(e, "chord_group", -1) not in (-1, None) \
                     or (e.beam_group is not None and e.beam_group >= 0) or getattr(e, "in_triplet", False):
                 continue
@@ -3607,13 +3647,15 @@ def recount_flags_ok(score, gray, staff_groups):
                 if _beam_at_stem(gray, e, il):
                     continue
                 fl = _flag_strokes(gray, e, il)
+                if fl >= 2 and _flag_base(gray, e, il) == 32:
+                    fl = 3
             elif getattr(e, "stem_dir_img", None) in ("up", "down"):      # 자동으로 넣은 음(기둥 자리 모름)
                 x_, y_, w_, h_ = e.src_bbox
                 fl = _blob_flag_strokes(gray, (x_, y_, x_ + w_, y_ + h_), e.stem_dir_img, il)
             else:
                 continue
             n_seen += 1
-            base = {0: 4, 1: 8, 2: 16}.get(fl)
+            base = {0: 4, 1: 8, 2: 16, 3: 32}.get(fl)
             if base is not None and base != e.duration_base:
                 cand.append((e, base))
         if len(cand) < 2 or any(b == 4 for _e, b in cand):
@@ -3621,9 +3663,20 @@ def recount_flags_ok(score, gray, staff_groups):
         saved = [(e, e.duration_base) for e, _b in cand]
         for e, b in cand:
             e.duration_base = b
+        n_el = list(m.elements)
+        # [v7.13] 고쳤더니 모자라면 함께 놓친 쉼표(32분 꼬리 음 둘레의 32분·16분쉼표)를 원본에서 찾아 본다
+        for _k in range(3):
+            if (ed.validate(score).get(m.number) or ("",))[0] != "under":
+                break
+            try:
+                if not recover_rests(score, gray, staff_groups, only=m.number):
+                    break
+            except Exception:
+                break
         if (ed.validate(score).get(m.number) or ("",))[0] in good:
             out.append(m.number)
         else:
+            m.elements[:] = n_el
             for e, b in saved:
                 e.duration_base = b
     return [f"꼬리 수를 원본에서 다시 세어 음표 길이를 고쳤습니다: {', '.join(str(n) for n in out)}마디"] if out else []

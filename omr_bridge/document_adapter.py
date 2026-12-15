@@ -141,18 +141,16 @@ def _cache_key(image_path: str) -> str:
     import hashlib
     from omr_bridge import ocr_data
     h = hashlib.sha1((CACHE_VERSION + ocr_data.cache_tag()).encode("utf-8"))   # [v3.20] 글자 인식 켜면 새로
+    hf = hashlib.sha1()                                    # [v7.13] 그림 파일 자체의 지문(전처리 표시 보관용)
     with open(image_path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
+            hf.update(chunk)
     # [v3.80] 색 있는 그림은 인식 전처리(색 잉크 → 검정)가 바뀌었으므로 예전 결과를 다시 쓰지 않는다
     # (흑백 그림의 캐시·함께 넣은 데모 캐시는 그대로 유효)
     try:
-        import cv2
-        import numpy as np
-        from omr_bridge.ink_prep import needs_prep_tag
-        img = cv2.imdecode(np.fromfile(image_path, np.uint8), cv2.IMREAD_COLOR)
-        if img is not None:
-            h.update(needs_prep_tag(img).encode("ascii"))     # [v4.50] X 머리가 있으면 '+xh1'
+        from omr_bridge.ink_prep import cached_prep_tag
+        h.update(cached_prep_tag(image_path, hf.hexdigest(), _user_cache_root()).encode("ascii"))
     except Exception:
         pass
     return h.hexdigest()[:24]

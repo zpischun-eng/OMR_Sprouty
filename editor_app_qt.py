@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "7.12"
+APP_VERSION = "7.13"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -4844,9 +4844,9 @@ class ScoreEditorWindow(QMainWindow):
             t = it.get("text", "").strip()
             if not t:
                 continue
-            if it["kind"] == "title":
+            if it.get("kind") == "title":
                 meta["title"] = t
-            elif it["kind"] == "credit":
+            elif it.get("kind") == "credit":
                 meta["credit"] = (meta["credit"] + " / " + t) if meta.get("credit") else t
                 for part in re.split(r"[/,·]", t):
                     if "작사" in part or "작시" in part:
@@ -4857,7 +4857,7 @@ class ScoreEditorWindow(QMainWindow):
                         meta["translator"] = re.sub(r"역사|번역", "", part).strip()
                     elif "편곡" in part:
                         meta["arranger"] = part.replace("편곡", "").strip()
-            elif it["kind"] == "tempo":
+            elif it.get("kind") == "tempo":
                 meta["tempo"] = t
         self.score.meta = meta
 
@@ -4868,14 +4868,14 @@ class ScoreEditorWindow(QMainWindow):
         if self.score is None or not self.by_sys:
             self._set_status("먼저 악보 이미지를 열어 주세요")
             return
-        titles = [it for it in self.header_items if it["kind"] == "title"]
-        credits = sorted([it for it in self.header_items if it["kind"] == "credit"], key=lambda it: it["y"])
-        tempos = [it for it in self.header_items if it["kind"] == "tempo"]
+        titles = [it for it in self.header_items if it.get("kind") == "title"]
+        credits = sorted([it for it in self.header_items if it.get("kind") == "credit"], key=lambda it: it["y"])
+        tempos = [it for it in self.header_items if it.get("kind") == "tempo"]
         meter = (self.score.beats, self.score.beat_type)
         dlg = SongInfoDialog(self, title=titles[0]["text"] if titles else "",
                              credit=" / ".join(it["text"] for it in credits),
                              tempo=tempos[0]["text"] if tempos else "", meter=meter,
-                             ai_kinds={it["kind"] for it in self.header_items if it.get("src") == "ai"},
+                             ai_kinds={it.get("kind") for it in self.header_items if it.get("src") == "ai"},
                              lyric_font=(getattr(self.score, "engrave", None) or {}).get("lyric_font_user", "auto"),
                              lyric_font_auto=(getattr(self.score, "engrave", None) or {}).get("lyric_font"))
         if dlg.exec() != QDialog.Accepted:
@@ -4904,7 +4904,7 @@ class ScoreEditorWindow(QMainWindow):
                                   x1=x_left + (x_right - x_left) * 0.75, y=top - 6.5 * il, h=3.4 * il),
                     "credit": dict(kind="credit", x0=x_right - 8 * il, x1=x_right, y=top - 4.2 * il, h=1.8 * il),
                     "tempo": dict(kind="tempo", x0=x_left, x1=x_left + 8 * il, y=top - 3.2 * il, h=2.0 * il)}
-        others = [it for it in self.header_items if it["kind"] not in ("title", "credit", "tempo")]
+        others = [it for it in self.header_items if it.get("kind") not in ("title", "credit", "tempo")]
         new_items = []
         # 제목
         if title:

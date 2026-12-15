@@ -162,6 +162,67 @@ def cut_dangling_bars(gray):
     return out, n
 
 
+# [v7.13] 전처리 표시(needs_prep_tag)를 그림 파일 지문별로 보관한다 — 표시를 구하려면 X·마름모 머리와 늘어진 마디줄을
+# 찾아야 해서(페이지당 2~4초) 이미 인식해 둔 곡을 다시 열 때도 그만큼 걸렸다. needs_prep_tag의 판단 방법을 바꾸면
+# PREP_TAG_VERSION을 올릴 것(안 올리면 예전 판단이 그대로 쓰인다).
+PREP_TAG_VERSION = "pt1"
+_TAG_LOCK = None
+_TAG_MEM = None
+
+
+def cached_prep_tag(image_path, file_sha, cache_root) -> str:
+    import json
+    import os
+    import threading
+    global _TAG_LOCK, _TAG_MEM
+    if _TAG_LOCK is None:
+        _TAG_LOCK = threading.Lock()
+    path = os.path.join(str(cache_root), "prep_tags.json")
+    k = PREP_TAG_VERSION + ":" + file_sha
+    with _TAG_LOCK:
+        if _TAG_MEM is None:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    _TAG_MEM = json.load(f)
+            except Exception:
+                _TAG_MEM = {}
+        tag = _TAG_MEM.get(k)
+    img = cv2.imdecode(np.fromfile(image_path, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        return ""
+    if tag is not None:
+        # 표시에 X·마름모가 없으면 편집 모델을 만들 때(mark_score) 다시 찾지 않게 '없음'을 미리 넣어 둔다
+        try:
+            g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            import hashlib
+            key = (g.shape, hashlib.blake2b(np.ascontiguousarray(g[::3, ::3]).tobytes(), digest_size=16).digest())
+            from omr_bridge import dheads, xheads
+            if "+dh" not in tag and not any(k_ == key for k_, _v in dheads._MEMO):
+                dheads._MEMO.append((key, ([], 0.0)))
+                del dheads._MEMO[:-4]
+            if "+xh" not in tag and not any(k_ == key for k_, _v in xheads._MEMO):
+                xheads._MEMO.append((key, ([], 0.0)))
+                del xheads._MEMO[:-4]
+        except Exception:
+            pass
+        return tag
+    tag = needs_prep_tag(img)
+    with _TAG_LOCK:
+        _TAG_MEM[k] = tag
+        if len(_TAG_MEM) > 20000:
+            for old in list(_TAG_MEM)[:5000]:
+                _TAG_MEM.pop(old, None)
+        try:
+            os.makedirs(str(cache_root), exist_ok=True)
+            tmp = path + ".tmp%d" % threading.get_ident()
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(_TAG_MEM, f)
+            os.replace(tmp, path)
+        except Exception:
+            pass
+    return tag
+
+
 def needs_prep_tag(img_bgr) -> str:
     """캐시 열쇠에 더할 표시 — 인식 전처리가 그림을 바꾸는 경우(색 잉크, X 머리)."""
     tag = ""
