@@ -5275,7 +5275,9 @@ def find_hollow_heads(score, gray, staff_groups, barlines, _dbg=None):
                     if h_[3] < 0:
                         continue                       # 구멍(안쪽 윤곽)만
                     hx, hy, hw, hh = cv2.boundingRect(cnts[ci])
-                    if not (0.3 * il <= hw <= 0.95 * il and 0.15 * il <= hh <= 0.75 * il):
+                    # [v7.12] 덧줄이 머리 한가운데를 지나면 덧줄을 걷은 뒤 위아래 구멍이 합쳐져 조금 커진다
+                    # (하얀겨울로간다 3마디: 폭 1.08칸·높이 0.88칸) — 상한을 1.15칸·0.95칸으로
+                    if not (0.3 * il <= hw <= 1.15 * il and 0.15 * il <= hh <= 0.95 * il):
                         continue
                     cx, cy = x0 + hx + hw / 2.0, ya + hy + hh / 2.0
                     if any(abs(cx - (bx + bw / 2.0)) < 0.8 * il for bx, by, bw, bh in boxes):

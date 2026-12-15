@@ -63,6 +63,10 @@ CATALOG = dict([
        "여러 페이지를 읽는 중에는 짧은 첫 마디를 못갖춘마디로 보고, 겹세로줄 뒤 새 단락의 못갖춘마디는 앞 마디가 모자란 만큼을 용량으로",
        "editing.detect_anacrusis(book_pending) · ink_check.fix_durations_by_ink", "6.30·7.00",
        "그대를 사랑해 1마디 · 성가 259 13마디"),
+    _e("A09", "원본 마디 자체가 박자표보다 긺(오인식 아님)",
+       "(원본 표기) 낭송·후렴 등에서 마디줄 없이 6박·8박을 한 마디에 적음 — Audiveris는 제대로 읽음",
+       "아직 자동 처리 없음. 그 마디만 '자유 마디'(실제 길이 = 용량)로 보는 표시가 필요",
+       "—", "7.12", "통일비빔밥 20·24·26마디 · 성가 079 9·10마디", "open"),
     _e("A08", "마디 번호가 한 칸 밀려 박자·조표 바뀜이 앞 마디에 붙음",
        "MusicXML이 첫 못갖춘마디를 0번으로 적음",
        "0부터 시작하면 하나씩 민다", "merge._shift0", "6.72", "성가 030 17마디"),
@@ -114,8 +118,8 @@ CATALOG = dict([
        "ink_check.find_unrecognized · make_suggestions · auto_apply", "1.41·2.11", "여러 곡", "brush"),
     _e("N04", "덧줄에 걸친 2분음표를 머리·기둥째 놓침",
        ".omr에도 머리·기둥이 없음",
-       "'부족'한 마디에서 속 빈 머리 + 기둥을 원본에서 찾는다",
-       "ink_check.find_hollow_heads", "4.70", "성가 400 끝 마디"),
+       "'부족'한 마디에서 속 빈 머리 + 기둥을 원본에서 찾는다. 덧줄이 머리 한가운데를 지나면 구멍이 커지므로 크기 상한을 넓힘",
+       "ink_check.find_hollow_heads", "4.70·7.12", "성가 400 끝 마디 · 하얀겨울로간다 3마디"),
     _e("N05", "온음표(낭송음·줄 끝)를 놓침",
        "붙임줄로 이은 온음표를 내보내지 않음",
        "마디 안 넓은 빈 자리의 온음표 머리를 원본에서 찾아 넣는다",
@@ -415,6 +419,18 @@ def classify_measure(score, m, status=None):
         add("D06")
     if uh:
         add("N03")
+    # [v7.12] 원본 마디 자체가 긴 경우: 마디의 원본 폭이 이 곡 마디 폭의 가운데 값보다 1.6배 넘게 넓고, 모든 성부가
+    # 같은 양만큼 넘치며, 읽지 못한 머리가 없다(통일비빔밥 20마디 6박 / 3박, 성가 079 9마디 8박 / 4박)
+    try:
+        ws = sorted(b[1] - b[0] for b in (getattr(q, "_src_bounds", None) for q in score.measures)
+                    if b and b[1] < 10 ** 8)
+        bd = getattr(m, "_src_bounds", None)
+        if status == "over" and not uh and ws and bd and bd[1] < 10 ** 8 \
+                and (bd[1] - bd[0]) > 1.6 * ws[len(ws) // 2] \
+                and max(pool.values()) - min(pool.values()) < 0.01:
+            add("A09")
+    except Exception:
+        pass
     if m.number in (min(nums), max(nums)) and status == "under":
         add("A07")
     if over and under and multi:
