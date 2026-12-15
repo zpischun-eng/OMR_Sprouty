@@ -2,7 +2,7 @@
 
 > 광학 악보 인식기 **콩나물지기(OMR_Sprouty)** 의 지금까지 개발 내용과 앞으로의 계획을 한 곳에 정리한 문서입니다.
 > 새 대화(채팅)에서 작업을 이어갈 때 **이 문서와 최신 코드 묶음(OMR_Sprouty_vX.XX.zip)** 을 함께 올리면 됩니다.
-> 기준 버전: **v7.14** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-15
+> 기준 버전: **v7.20** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-15
 
 ---
 
@@ -318,6 +318,10 @@ OMR_Sprouty_v1.00/
 ### v2.02 — 볼타 그리기·배포 zip
 - **볼타 꺾쇠**: 번호 글자가 옛 엔진 기준 크기(ss×2.6×3 ≈ 7칸)로 남아 오선을 덮었다 → 숫자 높이 약 2칸(_font(ss×2.7)). 다리 2칸, 선 굵기 0.1칸, 가로선은 왼쪽 다리에서 시작(마디선 쪽으로 삐져나오지 않게). 높이는 오선 위 4칸(원본과 같게). 줄 첫 마디의 볼타는 음자리표·조표 뒤(첫 음 1.2칸 앞)에서 시작. 오른쪽 다리는 되돌이(:|)로 끝나는 볼타만(마지막 볼타·줄을 넘는 볼타는 열린 끝).
 - **배포 zip 한글 파일명**: 리눅스 `zip` 명령은 파일명을 UTF-8로 넣으면서 'UTF-8 표시(일반 목적 플래그 11번)'를 켜지 않아, Windows가 CP949로 읽어 `OMR_Sprouty_媛쒕컻珥앷큵.md`처럼 깨졌다. 이제 파이썬 `zipfile`로 묶는다(한글 이름에 UTF-8 표시가 자동으로 켜짐). 개발총괄 문서는 소스의 `docs/`에 들어 있다.
+
+### v7.20 — 일괄 검증 시간 기록·이어서/처음부터 선택
+- verify.run_batch: 시계 시간(wall_seconds·wall_text)·started/finished·jobs·files_run·files_resumed·mode·seconds_per_song_median(이번에 새로 돈 곡만) → summary.json·index.html 머리·runs.csv(폴더별 누적, 보내기 zip 포함). seconds_total은 예전처럼 곡별 초의 합(동시 검증이면 실제 시간보다 큼).
+- 같은 버전·정상 결과를 묻지 않고 건너뛰던 것(v3.60부터 '이어서 하기') 때문에 '전체'를 골라도 진행 막대가 52%에서 시작했다는 보고 → count_resumable + 편집기 질문(이어서/처음부터), run_batch(redo=True), 명령줄 --redo. carried_from(완벽해서 뺀) 결과는 '이어서'로 치지 않음.
 
 ### v7.14 — 천재교육 41곡·성가 10곡 고침, E07 원인 확인
 - ink_check._fix_durations_by_ink_core 넘침 단일 후보에 "to_thirtysecond"(꼬리 셋 → 32분) 맨 앞에. _flag_base 넓은 창 2.9 → 3.3칸(머리 0.3칸 앞에서 멈춤) — 오선 안 꼬리를 둘로 세던 것. 여자의 마음 34마디 모두 맞음, Reality 6·7마디.
@@ -1267,4 +1271,4 @@ QT_QPA_PLATFORM=offscreen python3 ...      # 실행 후 win._loading 이 False �
 
 ## 14. 새 대화 첫 메시지 예시
 
-> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v7.14.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.
+> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v7.20.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.

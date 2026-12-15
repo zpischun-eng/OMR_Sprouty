@@ -758,12 +758,44 @@ def count_perfect(folder, out_dir=None, limit=0):
     return n_ok, n_prev, len(files)
 
 
+def count_resumable(folder, app_version, out_dir=None, limit=0):
+    """[v7.20] 같은 버전으로 이미 끝난(정상) 곡 수 — 이 곡들은 '이어서 하기'에서 건너뛴다.
+    전에는 묻지 않고 건너뛰어, '전체'를 골라도 진행 막대가 반쯤에서 시작했다."""
+    folder = Path(folder)
+    out_dir = Path(out_dir) if out_dir else folder / "_sprouty_verify"
+    n = 0
+    for p in pick_sample(find_scores(folder, out_dir), limit):
+        ip = out_dir / "items" / f"{file_id(p)}.json"
+        if not ip.exists():
+            continue
+        try:
+            with open(ip, encoding="utf-8") as f:
+                old = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if old.get("verify_version") == VERIFY_VERSION and old.get("app_version") == app_version \
+                and old.get("status") == "ok" and not old.get("carried_from"):
+            n += 1
+    return n
+
+
+def _fmt_secs(sec):
+    sec = int(round(sec or 0))
+    h, r = divmod(sec, 3600)
+    m_, s_ = divmod(r, 60)
+    return (f"{h}시간 " if h else "") + (f"{m_}분 " if (h or m_) else "") + f"{s_}초"
+
+
 def run_batch(folder, out_dir=None, limit=0, progress=None, cancelled=None, crops_per_file=10, app_version="",
-              jobs=0, skip_perfect=False):
+              jobs=0, skip_perfect=False, redo=False):
     """폴더를 일괄 검증한다. progress(i, n, 파일 이름, 단계 글) / cancelled() → True면 멈춤.
     끝난 파일은 items/에 저장해 두고 다시 돌릴 때 건너뛴다. 반환: 결과 요약 dict.
     [v6.80] skip_perfect=True면 지난 검증(다른 버전이어도)에서 마디 검산 100%였던 곡은 다시 돌리지 않고 지난 결과를
-    그대로 보고서에 넣는다(carried_from = 그 결과의 버전) — 문제 곡만 빠르게 다시 볼 때."""
+    그대로 보고서에 넣는다(carried_from = 그 결과의 버전) — 문제 곡만 빠르게 다시 볼 때.
+    [v7.20] redo=True면 같은 버전으로 이미 끝난 곡도 처음부터 다시 검증한다(이어서 하지 않음).
+    걸린 시간(실제 시계 시간)·새로 검증한 곡 수·건너뛴 곡 수를 summary.json·보고서·runs.csv에 남긴다."""
+    t_start = time.time()
+    started = time.strftime("%Y-%m-%d %H:%M:%S")
     from omr_bridge import ai_text as _ai
     _ai.no_requests = True          # [v6.00] 일괄 검증은 AI에 새로 묻지 않는다(저장분만) — 수백 곡 비용 방지
     folder = Path(folder)
@@ -785,8 +817,10 @@ def run_batch(folder, out_dir=None, limit=0, progress=None, cancelled=None, crop
             try:
                 with open(ip, encoding="utf-8") as f:
                     old = json.load(f)
-                if old.get("verify_version") == VERIFY_VERSION and old.get("app_version") == app_version \
-                        and old.get("status") == "ok":
+                if not redo and old.get("verify_version") == VERIFY_VERSION \
+                        and old.get("app_version") == app_version and old.get("status") == "ok" \
+                        and not old.get("carried_from"):
+                    old["_resumed"] = True
                     results[i] = old
                 elif skip_perfect and _is_perfect(old):
                     old["carried_from"] = old.get("carried_from") or old.get("app_version") or "?"
@@ -830,12 +864,21 @@ def run_batch(folder, out_dir=None, limit=0, progress=None, cancelled=None, crop
     finally:
         _ar.PARALLEL_JOBS = prev_jobs
     items = [r for r in results if r is not None]
+    run_secs = [it.get("seconds") or 0 for it in items if not it.get("_resumed") and not it.get("carried_from")]
+    n_resumed = sum(1 for it in items if it.pop("_resumed", False))
+    n_carried = sum(1 for it in items if it.get("carried_from"))
+    timing = {"started": started, "finished": time.strftime("%Y-%m-%d %H:%M:%S"),
+              "wall_seconds": round(time.time() - t_start, 1), "jobs": jobs,
+              "files_run": len(items) - n_resumed - n_carried, "files_resumed": n_resumed,
+              "mode": "redo" if redo else ("skip_perfect" if skip_perfect else "all"),
+              "cancelled": bool(cancelled and cancelled()),
+              "seconds_per_song_median": round(float(np.median(run_secs)), 1) if run_secs else None}
     if progress:
         progress(len(items), len(files), "", "보고서 만드는 중")
-    return write_reports(out_dir, items, folder, app_version, total=len(files))
+    return write_reports(out_dir, items, folder, app_version, total=len(files), timing=timing)
 
 
-def write_reports(out_dir, items, folder="", app_version="", total=None):
+def write_reports(out_dir, items, folder="", app_version="", total=None, timing=None):
     out_dir = Path(out_dir)
     rows = []
     for it in items:
@@ -893,12 +936,34 @@ def write_reports(out_dir, items, folder="", app_version="", total=None):
                "cause_counts": dict(sorted(cause_counts.items(), key=lambda kv: -kv[1])),
                "seconds_total": round(sum((it.get("seconds") or 0) for it in items), 1),
                "env": _env_info()}
+    if timing:
+        # [v7.20] 실제로 걸린 시간(동시 검증이면 곡별 초의 합보다 훨씬 짧다)
+        summary.update(timing)
+        summary["wall_text"] = _fmt_secs(timing.get("wall_seconds"))
+        _append_run_log(out_dir, summary)
     with open(out_dir / "summary.json", "w", encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=1)
     _write_html(out_dir, rows, items, summary)
     summary["zip"] = str(make_send_zip(out_dir, items, summary))
     summary["out_dir"] = str(out_dir)
     return summary
+
+
+def _append_run_log(out_dir, s):
+    """[v7.20] 이 폴더에서 돌린 일괄 검증 기록(한 줄씩 쌓임) — 버전·걸린 시간 비교용."""
+    cols = ["started", "finished", "app_version", "mode", "jobs", "files_total", "files_run", "files_resumed",
+            "files_carried", "files_fail", "wall_seconds", "wall_text", "seconds_per_song_median",
+            "avg_measures_ok_pct", "cancelled"]
+    p = Path(out_dir) / "runs.csv"
+    new = not p.exists()
+    try:
+        with open(p, "a", encoding="utf-8-sig" if new else "utf-8", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
+            if new:
+                w.writeheader()
+            w.writerow({c: s.get(c, "") for c in cols})
+    except OSError:
+        pass
 
 
 def _env_info():
@@ -936,6 +1001,12 @@ def _write_html(out_dir, rows, items, summary):
              f"<p>{_h.escape(s['when'])} · 파일 {s['files_done']}개(정상 {s['files_ok']}, 실패 {s['files_fail']}) · "
              f"원본에만 평균 {s['avg_miss_pct']}% · 편집 악보에만 평균 {s['avg_extra_pct']}% · "
              f"마디 검산 통과 평균 {s['avg_measures_ok_pct']}%</p>",
+             (f"<p><b>걸린 시간 {_h.escape(s['wall_text'])}</b> ({_h.escape(s.get('started', ''))} ~ "
+              f"{_h.escape(s.get('finished', '')[11:])}, 동시 {s.get('jobs')}곡) · 새로 검증 {s.get('files_run')}곡"
+              + (f" · 같은 버전으로 이미 끝나 건너뜀 {s['files_resumed']}곡" if s.get("files_resumed") else "")
+              + (f" · 곡당 중간값 {s['seconds_per_song_median']}초" if s.get("seconds_per_song_median") else "")
+              + ("" if not s.get("cancelled") else " · <b>중간에 멈춤</b>") + "</p>"
+              if s.get("wall_text") else ""),
              (f"<p class='k'>지난 검증에서 완벽했던(마디 검산 100%·다른 기호 없음) {s['files_carried']}곡은 다시 돌리지 않고 지난 결과를 그대로 "
               f"넣었습니다(표의 파일 이름 뒤 '지난 결과 v…').</p>" if s.get("files_carried") else ""),
              "<p class='k'>빨강 = 원본에만 있음(빠뜨림) · 파랑 = 편집 악보에만 있음(잘못 읽음·위치 다름) · "
@@ -998,7 +1069,7 @@ def make_send_zip(out_dir, items, summary, per_type=70, per_file=2, max_mb=14):
     zp = out_dir / f"sprouty_verify_send_{time.strftime('%Y%m%d_%H%M')}.zip"
     budget = max_mb * 1024 * 1024
     with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
-        for name in ("summary.csv", "blobs.csv", "summary.json", "causes.csv"):
+        for name in ("summary.csv", "blobs.csv", "summary.json", "causes.csv", "runs.csv"):
             if (out_dir / name).exists():
                 z.write(out_dir / name, name)
         fails = [{"file": it["file"], "error": it.get("error"), "trace": it.get("trace")}
