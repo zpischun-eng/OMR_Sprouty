@@ -393,8 +393,11 @@ def scan_missing_chord_heads(score, gray, staff_groups):
     return out
 
 
-def attach_to_score(score, blobs):
-    """마디 검사용: 각 마디에 {보표: 빠진 머리 수}를 m.unexplained_heads 로 둔다."""
+def attach_to_score(score, blobs, barlines=None):
+    """마디 검사용: 각 마디에 {보표: 빠진 머리 수}를 m.unexplained_heads 로 둔다.
+    [v7.22] 마디선 자리(barlines: 줄마다 마디 오른쪽 끝 x 목록)가 그 줄 마디 수와 맞으면 마디선으로 나눈다 — 전에는
+    '마디 첫 음표'로 나눠, 마디 첫 음을 Audiveris가 통째로 놓치면 그 머리가 앞 마디 것이 되었다(보리밭 5마디 첫
+    점2분음표 → 4마디로 들어가 5마디 '빠진 음표'를 못 채움)."""
     res = {}
     by_line = {}
     for m in score.measures:
@@ -403,13 +406,19 @@ def attach_to_score(score, blobs):
                 (min(e.src_bbox[0] if e.src_bbox else e.src_x for e in m.elements), m))
     for line, lst in by_line.items():
         lst.sort(key=lambda t: t[0])
+        bars = sorted((barlines or {}).get(line) or [])
+        all_m = [m for m in score.measures if m.system == line]
+        use_bars = bool(bars) and len(bars) == len(all_m) and len(all_m) == len(lst)
         for i, (x0, m) in enumerate(lst):
             x1 = lst[i + 1][0] if i + 1 < len(lst) else 10 ** 9
+            if use_bars:
+                lo_ = bars[i - 1] if i > 0 else -10 ** 9
+                hi_ = bars[i] if i + 1 < len(lst) else 10 ** 9
             for b in blobs:
                 if b["line"] != line:
                     continue
                 bx = (b["box"][0] + b["box"][2]) / 2
-                if x0 - b["il"] <= bx < x1 - b["il"]:
+                if (lo_ <= bx < hi_) if use_bars else (x0 - b["il"] <= bx < x1 - b["il"]):
                     b["measure"] = m.number
                     if b["kind"] == "head":
                         key = (m.number, b["staff_no"])
@@ -4166,6 +4175,103 @@ def fill_empty_measures(score, gray, staff_groups):
             if done else [])
 
 
+def promote_heads_under_lyrics(score, blobs, gray, staff_groups):
+    """[v7.22] 가사 글자와 겹친 음표 머리 되살리기(성가 191번 8마디: 덧줄 위 빈 머리 C4를 가사 '에'의 세로획 둘이 꿰뚫어
+    머리·기둥·글자가 한 덩어리가 됨 — Audiveris는 머리도 기둥도 덧줄도 내놓지 않았고, 우리 잉크 확인도 머리 모양이 아니라
+    '기타'로 둠. 16마디의 같은 자리 '는'은 가로획만 지나가 머리가 살아 있어 읽혔다).
+    '부족'하고 한 성부뿐인 마디에서, 머리 크기(폭 1.0~1.7칸·높이 0.8~1.4칸)이고 높이가 오선 칸에 맞고 기둥이 붙어 있으며
+    (오선 밖이면 덧줄도 지나가는) '기타' 잉크 하나를 머리로 바꾼다. 빈 머리인지는 모자란 박으로 정한다(가사 획이 속을
+    메워 잉크로는 가를 수 없다): 모자란 양이 2박 이상이면 빈 머리. 반환: 바꾼 개수."""
+    from score import editing as ed
+    H, W = gray.shape[:2]
+    v = ed.validate(score)
+    mby = {m.number: m for m in score.measures}
+    n = 0
+    # 덧줄이 머리를 가로지르면 덧줄을 지운 자리에서 머리가 위·아래 두 조각이 된다(보리밭 12마디) — 이웃한 '기타' 조각을
+    # 하나로 합쳐 본다(합친 것을 머리로 바꾸면 조각들은 숨긴다)
+    cand = [b for b in (blobs or []) if b.get("kind") in ("other", "text") and b.get("measure") in mby]
+    merged = []
+    used = set()
+    for i, b in enumerate(cand):
+        if i in used:
+            continue
+        grp_ = [b]
+        bx0, by0, bx1, by1 = b["box"]
+        il_ = b.get("il") or 20.0
+        for j in range(i + 1, len(cand)):
+            q = cand[j]
+            if j in used or q.get("measure") != b.get("measure") or q.get("staff_no") != b.get("staff_no"):
+                continue
+            qx0, qy0, qx1, qy1 = q["box"]
+            if qx0 <= bx1 + 0.3 * il_ and qx1 >= bx0 - 0.3 * il_ and qy0 <= by1 + 0.3 * il_ and qy1 >= by0 - 0.3 * il_:
+                grp_.append(q)
+                used.add(j)
+                bx0, by0, bx1, by1 = min(bx0, qx0), min(by0, qy0), max(bx1, qx1), max(by1, qy1)
+        if len(grp_) == 1:
+            merged.append((b, [b]))
+        else:
+            nb = dict(b)
+            nb["box"] = (bx0, by0, bx1, by1)
+            merged.append((nb, grp_))
+    for b, parts in merged:
+        m = mby[b["measure"]]
+        st = v.get(m.number)
+        if not st or st[0] != "under":
+            continue
+        sn = b.get("staff_no", 1)
+        mine = [e for e in m.elements if e.staff_no == sn and not e.is_grace]
+        if len({e.voice_no for e in mine}) > 1:
+            continue
+        grp = (staff_groups or {}).get(m.system)
+        if not grp or sn - 1 >= len(grp):
+            continue
+        ys = grp[sn - 1]
+        il = (ys[4] - ys[0]) / 4.0
+        x0, y0, x1, y1 = b["box"]
+        w, h = x1 - x0, y1 - y0
+        if not (1.0 * il <= w <= 1.7 * il and 0.8 * il <= h <= 1.4 * il):
+            continue
+        cy = (y0 + y1) / 2.0
+        k = (cy - ys[0]) / (il / 2.0)
+        if abs(k - round(k)) > 0.3 or not (ys[0] - 3.5 * il <= cy <= ys[4] + 3.5 * il):
+            continue
+        if any(e.src_bbox and e.src_bbox[0] < x1 and e.src_bbox[0] + e.src_bbox[2] > x0 for e in mine):
+            continue
+        stem = _stem_dir(gray, b["box"], il)
+        if stem is None:
+            continue
+        if cy > ys[4] + 0.6 * il or cy < ys[0] - 0.6 * il:
+            # 덧줄: 머리 쪽 오선 밖 줄 자리마다 머리 양옆으로 삐져나온 가로선
+            out_ = []
+            ly = ys[4] + il if cy > ys[4] else ys[0] - il
+            while (cy > ys[4] and ly <= cy + 0.3 * il) or (cy < ys[0] and ly >= cy - 0.3 * il):
+                out_.append(ly)
+                ly += il if cy > ys[4] else -il
+            ok_l = True
+            for ly in out_:
+                r_ = int(round(ly))
+                if not (0 <= r_ < H):
+                    ok_l = False
+                    break
+                band = gray[max(0, r_ - 2):r_ + 3, int(max(0, x0 - 0.2 * il)):int(min(W, x1 + 0.2 * il))] < 140
+                if band.size == 0 or band.any(axis=0).mean() < 0.8:
+                    ok_l = False
+                    break
+            if not ok_l:
+                continue
+        miss = float(st[2]) - float(st[1])
+        b["kind"] = "head"
+        b["hollow"] = miss >= 2.0 - 1e-6
+        b["small"] = False
+        b["_under_lyric"] = True
+        if len(parts) > 1:
+            for q in parts:
+                q["kind"] = "hidden"
+            blobs.append(b)
+        n += 1
+    return n
+
+
 def recover_dropped_notes(score, blobs, gray, staff_groups, only=None):
     """[v3.90] Audiveris가 박자표를 잘못 읽고(9/8 → 6/8 등) 그 박자에 넘치는 음표를 내보내지 않은 마디를 되살린다.
     (성가 55번: 9/8을 6/8로 읽어 마디마다 뒤의 8분음표 셋이 통째로 빠짐 — 곡 전체 음표의 절반)
@@ -4186,7 +4292,9 @@ def recover_dropped_notes(score, blobs, gray, staff_groups, only=None):
         x0, y0, x1, y1 = box
         cy = (y0 + y1) / 2.0
         xa, xb = int(x1 + 0.1 * il), int(min(W, x1 + 1.3 * il))
-        ya, yb = int(max(0, cy - 0.75 * il)), int(min(H, cy + 0.45 * il))
+        # [v7.22] 줄(덧줄) 위 머리의 점은 위 칸 가운데(머리보다 반 칸 위)에 찍힌다 — 창 위쪽을 0.75칸에서 0.95칸으로
+        # (보리밭 5마디: 덧줄 위 C4 점2분음표의 점 윗변이 0.75칸 창 가장자리에 닿아 '잘린 조각'으로 버려졌다)
+        ya, yb = int(max(0, cy - 0.95 * il)), int(min(H, cy + 0.45 * il))
         if xb - xa < 3 or yb - ya < 3:
             return 0
         reg = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
@@ -4307,6 +4415,16 @@ def recover_dropped_notes(score, blobs, gray, staff_groups, only=None):
                     and b.get("staff_no") == sn
                     and (b["box"][3] - b["box"][1]) >= 0.72 * il      # [v4.00] 납작한 조각(빔·글자 토막)은 머리가 아니다
                     and all(abs((b["box"][0] + b["box"][2]) / 2.0 - x) > 0.9 * il for x in xs_have)]
+            # [v7.22] 같은 머리를 두 길로 찾은 것(Audiveris 머리 + 빈 머리 훑기)은 하나만 — 마디선으로 마디를 정하면서
+            # 둘이 함께 들어와 성가 400번 13마디(끝 마디 2분음표)를 두 개로 넣으려다 실패했다
+            _uniq = []
+            for b in sorted(cand, key=lambda b: (not b.get("from_omr"), b["box"][0])):
+                bcx, bcy = (b["box"][0] + b["box"][2]) / 2.0, (b["box"][1] + b["box"][3]) / 2.0
+                if any(abs(bcx - (q["box"][0] + q["box"][2]) / 2.0) < 0.5 * il
+                       and abs(bcy - (q["box"][1] + q["box"][3]) / 2.0) < 0.4 * il for q in _uniq):
+                    continue
+                _uniq.append(b)
+            cand = _uniq
             if not cand or len(cand) > 7:
                 continue
             cand.sort(key=lambda b: b["box"][0])
@@ -5381,6 +5499,19 @@ def drop_arcs_on_chord_names(score, omr_path, staff_groups, sheet=1):
                         continue
                     ax0 = min(s_.src_bbox[0], t_.src_bbox[0])
                     ax1 = max(s_.src_bbox[0] + s_.src_bbox[2], t_.src_bbox[0] + t_.src_bbox[2])
+                    # 그 작은 이음줄로 만든 호만 — 곡선 점이 그 자리(1칸 안)를 지나야 한다. 같은 음 사이 머리 아래의
+                    # 진짜 붙임줄까지 지운 적이 있다(너에게 6곳 — 코드 이름 아래 x 범위만 보고 지움)
+                    cur = list(getattr(a, "src_curve", None) or ())
+                    if cur and not isinstance(cur[0], (tuple, list)):
+                        cur = list(zip(cur[0::2], cur[1::2]))      # (x0, y0, x1, y1, …) 펼친 꼴
+                    if cur:
+                        hit_ = any(x - 0.5 * il <= px <= x + w + 0.5 * il and abs(py - cy) <= 1.0 * il
+                                   for px, py in cur)
+                    else:
+                        hy_ = min(s_.src_bbox[1], t_.src_bbox[1])
+                        hit_ = bool(getattr(a, "above", True)) and cy < hy_ - 1.5 * il
+                    if not hit_ or ax1 - ax0 > 6 * il or abs(s_.src_bbox[1] - t_.src_bbox[1]) > 3 * il:
+                        continue                    # 긴 호·줄을 넘는 호(너에게: 줄 끝 → 다음 줄 첫 음)는 대상이 아니다
                     if ax0 - 0.5 * il <= cx <= ax1 + 0.5 * il and (s_ is e or t_ is e or s_ in m.elements):
                         score.arcs.remove(a)
                         if a.kind == "tie":

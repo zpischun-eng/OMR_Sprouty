@@ -241,7 +241,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                 return any(b_.get("line") == ln and b_.get("staff_no") == sn and
                            bb[0] - 0.8 * il_ <= cx_ <= bb[0] + bb[2] + 0.8 * il_ for ln, sn, bb in _gkb)
             blobs = [b_ for b_ in blobs if not _in_gugak(b_)]
-        ik.attach_to_score(score, blobs)
+        ik.attach_to_score(score, blobs, ctx.get("barlines"))
         score.ink_blobs = blobs
         try:
             ik.fix_tail_double_dots(score, blobs, ik._gray(img, up))                    # [v6.71]
@@ -373,6 +373,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         try:                                   # [v7.14] 길이 고치기가 끝난 뒤 아직 '부족'한 마디에 남은 머리를 한 번 더
             # (성가 002 12마디: 빠진 2분음표를 처음 넣어 볼 때는 앞 8분음표가 아직 4분으로 읽혀 있어 모자란 양이 맞지 않았다)
             notes += ik.recover_dropped_notes(score, blobs, ik._gray(img, up), groups)
+            if ik.promote_heads_under_lyrics(score, blobs, ik._gray(img, up), groups):   # [v7.22] 가사와 겹친 머리
+                notes += ik.recover_dropped_notes(score, blobs, ik._gray(img, up), groups)
         except Exception:
             import traceback
             traceback.print_exc()

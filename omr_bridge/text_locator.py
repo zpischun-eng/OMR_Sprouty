@@ -328,24 +328,44 @@ def _place_chords(work, band, chords, sp, drop_small):
     dp = [[INF] * (n + 1) for _ in range(k + 1)]
     back = [[0] * (n + 1) for _ in range(k + 1)]
     dp[0][0] = 0.0
-    for j in range(1, k + 1):
-        expect = _glyph_len(chords[j - 1]) * unit
-        for e in range(j, n - (k - j) + 1):
-            for s in range(j - 1, e):
-                if dp[j - 1][s] == INF:
-                    continue
-                cost = abs((pre[e] - pre[s]) - expect) / unit
-                if s > 0:
-                    cost -= 3.0 * gaps[s - 1] / unit
-                if dp[j - 1][s] + cost < dp[j][e]:
-                    dp[j][e], back[j][e] = dp[j - 1][s] + cost, s
+    # [v7.22] 코드 사이·앞뒤에 낀 다른 글자(셈여림 mp·f 등 — 보리밭: 줄마다 첫 코드 앞 'mp'·'f'가 같은 글자 줄에 있어
+    # 첫 코드와 한 덩어리로 묶여 줄 전체가 '자리를 못 찾음'이 됨)는 건너뛸 수 있게 한다. 건너뛴 조각은 back에 -1-s로 적는다.
+    SKIP = 4.0
+    for j in range(0, k + 1):
+        expect = _glyph_len(chords[j - 1]) * unit if j > 0 else 0.0
+        for e in range(j, n + 1):
+            if j > 0:
+                for s in range(j - 1, e):
+                    if dp[j - 1][s] == INF:
+                        continue
+                    span_ = segs[e - 1][1] - segs[s][0] + 1
+                    if not (0.5 <= span_ / max(1e-6, expect) <= 1.8):
+                        continue                    # 아래 맞춤 검사에 어차피 떨어질 묶음 — 대신 건너뛰기로
+                    cost = abs((pre[e] - pre[s]) - expect) / unit
+                    if s > 0:
+                        cost -= 3.0 * gaps[s - 1] / unit
+                    if dp[j - 1][s] + cost < dp[j][e]:
+                        dp[j][e], back[j][e] = dp[j - 1][s] + cost, s
+            if e > 0 and dp[j][e - 1] != INF:
+                # 조각 e-1을 어느 코드에도 넣지 않는다(코드 경계에서만)
+                c_ = dp[j][e - 1] + SKIP + 0.5 * widths[e - 1] / unit
+                if c_ < dp[j][e]:
+                    dp[j][e], back[j][e] = c_, -1 - (e - 1)
     if dp[k][n] == INF:
         return [], ST_MISMATCH
-    cuts, e = [], n
-    for j in range(k, 0, -1):
+    cuts, e, j = [], n, k
+    while e > 0 and j >= 0:
         s = back[j][e]
+        if s < 0:                                   # 건너뛴 조각
+            e -= 1
+            continue
+        if j == 0:
+            break
         cuts.append((s, e))
         e = s
+        j -= 1
+    if len(cuts) != k:
+        return [], ST_MISMATCH
     cuts.reverse()
     boxes = [_box(work, a, b, segs[s][0], segs[e - 1][1]) for s, e in cuts]
     ok = all(0.5 <= (bx[2] - bx[0] + 1) / (_glyph_len(c) * unit) <= 1.8 for bx, c in zip(boxes, chords))
@@ -368,6 +388,7 @@ def locate(gray, ctx, data, il, known_boxes=()):
     """AI 응답(data)의 가사·코드를 그림에서 찾는다.
     반환: (가사 토큰들, 코드 글자들, 줄 기록들[{line, staff, kind, status, n_found, n_ai, texts, band}])."""
     ink = (gray < 160).astype(np.uint8)
+    ink_raw = ink.copy()
     for (x0, y0, x1, y1) in known_boxes:                      # 이미 아는 셈여림 글자(p, mf …)는 가사·코드가 아니다
         ink[int(max(0, y0)):int(y1) + 1, int(max(0, x0)):int(x1) + 1] = 0
     H, W = ink.shape
@@ -376,6 +397,9 @@ def locate(gray, ctx, data, il, known_boxes=()):
         return [], [], []
     sp_all = float(np.median([s["sp"] for s in staves]))
     txt = text_only(ink, sp_all)
+    # [v7.22] 코드 자리는 셈여림 상자를 지우지 않은 그림으로 찾는다 — Audiveris 셈여림 상자가 옆 코드 글자까지 덮는 일이
+    # 있다(보리밭 3·5번째 줄: 'f' 상자가 'B♭'의 B까지 덮어 코드가 한 칸씩 밀림). 코드 사이에 낀 셈여림은 건너뛴다.
+    txt_ch = text_only(ink_raw, sp_all) if known_boxes else txt
     # AI 응답을 보표 순서로 편다. 줄(시스템) 수·보표 수가 다르면 맞는 줄만 쓴다.
     by_line = {}
     lines = sorted({s["line"] for s in staves})
@@ -439,7 +463,8 @@ def locate(gray, ctx, data, il, known_boxes=()):
         # ---- 코드: 보표 위 가장 가까운 글자 줄
         chords = [str(c).strip() for c in (d.get("chords") or []) if str(c).strip()]
         if chords:
-            cw = work.copy()
+            cw = np.zeros_like(ink)
+            cw[:, st["x0"] + 5:x1 - 5] = txt_ch[:, st["x0"] + 5:x1 - 5]
             cw[:, :st["x0"] + int(2.5 * sp)] = 0               # 음자리표 위 마디 번호
             upper = max(prev_text_bot + 1, st["top"] - 7 * sp)
             _drop_lone_commas(cw, int(max(0, upper)), int(st["top"]), sp)      # [v6.74] 숨표(,)
@@ -448,6 +473,21 @@ def locate(gray, ctx, data, il, known_boxes=()):
                 if st["top"] - b > 0.6 * sp and _is_text_band(a, b, sp):
                     band = (a, b)
                     break
+            if band is None:
+                # [v7.22] 셈여림(f의 꼬리)·셋잇단 숫자·rit. 같은 글자가 코드 줄과 위아래로 이어져 글자 줄이 너무 두꺼워진
+                # 경우(보리밭 2~5번째 줄) — 가로 잉크 양이 적은 행을 끊고 다시 찾는다
+                ya_, yb_ = int(max(0, upper)), int(st["top"] - 1)
+                if yb_ > ya_:
+                    prof = cw[ya_:yb_].sum(axis=1).astype(float)
+                    if prof.max() > 0:
+                        for frac in (0.25, 0.15, 0.08):
+                            runs_ = [(ya_ + p0, ya_ + p1) for p0, p1 in _runs(prof > frac * prof.max(), 1)]
+                            for a, b in reversed(runs_):
+                                if st["top"] - b > 0.6 * sp and _is_text_band(a, b, sp):
+                                    band = (a, b)
+                                    break
+                            if band is not None:
+                                break
             if band is None:
                 rows.append(dict(line=st["line"], staff=st["sn"], kind="chords", row=0, status=ST_NOTFOUND,
                                  n_found=0, n_ai=len(chords), texts=chords, band=None))
