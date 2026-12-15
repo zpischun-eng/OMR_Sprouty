@@ -427,7 +427,7 @@ _DIA_TOP = {"G": 38, "F": 26, "C": 32}
 
 def _stem_dir(gray, box, il):
     """원본에서 머리 옆 기둥 방향: 'up'(오른쪽 위로) | 'down'(왼쪽 아래로) | None."""
-    x0, y0, x1, y1 = box
+    x0, y0, x1, y1 = (int(round(v)) for v in box)          # [v7.21] 편집기에서 만든 머리는 실수 좌표
     H, W = gray.shape[:2]
     L = int(il * 2.2)
 
@@ -521,6 +521,54 @@ def read_head_at(gray, x, y, staff_ys, il):
         inner = inner[keep] if keep else inner
     hollow = bool(inner.size) and inner.mean() < 0.5
     return box, hollow
+
+
+def find_head_in_box(gray, box, staff_ys, il, known=()):
+    """[v7.21] 붓으로 칠한 상자 안의 음표 머리 하나를 찾는다(페이지 좌표). 오선 칸(줄·사이)마다 read_head_at으로 읽어
+    폭이 머리 같고(0.9~1.7칸) 이미 인식된 머리(known: (x, y, w, h))와 겹치지 않는 것 중 잉크가 가장 꽉 찬 것.
+    반환 (cx, cy) 또는 None. (보리밭 5·12마디: 덧줄 위 점2분음표를 붓으로 칠하면 '원본 모양 그대로'(꾸밈 모양)만 나와
+    음표로 넣을 길이 없었다)"""
+    x0, y0, x1, y1 = box
+    best = None
+    s0 = int(np.floor((y0 - staff_ys[0]) / (il / 2.0))) - 1
+    s1 = int(np.ceil((y1 - staff_ys[0]) / (il / 2.0))) + 1
+    cx_ = (x0 + x1) / 2.0
+    for s_ in range(s0, s1 + 1):
+        cy = staff_ys[0] + s_ * il / 2.0
+        for xx in (cx_, x0 + 0.6 * il, x1 - 0.6 * il):
+            got = read_head_at(gray, xx, cy, staff_ys, il)
+            if got is None:
+                continue
+            (hx0, hy0, hx1, hy1), hollow = got
+            w = hx1 - hx0
+            if not (0.9 * il <= w <= 1.7 * il) or hx1 < x0 - 0.5 * il or hx0 > x1 + 0.5 * il:
+                continue
+            hcx, hcy = (hx0 + hx1) / 2.0, (hy0 + hy1) / 2.0
+            if any(kx - 2 <= hcx <= kx + kw + 2 and abs(hcy - (ky + kh / 2.0)) <= 0.4 * il for kx, ky, kw, kh in known):
+                continue
+            ring = gray[int(hy0):int(hy1), int(hx0):int(hx1)] < 140
+            fill = float(ring.mean()) if ring.size else 0.0
+            # 빈 머리는 테두리만 잉크 — 테두리 비율로 견준다(꽉 찬 머리 ~0.8, 빈 머리 테두리 ~0.45)
+            score_ = fill if not hollow else min(1.0, fill * 1.6)
+            if score_ < 0.35:
+                continue
+            if best is None or score_ > best[0]:
+                best = (score_, hcx, hcy, hx0, hx1)
+    if best is None:
+        return None
+    # 세로 자리: 고른 머리 폭의 열에서 오선 줄 행을 뺀 잉크 무게중심(반 칸 어긋난 자리도 머리 일부를 덮어 같은 점수가 난다)
+    _s, hcx, hcy, hx0, hx1 = best
+    H = gray.shape[0]
+    ya, yb = int(max(0, hcy - 1.0 * il)), int(min(H, hcy + 1.0 * il))
+    sub = gray[ya:yb, int(hx0 + 0.15 * (hx1 - hx0)):int(hx1 - 0.15 * (hx1 - hx0))] < 140
+    if sub.size:
+        rows = sub.mean(axis=1)
+        rows = np.where(rows > 0.92, 0.0, rows)           # 오선·덧줄 행
+        if rows.sum() > 0:
+            yc = ya + float((rows * np.arange(len(rows))).sum() / rows.sum())
+            k = int(round((yc - staff_ys[0]) / (il / 2.0)))
+            hcy = staff_ys[0] + k * il / 2.0
+    return (hcx, hcy)
 
 
 def make_suggestions(score, blobs, img_bgr, staff_groups, scale=1.0, y_off=0.0):
@@ -696,9 +744,22 @@ def _tail_suggestion(score, m, b, gray, sn, il, step, octave, alter, cap):
     trail = sorted([q for q in (getattr(score, "ink_blobs", None) or []) if q.get("kind") == "head"
                     and q.get("measure") == m.number and q.get("staff_no") == sn and q["box"][0] > last_r]
                    + ([b] if b.get("kind") != "head" else []), key=lambda q: q["box"][0])
+    if not any(q is b for q in trail):
+        # [v7.21] 편집기에서 원본을 읽어 새로 만든 머리(붓·두 번 클릭) — 같은 자리 표시와 바꿔 넣거나 더한다
+        same = [i for i, q in enumerate(trail) if abs(q["box"][0] - x0) <= 0.5 * il and abs(q["box"][1] - y0) <= 0.5 * il]
+        if same:
+            trail[same[0]] = b
+        elif b["box"][0] > last_r:
+            trail = sorted(trail + [b], key=lambda q: q["box"][0])
+    # [v7.21] 끝 음과의 첫 틈: 3.5칸 또는 이 마디 음표 사이 가장 넓은 틈의 1.3배(가사가 넓어 음표 간격이 큰 마디 —
+    # 성가 469번 5마디: 끝 음과 빠진 16분음표 사이 3.9칸, 그 마디 음표 사이 틈 3.4~3.9칸이라 1·3마디와 달리 제안이 없었다)
+    _xs = sorted((e.src_bbox[0], e.src_bbox[0] + e.src_bbox[2]) for e in mine)
+    _gaps = [b_[0] - a_[1] for a_, b_ in zip(_xs, _xs[1:]) if b_[0] - a_[1] > 0]
+    first_lim = max(3.5 * il, 1.3 * max(_gaps)) if _gaps else 3.5 * il
+    first_lim = min(first_lim, 6.0 * il)
     chain, edge = [], last_r
     for q in trail:
-        if q["box"][0] - edge > (3.5 if not chain and not b.get("_refit") else 8.0) * il:   # 머리끼리는 가사 폭만큼 벌어질 수 있다(8칸)
+        if q["box"][0] - edge > (first_lim if not chain and not b.get("_refit") else 8.0 * il):   # 머리끼리는 가사 폭만큼 벌어질 수 있다(8칸)
             break
         chain.append(q)
         edge = max(edge, q["box"][2])
@@ -3441,6 +3502,35 @@ def drop_fermatas_in_lyrics(score, omr_path, sheet, bands):
     return [f"가사 글자를 잘못 읽은 늘임표를 뺐습니다: {', '.join(str(n) for n in out)}마디"] if out else []
 
 
+def drop_articulations_in_lyrics(score, bands):
+    """[v7.21] 가사 줄 안에 놓인 '아래' 악센트·스타카토·테누토·마르카토는 가사 글자 획을 잘못 읽은 것이다(성가 469번
+    12마디: 덧줄 두 개 아래 A3 밑 '사' 글자를 ACCENT로 읽음 — 머리에서 1.9칸이라 v6.83의 '오선 아래 머리 바로 밑' 예외에
+    걸려 남았다). 기호 가운데가 그림에서 찾은 가사 줄 안이면 뗀다."""
+    if not bands:
+        return []
+    out = []
+    for m in score.measures:
+        for e in m.elements:
+            arts = getattr(e, "articulations", None) or []
+            if not arts or not e.src_bbox:
+                continue
+            hx = e.src_bbox[0] + e.src_bbox[2] / 2.0
+            hy = e.src_bbox[1] + e.src_bbox[3] / 2.0
+            keep = []
+            for a in arts:
+                if isinstance(a, dict) and not a.get("above", True) and "dx" in a and "dy" in a \
+                        and a.get("kind") in ("accent", "staccato", "tenuto", "marcato", "staccatissimo"):
+                    ax, ay = hx + float(a["dx"]), hy + float(a["dy"])
+                    if any(x0 <= ax <= x1 and y0 <= ay <= y1 for x0, y0, x1, y1 in bands):
+                        continue
+                keep.append(a)
+            if len(keep) != len(arts):
+                e.articulations = keep
+                if m.number not in out:
+                    out.append(m.number)
+    return [f"가사 글자를 잘못 읽은 악센트·스타카토 등을 뺐습니다: {', '.join(str(n) for n in out)}마디"] if out else []
+
+
 def recover_offstaff_whole_rests(score, gray, staff_groups):
     """[v7.00] 두 성부 마디에서 오선 밖(위·아래)에 그려진 온쉼표(다른 성부가 한 마디 쉬는 표시)를 넣는다 — Audiveris는
     오선 밖의 검은 네모를 쉼표로 읽지 않는다(노래로 배우는 음악사 40마디: 아래 성부 마름모 8분음표 8개, 위 성부
@@ -5247,6 +5337,61 @@ def drop_tiny_slurs(score, omr_path, staff_groups, sheet=1):
             s.slur_start = False
             e.slur_stop = False
             n += 1
+    return n
+
+
+def drop_arcs_on_chord_names(score, omr_path, staff_groups, sheet=1):
+    """[v7.21] 코드 이름 글자의 곡선을 이음줄·붙임줄로 읽은 것 지우기(성가 469번 18마디: 굵은 기울임 'G'의 윗부분을
+    Audiveris가 폭 1.2칸 SLUR_ABOVE 0.51로 읽음 → 같은 높이 G4 두 음 사이라 붙임줄이 되어 코드 이름 위에 작은 호가 그려짐).
+    코드 이름(harmony) 글자 자리 안에 가운데가 있는 폭 1.8칸 미만의 Audiveris 이음줄만 대상 — 그 이음줄이 걸친
+    두 음 사이의 이음줄·붙임줄을 지운다. 지운 개수."""
+    if not omr_path:
+        return 0
+    try:
+        root = _sheet_root(omr_path, sheet)
+    except Exception:
+        return 0
+    small = []
+    for el in root.iter("slur"):
+        b = el.find("bounds")
+        if b is not None:
+            small.append((float(b.get("x")), float(b.get("y")), float(b.get("w")), float(b.get("h"))))
+    if not small:
+        return 0
+    n = 0
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system)
+        for e in m.elements:
+            hm = getattr(e, "harmony", None)
+            if not isinstance(hm, dict) or hm.get("x") is None or hm.get("y") is None or not grp \
+                    or e.staff_no - 1 >= len(grp):
+                continue
+            ys = grp[e.staff_no - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            hx, hy = float(hm["x"]), float(hm["y"])
+            nch = 1 + len(hm.get("kind_text") or "") + (1 if hm.get("alter") else 0) + (2 if hm.get("bass") else 0)
+            for (x, y, w, h) in small:
+                cx, cy = x + w / 2.0, y + h / 2.0
+                if w >= 1.8 * il or abs(cy - hy) > 1.1 * il or not (hx - 1.0 * il <= cx <= hx + (0.9 * nch + 0.2) * il) \
+                        or cy > ys[0]:
+                    continue
+                for a in list(getattr(score, "arcs", None) or []):
+                    s_, t_ = a.start, a.stop
+                    if not s_.src_bbox or not t_.src_bbox:
+                        continue
+                    ax0 = min(s_.src_bbox[0], t_.src_bbox[0])
+                    ax1 = max(s_.src_bbox[0] + s_.src_bbox[2], t_.src_bbox[0] + t_.src_bbox[2])
+                    if ax0 - 0.5 * il <= cx <= ax1 + 0.5 * il and (s_ is e or t_ is e or s_ in m.elements):
+                        score.arcs.remove(a)
+                        if a.kind == "tie":
+                            s_.tie_start = False
+                            t_.tie_stop = False
+                        else:
+                            s_.slur_start = False
+                            t_.slur_stop = False
+                        n += 1
+                        break
+    # 이음줄 객체 없이 붙임줄 표시만 남은 음(같은 음 두 개를 붙임줄로 이은 경우)
     return n
 
 

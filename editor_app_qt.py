@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "7.20"
+APP_VERSION = "7.21"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -5502,6 +5502,7 @@ class ScoreEditorWindow(QMainWindow):
                      # [v6.70] 국악 시김새·낯선 기호
                      "yoseong": "요성(떠는 소리) ∿", "toeseong": "퇴성(흘려 내림) ↘", "chuseong": "추성(밀어 올림) ↗",
                      "orn_shape": "원본 모양 그대로",
+                     "note_orig": "음표 넣기(원본에서 읽기)",          # [v7.21]
                      # [v3.40] 셋잇단음표·박자표
                      "tuplet3": "셋잇단음표 3", "ts:common": "박자표 C (4/4)", "ts:cut": "박자표 ₵ (2/2)",
                      "ts:2/4": "박자표 2/4", "ts:3/4": "박자표 3/4", "ts:4/4": "박자표 4/4", "ts:2/2": "박자표 2/2",
@@ -5522,6 +5523,8 @@ class ScoreEditorWindow(QMainWindow):
             from omr_bridge import brush as _br
             if key in ("rest:1", "rest:2"):
                 return _smufl_icon("\uE4E3" if key == "rest:1" else "\uE4E4", 120)
+            if key == "note_orig":
+                return _smufl_icon("\uE1D5", 120)            # [v7.21] 4분음표 모양
             if key in _br.TEMPLATES:
                 return _smufl_icon(_br.TEMPLATES[key][0], 120)
             if key in _br.OTTAVA:
@@ -5595,6 +5598,7 @@ class ScoreEditorWindow(QMainWindow):
         heads = [(e.src_bbox[0], e.src_bbox[1] - dy, e.src_bbox[2], e.src_bbox[3])
                  for m in meas for e in m.elements if e.kind == "note" and e.src_bbox]
         return {"line": line, "sn": sn, "ys": ys, "il": il, "gray": gray, "dy": dy, "sx": sx, "sy": sy,
+                "ys_page": [v - dy for v in ys],
                 "grp_page": [[v - dy for v in s_] for s_ in grp], "heads": heads, "meas": meas,
                 "strokes_page": [[(x / sx, y / sy - dy) for x, y in s_] for s_ in strokes]}
 
@@ -5660,6 +5664,28 @@ class ScoreEditorWindow(QMainWindow):
         """[v4.10] 주황 점선(읽히지 않은 잉크 자리)을 클릭 — 그 상자를 붓으로 칠한 것처럼 읽어 후보를 보여 준다."""
         if self.score is None or self.layout_obj is None:
             return
+        # [v7.21] 빠진 음표 머리 자리(제안 음표가 있는 곳)를 누르면 붓 기호 후보(트레몰로·트릴…)가 아니라 그 제안 음표를
+        # 고른다 — 편집 악보의 주황 머리를 누른 것과 같다(Enter 넣기 · Delete 무시). 제안이 없는 머리면 원본에서 읽어 넣는다.
+        sx_, sy_ = (getattr(self, "sx", 1.0) or 1.0), (getattr(self, "sy", 1.0) or 1.0)
+        bx0, by0, bx1, by1 = x / sx_, y / sy_, (x + w) / sx_, (y + h) / sy_
+        head = None
+        for b_ in getattr(self.score, "ink_blobs", None) or []:
+            if b_.get("kind") != "head":
+                continue
+            hx0, hy0, hx1, hy1 = b_["box"]
+            if bx0 - 2 <= (hx0 + hx1) / 2.0 <= bx1 + 2 and by0 - 2 <= (hy0 + hy1) / 2.0 <= by1 + 2:
+                head = b_
+                break
+        if head is not None:
+            for g in list(getattr(self.layout_obj, "suggestion_glyphs", None) or []) + list(self.layout_obj.glyphs):
+                sug = getattr(g, "suggestion", None)
+                if sug is not None and (sug.get("blob") is head or tuple(sug["blob"]["box"]) == tuple(head["box"])):
+                    self.on_select(g)
+                    self._set_status(f"빠진 음표: {sug['text']} — Enter로 넣기 · Delete로 무시")
+                    return
+            hx0, hy0, hx1, hy1 = head["box"]
+            self._pick_from_original((hx0 + hx1) / 2.0 * sx_, (hy0 + hy1) / 2.0 * sy_)
+            return
         ip = self.image_panel
         if not ip._brush_on:
             ip.set_brush(True)
@@ -5700,6 +5726,34 @@ class ScoreEditorWindow(QMainWindow):
             cands = cands[:1] + [("chord", 0.0), ("tempo_text", 0.0)] + cands[1:6]   # [v6.60] 빠르기말(Moderato 등)
         else:
             cands = cands[:7] + [("chord", 0.0)]
+        # [v7.21] 칠한 곳에 아직 읽지 않은 음표 머리가 있으면 '음표 넣기'를 맨 앞에 — 전에는 기호 후보만 있어
+        # 빠진 음표(보리밭 5·12마디 덧줄 위 점2분음표)를 칠하면 '원본 모양 그대로'(꾸밈 모양)로 옆 음에 붙었다
+        _hd, _hd_sure = None, False
+        try:
+            # 칠한 곳 안에 '읽지 못한 머리' 표시가 있으면 그 자리가 가장 믿을 만하다
+            gx0, gy0, gx1, gy1 = res["geom"]["box"]
+            _dy = ctx["dy"]
+            for b_ in getattr(self.score, "ink_blobs", None) or []:
+                if b_.get("kind") != "head":
+                    continue
+                hx0, hy0, hx1, hy1 = b_["box"]
+                hcx, hcy = (hx0 + hx1) / 2.0, (hy0 + hy1) / 2.0 - _dy
+                if gx0 - 0.3 * ctx["il"] <= hcx <= gx1 + 0.3 * ctx["il"] and gy0 - 0.3 * ctx["il"] <= hcy <= gy1 + 0.3 * ctx["il"]:
+                    _hd = (hcx, hcy)
+                    _hd_sure = True
+                    break
+            if _hd is None:
+                from omr_bridge import ink_check as _ikh
+                _hd = _ikh.find_head_in_box(ctx["gray"], res["geom"]["box"], ctx["ys_page"], ctx["il"], ctx["heads"])
+        except Exception:
+            _hd = None
+        ctx["head_at"] = _hd
+        if _hd is not None and (_hd_sure or top < 0.8):
+            # 읽지 못한 머리 표시가 있거나 기호 후보가 약하면 맨 앞 — '원본 모양 그대로'(꾸밈 모양)는 뺀다
+            cands = [("note_orig", top + 1.0)] + [c_ for c_ in cands if c_[0] != "orn_shape"][:7]
+            top = top + 1.0
+        elif _hd is not None:
+            cands = cands[:1] + [("note_orig", 0.0)] + cands[1:7]
         items = [(k, self._BRUSH_LABELS[k], self._brush_icon(k),
                   sc_ >= top - 1e-6 and k not in ("chord", "tempo_text"))
                  for k, sc_ in cands]                            # 가능성 높은 것부터
@@ -5725,6 +5779,15 @@ class ScoreEditorWindow(QMainWindow):
         cy_song = cy + dy
         name = self._BRUSH_LABELS.get(key, key)
         target = None
+        if key == "note_orig":
+            # [v7.21] 칠한 곳의 머리를 원본에서 읽어 음표로 넣는다(두 번 클릭 '원본에서 넣기'와 같은 길)
+            hd = ctx.get("head_at")
+            if hd is None:
+                self._set_status("붓: 칠한 곳에서 음표 머리를 찾지 못했습니다")
+                return
+            self.image_panel.clear_brush()
+            self._pick_from_original(hd[0] * ctx["sx"], (hd[1] + dy) * ctx["sy"])
+            return
         if key in ("slur", "tie"):
             poly = geom.get("poly")
             if not poly:

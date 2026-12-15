@@ -2,7 +2,7 @@
 
 > 광학 악보 인식기 **콩나물지기(OMR_Sprouty)** 의 지금까지 개발 내용과 앞으로의 계획을 한 곳에 정리한 문서입니다.
 > 새 대화(채팅)에서 작업을 이어갈 때 **이 문서와 최신 코드 묶음(OMR_Sprouty_vX.XX.zip)** 을 함께 올리면 됩니다.
-> 기준 버전: **v7.20** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-15
+> 기준 버전: **v7.21** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-16
 
 ---
 
@@ -318,6 +318,13 @@ OMR_Sprouty_v1.00/
 ### v2.02 — 볼타 그리기·배포 zip
 - **볼타 꺾쇠**: 번호 글자가 옛 엔진 기준 크기(ss×2.6×3 ≈ 7칸)로 남아 오선을 덮었다 → 숫자 높이 약 2칸(_font(ss×2.7)). 다리 2칸, 선 굵기 0.1칸, 가로선은 왼쪽 다리에서 시작(마디선 쪽으로 삐져나오지 않게). 높이는 오선 위 4칸(원본과 같게). 줄 첫 마디의 볼타는 음자리표·조표 뒤(첫 음 1.2칸 앞)에서 시작. 오른쪽 다리는 되돌이(:|)로 끝나는 볼타만(마지막 볼타·줄을 넘는 볼타는 열린 끝).
 - **배포 zip 한글 파일명**: 리눅스 `zip` 명령은 파일명을 UTF-8로 넣으면서 'UTF-8 표시(일반 목적 플래그 11번)'를 켜지 않아, Windows가 CP949로 읽어 `OMR_Sprouty_媛쒕컻珥앷큵.md`처럼 깨졌다. 이제 파이썬 `zipfile`로 묶는다(한글 이름에 UTF-8 표시가 자동으로 켜짐). 개발총괄 문서는 소스의 `docs/`에 들어 있다.
+
+### v7.21 — 469번·보리밭 수검 고침
+- 편집기 _on_mark_clicked: 누른 상자 안에 ink_blobs 'head'가 있으면 layout.suggestion_glyphs에서 그 제안을 골라 on_select(제안 글리프는 glyphs가 아니라 suggestion_glyphs에 있음), 제안이 없으면 _pick_from_original.
+- 붓 후보 "note_orig"(음표 넣기): 칠한 상자 안 head 표시 → 그 자리, 없으면 ink_check.find_head_in_box(오선 칸마다 read_head_at, 폭 0.9~1.7칸, 인식된 머리 제외, 세로는 잉크 무게중심). 표시가 있거나 기호 후보가 약하면 맨 앞(orn_shape 뺌), 아니면 둘째. 고르면 _pick_from_original.
+- _tail_suggestion: 첫 틈 한도 = max(3.5칸, 마디 음표 사이 최대 틈×1.3, 상한 6칸). 편집기에서 만든 머리(같은 자리 표시와 바꿈). _stem_dir 좌표 정수화.
+- drop_articulations_in_lyrics(가사 줄 안 '아래' 악센트 등), drop_arcs_on_chord_names(코드 이름 자리 안 폭 1.8칸 미만 이음줄) — 분류 M10·S06.
+- 부작용 확인 tb6·tb3: 15 → 14(나무의 노래 23).
 
 ### v7.20 — 일괄 검증 시간 기록·이어서/처음부터 선택
 - verify.run_batch: 시계 시간(wall_seconds·wall_text)·started/finished·jobs·files_run·files_resumed·mode·seconds_per_song_median(이번에 새로 돈 곡만) → summary.json·index.html 머리·runs.csv(폴더별 누적, 보내기 zip 포함). seconds_total은 예전처럼 곡별 초의 합(동시 검증이면 실제 시간보다 큼).
@@ -1271,4 +1278,4 @@ QT_QPA_PLATFORM=offscreen python3 ...      # 실행 후 win._loading 이 False �
 
 ## 14. 새 대화 첫 메시지 예시
 
-> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v7.20.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.
+> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v7.21.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.

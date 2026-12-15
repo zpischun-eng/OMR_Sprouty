@@ -428,6 +428,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             _lb = []
         try:
             notes += ik.drop_fermatas_in_lyrics(score, omr, sheet, _lb)      # [v7.00] 가사 글자를 읽은 늘임표
+            notes += ik.drop_articulations_in_lyrics(score, _lb)              # [v7.21] 가사 글자를 읽은 악센트 등
             _nls = ik.drop_slurs_in_lyrics(score, omr, groups, sheet, _lb)   # [v7.00] 가사 글자를 읽은 이음줄
             if _nls:
                 notes.append(f"가사 글자를 잘못 읽은 이음줄 {_nls}개를 뺐습니다")
@@ -529,6 +530,10 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                                      getattr(score, "_omr_sheet", 1))                 # [v4.54]
         if _n_ts:
             notes.append(f"작은 조각을 이음줄로 잘못 읽은 {_n_ts}곳을 지웠습니다")
+        _n_ch = _ikf.drop_arcs_on_chord_names(score, ctx.get("_omr_path"), ctx.get("staff_groups") or {},
+                                              getattr(score, "_omr_sheet", 1))          # [v7.21]
+        if _n_ch:
+            notes.append(f"코드 이름 글자를 이음줄로 잘못 읽은 {_n_ch}곳을 지웠습니다")
     except Exception:
         pass
     try:                                                   # [v5.00] 한 줄 타악기 오선·장구 네모 칸
