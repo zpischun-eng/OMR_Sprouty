@@ -396,9 +396,13 @@ def _note_error(msg):
         pass
 
 
-def _call(content, max_tokens=8000, timeout=300):
-    body = {"model": model_id(), "max_tokens": max_tokens, "tools": [TOOL],
-            "tool_choice": {"type": "tool", "name": TOOL["name"]},
+def _call(content, max_tokens=8000, timeout=300, tool=None, check=None):
+    """tool/check: [v7.30] 다른 도구(마디 음표 읽기 등)로 같은 요청 길을 쓴다. check(data) → bool(응답 모양 확인)."""
+    tool = tool or TOOL
+    if check is None:
+        check = lambda d: isinstance(d.get("systems"), list)
+    body = {"model": model_id(), "max_tokens": max_tokens, "tools": [tool],
+            "tool_choice": {"type": "tool", "name": tool["name"]},
             "thinking": {"type": "disabled"},
             "messages": [{"role": "user", "content": content}]}
     tried_net = False
@@ -437,9 +441,9 @@ def _call(content, max_tokens=8000, timeout=300):
     _set(availability=AV_READY)
     save_settings(requests=int(settings().get("requests") or 0) + 1)
     for blk in res.get("content") or []:
-        if blk.get("type") == "tool_use" and blk.get("name") == TOOL["name"]:
+        if blk.get("type") == "tool_use" and blk.get("name") == tool["name"]:
             data = blk.get("input") or {}
-            if isinstance(data.get("systems"), list):
+            if check(data):
                 data["schema"] = SCHEMA
                 data["model"] = body["model"]
                 return data

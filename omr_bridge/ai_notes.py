@@ -1,0 +1,384 @@
+"""[v7.30] AI로 한 마디 읽기 — 원본에서 그 마디 그림만 잘라 Claude에게 음표·쉼표 목록을 받고,
+원본 잉크로 하나하나 확인(그 높이·자리에 머리가 정말 있는가)한 뒤 편집 악보에 넣을 마디 내용을 만든다.
+
+쓰임: 가사 글자와 겹친 음표(성가 191번 8마디), 특이한 글꼴처럼 규칙으로 풀기 어려운 마디를 사람이 골라 부른다.
+자동 일괄 검증에는 쓰지 않는다(요청마다 몇 초·비용).
+
+안전장치
+- AI는 음높이를 한 칸씩 틀리기 쉽다 → 예상 자리 ±1칸에서 원본 머리를 찾아 높이를 원본에 맞춘다(그 자리가 비면 '확인 못 함').
+- 이미 인식된 음과 자리·높이가 같으면 그 음(가사·셈여림·원본 상자)을 그대로 쓴다.
+- 마디 박 합이 맞는지·확인 못 한 음이 몇 개인지를 함께 돌려주고, 넣을지는 사람이 정한다(되돌리기 가능).
+
+내부 키(길이 이름 등)와 화면 문구는 분리한다: DUR_KEYS는 요청·응답에만, 화면 문구는 NAMES_KO로만 만든다.
+"""
+import base64
+import copy
+
+import numpy as np
+
+from omr_bridge import ai_text
+from omr_bridge import ink_check as ik
+
+DUR_KEYS = {"whole": 1, "half": 2, "quarter": 4, "eighth": 8, "16th": 16, "32nd": 32}
+NAMES_KO = {1: "온", 2: "2분", 4: "4분", 8: "8분", 16: "16분", 32: "32분"}
+_ACC_KO = {1: "♯", -1: "♭", 0: ""}
+
+TOOL = {
+    "name": "report_measure_notes",
+    "description": "Report every note and rest of the ONE measure shown in the image, left to right.",
+    "input_schema": {
+        "type": "object",
+        "required": ["events"],
+        "properties": {
+            "events": {"type": "array", "items": {
+                "type": "object",
+                "required": ["type", "duration", "x"],
+                "properties": {
+                    "type": {"type": "string", "enum": ["note", "rest"]},
+                    "pitches": {"type": "array", "items": {"type": "string"},
+                                "description": "sounding pitches of this note or chord, e.g. ['C4'], ['F#4','A4'], "
+                                               "['Bb3'] — apply the key signature and accidentals; empty for a rest"},
+                    "duration": {"type": "string", "enum": list(DUR_KEYS)},
+                    "dots": {"type": "integer", "minimum": 0, "maximum": 2},
+                    "tuplet": {"type": ["integer", "null"], "description": "3 for a triplet member, else null"},
+                    "x": {"type": "number", "description": "horizontal centre of the note head (or rest) as a "
+                                                           "fraction of the image width, 0..1"},
+                }}},
+            "uncertain": {"type": "string", "description": "short note on anything you were unsure of"},
+        },
+    },
+}
+
+PROMPT = (
+    "The image is ONE measure cut from a printed sheet-music page (a little of the neighbouring measures and the "
+    "lyrics may show at the edges; ignore anything left of x={xl:.2f} or right of x={xr:.2f}). "
+    "Read only the staff whose lines are in the middle of the image.\n"
+    "Context: clef {clef}, key signature {key}, time signature {ts}; this measure should hold {cap:g} quarter-note "
+    "beats in total. Lyric syllables, chord names and fingering may overlap note heads — they are text, not notes; "
+    "a hollow (white) head crossed by a letter stroke is still a half or whole note.\n"
+    "Report every note and rest of this measure left to right with the report_measure_notes tool. For chords list "
+    "all pitches in one event. Use scientific pitch (C4 = middle C).{hint}"
+)
+
+_CLEF_NAME = {"G": "treble (G)", "F": "bass (F)", "C": "alto (C)"}
+
+
+def _key_name(fifths):
+    if not fifths:
+        return "none (C major / A minor)"
+    return f"{abs(fifths)} {'sharp' if fifths > 0 else 'flat'}{'s' if abs(fifths) > 1 else ''}"
+
+
+def _parse_pitch(p):
+    """'F#4' / 'Bb3' / 'C4' → (step, alter, octave) 또는 None."""
+    p = (p or "").strip().replace("♯", "#").replace("♭", "b")
+    if len(p) < 2 or p[0].upper() not in ik._STEP:
+        return None
+    step = p[0].upper()
+    rest = p[1:]
+    alter = 0
+    while rest and rest[0] in "#b":
+        alter += 1 if rest[0] == "#" else -1
+        rest = rest[1:]
+    try:
+        octave = int(rest)
+    except ValueError:
+        return None
+    return step, alter, octave
+
+
+def clef_at(score, m, sn, x):
+    staff_clefs = getattr(score, "staff_clefs", None) or {}
+    cl = staff_clefs.get(m.system) or []
+    clef = cl[sn - 1] if sn - 1 < len(cl) else ("F" if sn >= 2 else "G")
+    for mm in sorted(score.measures, key=lambda q: q.number):
+        if mm.system != m.system or mm.number > m.number:
+            continue
+        for e in sorted(mm.elements, key=lambda e: e.src_x):
+            if e.staff_no == sn and e.clef_change and (mm.number < m.number or e.src_x <= x):
+                clef = e.clef_change
+    return clef
+
+
+def crop_measure(gray, x0, x1, ys, il):
+    """마디 그림 자르기(페이지 좌표). 반환 (png 바이트, (cx0, cy0, cx1, cy1), 마디 왼쪽·오른쪽의 그림 안 비율)."""
+    import cv2
+    H, W = gray.shape[:2]
+    cx0 = int(max(0, x0 - 1.2 * il))
+    cx1 = int(min(W, x1 + 1.2 * il))
+    cy0 = int(max(0, ys[0] - 5.0 * il))
+    cy1 = int(min(H, ys[4] + 5.5 * il))
+    img = gray[cy0:cy1, cx0:cx1]
+    # 줄 간격이 12px보다 작으면 키운다(작은 그림에서 높이를 헷갈리지 않게), 너무 크면 줄인다
+    f = 1.0
+    if il < 14:
+        f = 14.0 / il
+    elif il > 30:
+        f = 30.0 / il
+    if f != 1.0:
+        img = cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_AREA if f < 1 else cv2.INTER_CUBIC)
+    ok, buf = cv2.imencode(".png", img)
+    w = max(1, cx1 - cx0)
+    return bytes(buf), (cx0, cy0, cx1, cy1), ((x0 - cx0) / w, (x1 - cx0) / w)
+
+
+def request(png, clef, fifths, ts_text, cap, xl, xr, hint=""):
+    """AI에 묻는다. 실패하면 ai_text.AiError."""
+    if not ai_text.api_key():
+        raise ai_text.AiError("invalid_key", "no key")
+    content = [{"type": "text", "text": PROMPT.format(
+        xl=xl, xr=xr, clef=_CLEF_NAME.get(clef, clef), key=_key_name(fifths), ts=ts_text, cap=cap,
+        hint=(" " + hint) if hint else "")},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                     "data": base64.b64encode(png).decode("ascii")}}]
+    return ai_text._call(content, max_tokens=2000, timeout=90, tool=TOOL,
+                         check=lambda d: isinstance(d.get("events"), list))
+
+
+def _y_of(clef, step, octave, top, il):
+    dia = octave * 7 + ik._STEP.index(step)
+    steps = ik._DIA_TOP.get(clef, 38) - dia
+    return top + steps * il / 2.0
+
+
+def _band_fill(gray, hx0, hx1, yy, il):
+    """머리 열(hx0~hx1)에서 yy를 가운데로 한 머리 높이 띠의 잉크 비율(오선·덧줄 행은 뺌)."""
+    H = gray.shape[0]
+    y0, y1 = int(max(0, yy - 0.42 * il)), int(min(H, yy + 0.42 * il)) + 1
+    if y1 - y0 < 3 or hx1 - hx0 < 3:
+        return 0.0
+    band = gray[y0:y1, int(hx0):int(hx1)] < 140
+    rows = band.mean(axis=1)
+    keep = rows < 0.9
+    return float(rows[keep].mean()) if keep.any() else 0.0
+
+
+def _find_head(gray, x, y, ys, il, used):
+    """예상 자리 근처의 원본 머리: 높이 0, ±1칸 순, 가로 ±1.3칸. 반환 (box, hollow, 칸 차이) 또는 None.
+    read_head_at은 칸에 맞춰 띠를 읽을 뿐이라 반 칸 어긋난 자리에서도 머리를 '찾는다' — 머리 열에서 0·±1칸 띠의
+    잉크를 견줘 가장 꽉 찬 칸을 높이로 삼는다(AI 높이가 가장 진한 칸과 비슷하면 AI 높이를 둔다)."""
+    hit = _find_head_raw(gray, x, y, ys, il, used)
+    if hit is None:
+        return None
+    (hx0, hy0, hx1, hy1), hollow, dk0 = hit
+    ycen = y - dk0 * il / 2.0
+    fills = {dk: _band_fill(gray, hx0, hx1, ycen - dk * il / 2.0, il) for dk in (-1, 0, 1)}
+    best = max(fills, key=fills.get)
+    dk = dk0
+    if fills[best] > fills[0] + 0.06:
+        dk = dk0 + best
+    if dk == dk0:
+        return hit
+    yy = y - dk * il / 2.0
+    return (hx0, yy - 0.5 * il, hx1, yy + 0.5 * il), hollow, dk
+
+
+def _find_head_raw(gray, x, y, ys, il, used):
+    for dk in (0, 1, -1):
+        yy = y - dk * il / 2.0                     # dk=+1 → 한 칸 위(높은 음)
+        for dx in (0.0, -0.5, 0.5, -1.0, 1.0):
+            got = ik.read_head_at(gray, x + dx * il, yy, ys, il)
+            if got is None:
+                continue
+            (hx0, hy0, hx1, hy1), hollow = got
+            w = hx1 - hx0
+            if not (0.75 * il <= w <= 1.8 * il) or abs((hx0 + hx1) / 2.0 - x) > 1.6 * il:
+                continue
+            hcy = (hy0 + hy1) / 2.0
+            if abs(hcy - yy) > 0.3 * il:
+                continue
+            if any(abs((hx0 + hx1) / 2.0 - ux) < 0.5 * il and abs(hcy - uy) < 0.3 * il for ux, uy in used):
+                continue
+            return (hx0, hy0, hx1, hy1), hollow, dk
+    return None
+
+
+def _ink_head(gray, x, y, il, used):
+    """머리 모양으로 못 읽은 자리(가사 획이 머리를 꿰뚫은 곳 등): 머리 크기 상자의 잉크 비율로만 본다.
+    높이 0을 먼저, ±1칸은 0보다 뚜렷이 진할 때만. 반환 (box, 칸 차이) 또는 None."""
+    H, W = gray.shape[:2]
+    bw, bh = 1.15 * il, 0.8 * il
+
+    def best_at(yy):
+        best = (0.0, None)
+        for k in range(-6, 7):
+            cx = x + k * 0.22 * il
+            x0, x1 = int(max(0, cx - bw / 2)), int(min(W, cx + bw / 2))
+            y0, y1 = int(max(0, yy - bh / 2)), int(min(H, yy + bh / 2))
+            if x1 - x0 < 3 or y1 - y0 < 3:
+                continue
+            if any(abs(cx - ux) < 0.5 * il and abs(yy - uy) < 0.3 * il for ux, uy in used):
+                continue
+            r = float((gray[y0:y1, x0:x1] < 140).mean())
+            if r > best[0]:
+                best = (r, (x0, y0, x1, y1))
+        return best
+
+    r0, b0 = best_at(y)
+    if r0 >= 0.35:
+        return b0, 0
+    for dk in (1, -1):
+        r1, b1 = best_at(y - dk * il / 2.0)
+        if r1 >= 0.35 and r1 >= r0 + 0.1:
+            return b1, dk
+    return None
+
+
+def build(score, m, sn, data, gray, ys, il, crop_box, dy=0.0):
+    """AI 응답 → 새 마디 내용(그 보표의 1성부). 반환 dict:
+    elements: 새 Element 목록(src 좌표는 원본 '쌓은' 좌표 = 페이지 좌표 + dy)
+    lines: 화면에 보일 확인 줄들, confirmed/total, sum_beats, cap, ok(박 합이 맞음)."""
+    from score.model import Element, _alter_map
+    from score import editing as ed
+    cx0, cy0, cx1, cy1 = crop_box
+    cw = cx1 - cx0
+    clef = clef_at(score, m, sn, (cx0 + cx1) / 2.0 + dy * 0)
+    fifths = score.key_at(m.number)
+    kmap = _alter_map(fifths)
+    top = ys[0]
+    old = [e for e in m.elements if e.staff_no == sn]
+    used = []
+    out, lines = [], []
+    n_notes = n_ok = 0
+    cg = max([e.chord_group for e in m.elements] + [0]) + 1
+    for ev in data.get("events") or []:
+        base = DUR_KEYS.get(str(ev.get("duration")))
+        if base is None:
+            continue
+        dots = int(ev.get("dots") or 0)
+        trip = ev.get("tuplet") == 3
+        x = cx0 + float(ev.get("x") or 0.0) * cw
+        if ev.get("type") == "rest" or not ev.get("pitches"):
+            el = Element(kind="rest", duration_base=base, dotted=dots >= 1, staff_no=sn, voice_no=1)
+            el.double_dot = dots >= 2
+            el.src_x = int(x)
+            el.src_bbox = (int(x - 0.5 * il), int(ys[1] + dy), int(il), int(2 * il))
+            if trip:
+                el.in_triplet, el.tup_actual, el.tup_normal = True, 3, 2
+            out.append(el)
+            lines.append(("rest", f"{NAMES_KO[base]}{'점' * dots}쉼표", None))
+            continue
+        chord = []
+        for p in ev.get("pitches") or []:
+            pp = _parse_pitch(p)
+            if pp is None:
+                continue
+            step, alter, octave = pp
+            n_notes += 1
+            y = _y_of(clef, step, octave, top, il)
+            hit = _find_head(gray, x, y, ys, il, used)
+            mark = "missing"
+            box = None
+            ink_only = False
+            if hit is None:
+                h2 = _ink_head(gray, x, y, il, used)
+                if h2 is not None:
+                    hit = (h2[0], None, h2[1])
+                    ink_only = True
+            if hit is not None:
+                box, hollow, dk = hit
+                used.append(((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0))
+                if dk:
+                    # 원본 높이에 맞춘다(AI의 한 칸 어긋남) — 글자 이름만 옮기고 조표로 변화표를 다시 정한다
+                    dia = octave * 7 + ik._STEP.index(step) + dk
+                    nstep, noct = ik._STEP[dia % 7], dia // 7
+                    alter = kmap.get(nstep, 0) if alter == kmap.get(step, 0) else alter
+                    step, octave = nstep, noct
+                    mark = "moved"
+                else:
+                    mark = "ok"
+                if ink_only:
+                    mark += "_ink"
+                n_ok += 1
+            # 이미 인식된 같은 음이면 그것을 쓴다(가사·셈여림·원본 상자 유지)
+            same = None
+            for e in old:
+                if e.kind == "note" and e.src_bbox and (e.step, e.octave) == (step, octave) and \
+                        abs((e.src_bbox[0] + e.src_bbox[2] / 2.0) - x) < 1.6 * il and not any(e is q for q in out):
+                    same = e
+                    break
+            if same is not None:
+                el = copy.copy(same)
+                el.lyrics = dict(same.lyrics or {})
+                el.articulations = list(same.articulations or [])
+                el.duration_base, el.dotted = base, dots >= 1
+                el.double_dot = dots >= 2
+                el.alter = alter
+                el._ai_src = same                       # 이 음의 원래 음(가사 옮기기에서 '사라진 음'으로 치지 않게)
+                mark = "same"
+            else:
+                el = Element(kind="note", duration_base=base, dotted=dots >= 1, step=step, octave=octave, alter=alter,
+                             staff_no=sn, voice_no=1)
+                el.double_dot = dots >= 2
+                if box is not None:
+                    el.src_bbox = (int(box[0]), int(box[1] + dy), int(box[2] - box[0]), int(box[3] - box[1]))
+                    el.src_x = int(box[0])
+                else:
+                    el.src_bbox = (int(x - 0.6 * il), int(y - 0.5 * il + dy), int(1.2 * il), int(il))
+                    el.src_x = int(x - 0.6 * il)
+                if alter != kmap.get(step, 0):
+                    el.accidental = {1: "sharp", -1: "flat", 0: "natural"}.get(alter)
+                el.from_ai = True
+            if trip:
+                el.in_triplet, el.tup_actual, el.tup_normal = True, 3, 2
+            el.voice_no = 1
+            chord.append(el)
+            lines.append((mark, f"{step}{_ACC_KO.get(alter, '')}{octave} {NAMES_KO[base]}{'점' * dots}음표", el))
+        if len(chord) > 1:
+            for el in chord:
+                el.chord_group = cg
+            cg += 1
+        elif chord:
+            chord[0].chord_group = -1
+        out.extend(chord)
+    # 박 합
+    probe = copy.copy(m)
+    probe.elements = [e for e in m.elements if e.staff_no != sn] + out
+    cap = ed._capacity_of(score, m)
+    tot = 0.0
+    seen = set()
+    for e in out:
+        if e.chord_group != -1:
+            if e.chord_group in seen:
+                continue
+            seen.add(e.chord_group)
+        tot += e.quarter_length()
+    # 그 보표의 다른 성부(2성부 등)는 그대로 둔다 — AI는 1성부만 읽었다고 보고 1성부만 바꾼다
+    return {"elements": out, "lines": lines, "confirmed": n_ok, "total": n_notes,
+            "sum_beats": round(tot, 3), "cap": cap, "ok": abs(tot - cap) < 1e-3,
+            "uncertain": str(data.get("uncertain") or "")[:200], "clef": clef}
+
+
+def apply(m, sn, result):
+    """마디 m의 보표 sn 1성부를 결과로 바꾼다(되돌리기 기록은 부르는 쪽에서)."""
+    keep = [e for e in m.elements if e.staff_no != sn or e.voice_no != 1]
+    srcs = [getattr(q, "_ai_src", None) for q in result["elements"]]
+    gone = [e for e in m.elements if e.staff_no == sn and e.voice_no == 1
+            and not any(e is q for q in result["elements"]) and not any(e is q for q in srcs)]
+    for q in result["elements"]:
+        if hasattr(q, "_ai_src"):
+            del q._ai_src
+    new_notes = [e for e in result["elements"] if e.kind == "note"]
+    # 사라지는 음에 붙어 있던 가사는 가장 가까운(그 절 가사가 없는) 새 음으로 옮긴다
+    for o in gone:
+        for verse, ly in (o.lyrics or {}).items():
+            cands = [e for e in new_notes if verse not in (e.lyrics or {})]
+            if not cands:
+                continue
+            tgt = min(cands, key=lambda e: abs(e.src_x - o.src_x))
+            tgt.lyrics = dict(tgt.lyrics or {})
+            tgt.lyrics[verse] = ly
+    m.elements = sorted(keep + list(result["elements"]), key=lambda e: (e.src_x, e.staff_no))
+
+
+def summary_text(result):
+    marks = {"ok": "✓ 원본 확인", "moved": "✓ 원본 높이로 한 칸 옮김", "same": "✓ 이미 있던 음",
+             "ok_ink": "✓ 그 자리에 잉크 있음(글자와 겹쳐 모양은 확인 못 함)",
+             "moved_ink": "△ 잉크가 한 칸 위·아래에 있어 옮김(모양은 확인 못 함)",
+             "missing": "✗ 원본에서 머리를 못 찾음", "rest": ""}
+    rows = [f"  {txt}   {marks.get(k, '')}".rstrip() for k, txt, _e in result["lines"]]
+    head = (f"박 합 {result['sum_beats']:g} / {result['cap']:g}박 "
+            + ("(맞음)" if result["ok"] else "(맞지 않음)")
+            + f" · 원본 확인 {result['confirmed']}/{result['total']}음")
+    tail = f"\nAI 메모: {result['uncertain']}" if result.get("uncertain") else ""
+    return head + "\n\n" + "\n".join(rows) + tail
