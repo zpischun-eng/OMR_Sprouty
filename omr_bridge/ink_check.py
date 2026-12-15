@@ -2177,6 +2177,29 @@ def _fix_durations_by_ink_core(score, gray, staff_groups, blobs=None):
                 if st2 and st2[0] in ("ok", "anacrusis", "time_change"):
                     fixed.append(f"{m.number}마디 점 붙임(원본에 점이 있음)")
                     break
+                if st2 and st2[0] == "over":
+                    # [v7.14] 점과 꼬리를 함께 놓침: 점을 붙이면 넘치고, 꼬리 잉크가 있는 4분음표 하나를 8분으로
+                    # 바꾸면 맞는다(나무의 노래 23마디 — Audiveris가 실행마다 점2분의 점과 8분 꼬리를 함께 놓침)
+                    ok_q = False
+                    for q in m.elements:
+                        if q.kind != "note" or q.is_grace or not q.src_bbox or q.duration_base != 4 or q.dotted \
+                                or getattr(q, "beam_group", -1) != -1 or any(q is x for x in group):
+                            continue
+                        il_q = il_of(m, q.staff_no)
+                        if not il_q or not (flag_ink(q, il_q) >= 0.16 or _flag_strokes(gray, q, il_q) == 1):
+                            continue
+                        qg = [x for x in m.elements if x is q or (getattr(q, "chord_group", -1) != -1
+                                                                  and getattr(x, "chord_group", -2) == q.chord_group)]
+                        for x in qg:
+                            x.duration_base = 8
+                        if ed.validate(score).get(m.number, ("",))[0] in ("ok", "anacrusis", "time_change"):
+                            fixed.append(f"{m.number}마디 점 붙임 + 4분→8분(점과 꼬리를 놓침)")
+                            ok_q = True
+                            break
+                        for x in qg:
+                            x.duration_base = 4
+                    if ok_q:
+                        break
                 for x in group:
                     x.dotted = False
             continue
@@ -2211,6 +2234,10 @@ def _fix_durations_by_ink_core(score, gray, staff_groups, blobs=None):
             if e.duration_base == 8 and not e.dotted and getattr(e, "beam_group", -1) == -1 \
                     and _flag_strokes(gray, e, il) >= 2:
                 cands.append((e, "eighth_to_sixteenth"))
+            # [v7.14] 꼬리가 셋인 32분음표를 4분·8분·16분으로 읽음(천재교육 여자의 마음 2·6·12·16마디, Reality 7마디)
+            if e.duration_base in (4, 8, 16) and not e.dotted and getattr(e, "beam_group", -1) == -1 \
+                    and _flag_base(gray, e, il) == 32:
+                cands.insert(0, (e, "to_thirtysecond"))
         for e, kind in cands:
             group = [x for x in m.elements if x is e or (getattr(e, "chord_group", -1) != -1
                                                           and getattr(x, "chord_group", -2) == e.chord_group)]
@@ -2222,6 +2249,8 @@ def _fix_durations_by_ink_core(score, gray, staff_groups, blobs=None):
                     x.double_dot = False
                 elif kind in ("eighth_to_sixteenth", "quarter_to_sixteenth"):
                     x.duration_base = 16
+                elif kind == "to_thirtysecond":
+                    x.duration_base = 32
                 else:
                     x.duration_base = 8
             st2 = ed.validate(score).get(m.number)
@@ -2233,7 +2262,7 @@ def _fix_durations_by_ink_core(score, gray, staff_groups, blobs=None):
                     _repitch_by_ink(score, m, e, gray, staff_groups)       # 머리 자리도 다시 본다(덧줄 위 머리)
                     fixed.append(f"{m.number}마디 2분→4분(머리가 꽉 참) + 쉼표")
                     break
-            if kind in ("quarter_to_eighth", "eighth_to_sixteenth", "quarter_to_sixteenth") \
+            if kind in ("quarter_to_eighth", "eighth_to_sixteenth", "quarter_to_sixteenth", "to_thirtysecond") \
                     and st2 and st2[0] == "under" and blobs:
                 # [v4.20] 길이를 줄이면 모자라지만, 모자란 만큼이 '읽히지 않은 머리'로 채워지면 둘 다 고친다
                 # (교과서: 16분음표 둘 중 하나를 버리고 앞의 8분을 4분으로 읽어 마디가 16분 하나만큼 넘침 —
@@ -2241,13 +2270,15 @@ def _fix_durations_by_ink_core(score, gray, staff_groups, blobs=None):
                 rr = recover_dropped_notes(score, blobs, gray, staff_groups, only=m.number)
                 if rr and ed.validate(score).get(m.number, ("",))[0] in ("ok", "anacrusis", "time_change"):
                     fixed.append(f"{m.number}마디 " + {"quarter_to_eighth": "4분→8분", "eighth_to_sixteenth": "8분→16분",
-                                                       "quarter_to_sixteenth": "4분→16분"}[kind] + " + 빠진 음표")
+                                                       "quarter_to_sixteenth": "4분→16분",
+                                                       "to_thirtysecond": "→32분"}[kind] + " + 빠진 음표")
                     break
             if st2 and st2[0] in ("ok", "anacrusis", "time_change"):
                 label = {"half_to_quarter": "2분→4분(머리가 꽉 참)", "double_to_single": "겹점→점(점이 하나)",
                          "quarter_to_eighth": "4분→8분(꼬리가 있음)",
                          "eighth_to_sixteenth": "8분→16분(꼬리가 두 줄)",
-                         "quarter_to_sixteenth": "4분→16분(꼬리가 두 줄)"}[kind]
+                         "quarter_to_sixteenth": "4분→16분(꼬리가 두 줄)",
+                         "to_thirtysecond": "→32분(꼬리가 세 줄)"}[kind]
                 fixed.append(f"{m.number}마디 {label}")
                 break
             for x, b, d, dd in saved:
@@ -2628,9 +2659,9 @@ def _beam_at_stem(gray, e, il):
 
 def _flag_base(gray, e, il):
     """[v7.13] 꼬리 수로 본 길이: 0 → 4분, 1 → 8분, 2 → 16분, 3 → 32분(None: 모름). 꼬리 셋은 2.3칸 창에 다 들지 않아
-    (기둥도 길어짐) 꼬리가 둘 이상 보이면 2.9칸 창으로 한 번 더 센다(천재교육 Reality·여자의 마음: 32분음표를 4분으로)."""
+    (기둥도 길어짐) 꼬리가 둘 이상 보이면 3.3칸 창(머리 0.3칸 앞까지)으로 한 번 더 센다(천재교육 Reality·여자의 마음: 32분음표를 4분으로)."""
     fl = _flag_strokes(gray, e, il)
-    if fl >= 2 and _flag_strokes(gray, e, il, reach=2.9) >= 3:
+    if fl >= 2 and _flag_strokes(gray, e, il, reach=3.3) >= 3:
         return 32
     return {0: 4, 1: 8, 2: 16}.get(fl)
 
@@ -4336,12 +4367,12 @@ def _read_gugak_digit(ink, il):
     return None
 
 
-def detect_gugak_time(score, gray, staff_groups):
+def detect_gugak_time(score, gray, staff_groups, force=False):
     """국악식 박자표면 (N, 음표 기본 길이, 점, [박자표로 읽힌 음표들])을, 아니면 None.
     조건: 첫 줄 1마디, 보표마다 맨 앞 요소가 음표이고 그 위(오선 위쪽 절반)에 굵은 숫자 잉크가 있다.
     보표가 둘 이상이면 모두 같은 x·같은 길이여야 한다. 숫자 N은 다른 마디들의 길이로 정한다(길이 ÷ 음표 길이가
     정수일 때만) — 숫자 글자를 읽지 않아도 되고, 엉뚱한 곡에 붙을 위험도 줄인다."""
-    if getattr(score, "time_sig_known", True) or not score.measures:
+    if (getattr(score, "time_sig_known", True) and not force) or not score.measures:
         return None
     ms = sorted(score.measures, key=lambda m: m.number)
     m1 = ms[0]
@@ -4444,6 +4475,95 @@ def detect_gugak_time(score, gray, staff_groups):
         if abs(N - round(N)) <= 0.02 and 2 <= round(N) <= 16:
             return int(round(N)), picks[0].duration_base, bool(picks[0].dotted), picks
     return None
+
+
+def detect_gugak_time_in_symbol(score, gray, staff_groups):
+    """[v7.14] Audiveris가 국악식 박자표(숫자 + 그 아래 음표) 전체를 ₵·C 기호로 읽어 버린 경우(천재교육 강원도 아리랑:
+    '10' 위·8분음표 아래를 2/2로 읽고 그 음표도 지움): 1마디 첫 음 앞, 오선 위쪽 절반에서 숫자를 읽고, 숫자 바로 아래
+    작은 머리의 꼬리 수·점으로 단위 음표를 정한다. (N, 단위 음표 길이, 점, []) 또는 None."""
+    ms = sorted(score.measures, key=lambda m: m.number)
+    if not ms:
+        return None
+    m1 = ms[0]
+    grp = (staff_groups or {}).get(m1.system) or []
+    if not grp:
+        return None
+    ys = grp[0]
+    il = (ys[4] - ys[0]) / 4.0
+    els = [e for e in m1.elements if e.staff_no == 1 and not e.is_grace and e.src_bbox]
+    if not els:
+        return None
+    fx = min(e.src_bbox[0] for e in els)
+    H, W = gray.shape[:2]
+    xa, xb = int(max(0, fx - 6 * il)), int(fx - 0.2 * il)
+    ya, yb = int(ys[0] - 0.25 * il), int(ys[2] + 0.15 * il)
+    if xb - xa < il:
+        return None
+    reg = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
+    for ly in ys:
+        a_, b_ = int(round(ly - 0.12 * il)) - ya, int(round(ly + 0.12 * il)) + 1 - ya
+        if b_ > 0 and a_ < reg.shape[0]:
+            reg[max(0, a_):b_, :] = 0
+    reg = cv2.morphologyEx(reg, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(3, int(0.3 * il)))))
+    n, lab, stt, _c = _ccs(reg, 8)                     # (오선을 지우며 끊긴 숫자 획을 세로로 다시 이음)
+    digs = []
+    for j in range(1, n):
+        bx, by, bw, bh, ar = (int(v) for v in stt[j])
+        if by <= 0 or by + bh >= reg.shape[0] - 1:
+            continue                                     # 위·아래로 이어지는 것(올림표·음자리표)
+        if not (1.0 * il <= bh <= 2.1 * il and 0.25 * il <= bw <= 1.6 * il):
+            continue
+        digs.append((bx, by, bw, bh, j))
+    if not digs:
+        return None
+    digs.sort()
+    grp_d = [digs[-1]]                                   # 첫 음에 가장 가까운 숫자 묶음(두 자리 수는 0.6칸 안에 붙음)
+    for d in reversed(digs[:-1]):
+        if grp_d[0][0] - (d[0] + d[2]) <= 0.6 * il:
+            grp_d.insert(0, d)
+        else:
+            break
+    dx0 = min(d[0] for d in grp_d)
+    dx1 = max(d[0] + d[2] for d in grp_d)
+    dy1 = max(d[1] + d[3] for d in grp_d)
+    ink = np.zeros_like(reg, dtype=bool)
+    for d in grp_d:
+        ink |= lab == d[4]
+    N = _read_gugak_digit(ink[:, dx0:dx1], il)
+    if not N:
+        return None
+    # 숫자 바로 아래의 머리(채워진 타원)
+    hx0, hx1 = int(xa + dx0 - 0.5 * il), int(xa + dx1 + 0.5 * il)
+    hy0, hy1 = int(ya + dy1 + 0.1 * il), int(min(H, ys[4] + 2.5 * il))
+    sub = (gray[hy0:hy1, hx0:hx1] < 140).astype(np.uint8)
+    for ly in ys:
+        a_, b_ = int(round(ly - 0.12 * il)) - hy0, int(round(ly + 0.12 * il)) + 1 - hy0
+        if b_ > 0 and a_ < sub.shape[0]:
+            sub[max(0, a_):b_, :] = 0
+    sub = cv2.morphologyEx(sub, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE,
+                                                                            (max(3, int(0.5 * il)),) * 2))
+    n2, _l2, st2, _c2 = _ccs(sub, 8)
+    heads = [tuple(int(v) for v in st2[j]) for j in range(1, n2)
+             if 0.8 * il <= st2[j][2] <= 1.7 * il and 0.6 * il <= st2[j][3] <= 1.3 * il]
+    if len(heads) != 1:
+        return None
+    bx, by, bw, bh, _ar = heads[0]
+    box = (hx0 + bx, hy0 + by, hx0 + bx + bw, hy0 + by + bh)
+    sd = _stem_dir(gray, box, il)
+    if sd is None:
+        base = 2
+    else:
+        k = _blob_flag_strokes(gray, box, sd, il)
+        base = {0: 4, 1: 8, 2: 16}.get(k if k is not None else -1)
+        if base is None:
+            return None
+    # 점: 머리 오른쪽 0.2~1.0칸의 작은 동그라미
+    dz = (gray[int(box[1] - 0.4 * il):int(box[3] + 0.2 * il), int(box[2] + 0.15 * il):int(box[2] + 1.0 * il)] < 140)
+    dotted = False
+    if dz.size:
+        n3, _l3, st3, _c3 = _ccs(dz.astype(np.uint8), 8)
+        dotted = any(0.2 * il <= st3[j][2] <= 0.6 * il and 0.2 * il <= st3[j][3] <= 0.6 * il for j in range(1, n3))
+    return N, base, dotted, []
 
 
 def apply_gugak_time(score, det):

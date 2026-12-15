@@ -118,12 +118,19 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                                        barlines, il)
     if pdf_ts:
         notes.append("PDF 글자 층의 박자표를 그대로 썼습니다: " + ", ".join(pdf_ts[:8]) + (" …" if len(pdf_ts) > 8 else ""))
-    if not getattr(score, "time_sig_known", True):
+    # [v7.14] Audiveris가 국악식 박자표의 숫자 '10'을 ₵·C 기호로 읽은 경우도 본다(천재교육 강원도 아리랑: 10/8을 2/2로)
+    _sym_ts = (getattr(score, "ts_symbol", None) in ("cut", "common")) and not pdf_ts
+    if not getattr(score, "time_sig_known", True) or _sym_ts:
         # [v4.50] 국악식 박자표(숫자 위·음표 아래) — Audiveris는 아래 음표를 1마디 첫 음으로 읽는다
         try:
             from omr_bridge import ink_check as _ik
             _gk = _ik.detect_gugak_time(score, _ik._gray(img, ctx.get("_upscale_factor") or 1.0),
-                                        ctx.get("staff_groups") or {})
+                                        ctx.get("staff_groups") or {}, force=_sym_ts)
+            if not _gk and _sym_ts:
+                _gk = _ik.detect_gugak_time_in_symbol(score, _ik._gray(img, ctx.get("_upscale_factor") or 1.0),
+                                                      ctx.get("staff_groups") or {})
+            if _gk and _sym_ts:
+                score.ts_symbol = None
             if _gk:
                 _b, _bt = _ik.apply_gugak_time(score, _gk)
                 notes.append(f"국악식 박자표(숫자 {_gk[0]} 위에 음표)를 찾았습니다 — {_b}/{_bt}로 검사합니다"
@@ -363,6 +370,12 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         if any("코드 글자" in t for t in _fud):        # 가짜 머리를 지운 자리의 늘임표(231번 30마디)
             notes += ik.recover_fermatas(score, ik._gray(img, up), groups)
         notes += ik.recover_rests(score, ik._gray(img, up), groups)           # [v4.00] 읽히지 않은 쉼표
+        try:                                   # [v7.14] 길이 고치기가 끝난 뒤 아직 '부족'한 마디에 남은 머리를 한 번 더
+            # (성가 002 12마디: 빠진 2분음표를 처음 넣어 볼 때는 앞 8분음표가 아직 4분으로 읽혀 있어 모자란 양이 맞지 않았다)
+            notes += ik.recover_dropped_notes(score, blobs, ik._gray(img, up), groups)
+        except Exception:
+            import traceback
+            traceback.print_exc()
         try:
             notes += ik.recover_offstaff_whole_rests(score, ik._gray(img, up), groups)   # [v7.00]
         except Exception:
