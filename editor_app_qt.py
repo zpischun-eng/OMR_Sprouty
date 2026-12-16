@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "7.50"
+APP_VERSION = "7.60"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -466,9 +466,11 @@ class SyncedViewport(QWidget):
         cw, ch = max(1, self.width()), max(1, self.height())
         margin = 16
         z = min((cw - margin) / ww, (ch - margin) / wh)
+        if getattr(self, "fit_width", False):          # [v7.60] 상하 보기: 폭에 맞춰 한 줄을 크게, 맨 위부터
+            z = (cw - margin) / ww
         z = max(0.02, z)
         self.zoom = z
-        self.pan = QPointF((cw - ww * z) / 2, (ch - wh * z) / 2)
+        self.pan = QPointF((cw - ww * z) / 2, margin / 2 if getattr(self, "fit_width", False) else (ch - wh * z) / 2)
         self._emit_view()
         self.update()
 
@@ -486,9 +488,12 @@ class SyncedViewport(QWidget):
         cw, ch = max(1, self.width()), max(1, self.height())
         margin = 16
         z = min((cw - margin) / ww, (ch - margin) / max(1.0, page_h))
+        fw = getattr(self, "fit_width", False)
+        if fw:
+            z = (cw - margin) / ww
         z = max(0.02, z)
         self.zoom = z
-        self.pan = QPointF((cw - ww * z) / 2, (ch - page_h * z) / 2 - dy * z)
+        self.pan = QPointF((cw - ww * z) / 2, (margin / 2 if fw else (ch - page_h * z) / 2) - dy * z)
         self._emit_view()
         self.update()
 
@@ -2972,8 +2977,18 @@ class ScoreEditorWindow(QMainWindow):
         self._toolbar_wrap = HScrollWrap(self.toolbar)      # [v3.91] 좁은 창에서는 가로 스크롤
         root.addWidget(self._toolbar_wrap)
 
-        panels = QHBoxLayout()
+        from PySide6.QtWidgets import QGridLayout
+        panels = QGridLayout()               # [v7.60] 좌우/상하 보기 전환을 위해 격자로(자리만 바꿔 끼운다)
         panels.setSpacing(2)                 # [v2.21] 가운데 틈 2+20+2px
+        panels.setContentsMargins(0, 0, 0, 0)
+        self._panels_grid = panels
+        self.view_btn = QToolButton()        # [v7.60] 원본·편집 악보를 좌우로 / 상하로
+        self.view_btn.setCursor(Qt.PointingHandCursor)
+        self.view_btn.setStyleSheet(
+            f"QToolButton {{ border:1px solid {Tokens.BORDER}; border-radius:6px; padding:3px 8px;"
+            f" background:transparent; color:{Tokens.TEXT_DIM}; font-size:11.5px; }}"
+            f"QToolButton:hover {{ color:{Tokens.ACCENT}; border-color:{Tokens.ACCENT}; }}")
+        self.view_btn.clicked.connect(self._toggle_view_mode)
 
         left_card = make_panel_card()
         left_v = QVBoxLayout(left_card)
@@ -2983,18 +2998,17 @@ class ScoreEditorWindow(QMainWindow):
         # [v4.40] 붓 단추는 그림 위에 떠 있지 않고 머리띠 오른쪽 끝에
         left_v.addWidget(self._make_panel_header(
             "원본 이미지 · 드래그 이동 / 휠 확대", QColor("#9a9aa2"), accent=False,
-            extras=[self.image_panel.brush_btn]))
+            extras=[self.view_btn, self.image_panel.brush_btn]))
         self.image_panel.pickRequested.connect(self._pick_from_original)
         self.image_panel.brushDone.connect(self._on_brush_done)
         self.image_panel.markClicked.connect(self._on_mark_clicked)      # [v4.10]
         self.image_panel.brushToggled.connect(self._on_brush_toggled_marks)
         self.image_panel.candidateChosen.connect(self._apply_brush)
         left_v.addWidget(self.image_panel, 1)
-        panels.addWidget(left_card, 1)
+        self._left_card = left_card
 
         self.page_nav = PageNavStrip()
         self.page_nav.setVisible(False)
-        panels.addWidget(self.page_nav, 0)
 
         right_card = make_panel_card()
         right_v = QVBoxLayout(right_card)
@@ -3015,7 +3029,13 @@ class ScoreEditorWindow(QMainWindow):
         self.score_panel.badgeClicked.connect(
             lambda meas, st: self._set_status("❗ " + ed.explain_measure(self.score, meas, st)))
         right_v.addWidget(self.score_panel, 1)
-        panels.addWidget(right_card, 1)
+        self._right_card = right_card
+        try:
+            from PySide6.QtCore import QSettings
+            self._view_mode = "tb" if QSettings("Kongnamuljigi", "OMR_Sprouty").value("view_mode", "lr") == "tb" else "lr"
+        except Exception:
+            self._view_mode = "lr"
+        self._apply_view_mode(fit=False)
 
         root.addLayout(panels, 1)
 
@@ -3047,6 +3067,48 @@ class ScoreEditorWindow(QMainWindow):
             self.load_image(DEFAULT_IMAGE)
 
     # ------------------------------------------------------------------ UI
+    # [v7.60] 보기 방식 — 내부 키 "lr"(좌우) / "tb"(상하). 화면 글은 여기서만 만든다.
+    _VIEW_LABELS = {"lr": ("⬍ 상하로 보기", "원본을 위, 편집 악보를 아래에 놓습니다 — 한 줄을 크게 비교할 때"),
+                    "tb": ("⬌ 좌우로 보기", "원본을 왼쪽, 편집 악보를 오른쪽에 놓습니다 — 전체를 함께 볼 때")}
+
+    def _apply_view_mode(self, fit=True):
+        g = self._panels_grid
+        for w in (self._left_card, self.page_nav, self._right_card):
+            g.removeWidget(w)
+        for i in range(3):
+            g.setColumnStretch(i, 0)
+            g.setRowStretch(i, 0)
+        if self._view_mode == "tb":
+            g.addWidget(self._left_card, 0, 0)
+            g.addWidget(self._right_card, 1, 0)
+            g.addWidget(self.page_nav, 0, 1, 2, 1)
+            g.setColumnStretch(0, 1)
+            g.setRowStretch(0, 1)
+            g.setRowStretch(1, 1)
+        else:
+            g.addWidget(self._left_card, 0, 0)
+            g.addWidget(self.page_nav, 0, 1)
+            g.addWidget(self._right_card, 0, 2)
+            g.setColumnStretch(0, 1)
+            g.setColumnStretch(2, 1)
+            g.setRowStretch(0, 1)
+        self.image_panel.fit_width = self.score_panel.fit_width = (self._view_mode == "tb")
+        text, tip = self._VIEW_LABELS[self._view_mode]
+        self.view_btn.setText(text)
+        self.view_btn.setToolTip(tip)
+        if fit:
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(0, self.fit_both)          # 크기가 정해진 뒤 화면 맞춤
+
+    def _toggle_view_mode(self):
+        self._view_mode = "lr" if self._view_mode == "tb" else "tb"
+        try:
+            from PySide6.QtCore import QSettings
+            QSettings("Kongnamuljigi", "OMR_Sprouty").setValue("view_mode", self._view_mode)
+        except Exception:
+            pass
+        self._apply_view_mode()
+
     def _make_panel_header(self, text: str, dot_color: QColor, accent: bool, extras=None, tip: str = "") -> QWidget:
         header = QWidget()
         header.setObjectName("panelHeader")

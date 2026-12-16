@@ -4165,16 +4165,58 @@ def fix_multivoice_flags(score, gray, staff_groups):
     return sorted(set(fixed))
 
 
+def _ink_dot_right(gray, box, il):
+    """머리 상자 바로 오른쪽(0.1~1.0칸)에 붙임점 크기의 잉크 덩어리가 있는가."""
+    import cv2
+    x0, y0, x1, y1 = [int(v) for v in box]
+    H, W = gray.shape[:2]
+    # 꼬리 달린 위 기둥 음은 점이 꼬리 오른쪽(머리에서 1.2칸쯤)에, 줄 위 음은 위 칸에 찍힌다
+    ax, bx = max(0, int(x1 + 0.08 * il)), min(W, int(x1 + 1.7 * il))
+    ay, by = max(0, int(y0 - 0.6 * il)), min(H, int(y1 + 0.3 * il))
+    if bx - ax < 3 or by - ay < 3:
+        return False
+    msk = (gray[ay:by, ax:bx] < 140).astype(np.uint8)
+    msk[msk.mean(axis=1) > 0.8, :] = 0                 # 오선
+    n, _lab, st, _c = cv2.connectedComponentsWithStats(msk, 8)
+    for k in range(1, n):
+        cx_, cy_, w_, h_, a_ = st[k]
+        if 0.18 * il <= w_ <= 0.55 * il and 0.18 * il <= h_ <= 0.55 * il and a_ >= 0.55 * w_ * h_ \
+                and cx_ > 0 and cx_ + w_ < msk.shape[1] and cy_ > 0 and cy_ + h_ < msk.shape[0]:
+            return True
+    return False
+
+
 def recover_multivoice_heads(score, blobs, gray, staff_groups):
     """[v7.43] 두 성부 마디에서 Audiveris가 머리로는 읽었지만 성부에 넣지 못해 버린 음을 되살린다
     (recover_dropped_notes는 한 성부 마디만 본다). 머리의 기둥 방향(위·아래)이 같은 성부에 넣고, 꼬리 수로 길이를 정해
-    그 성부가 마디 길이를 정확히 채울 때만 넣는다(뭉게구름 14마디 끝: 위 성부 A8, 아래 성부 A♮8). 반환: 고친 마디들."""
+    그 성부가 마디 길이를 정확히 채울 때만 넣는다(뭉게구름 14마디 끝: 위 성부 A8, 아래 성부 A♮8).
+    [v7.51] 성부가 셋 이상으로 쪼개졌거나 뒤섞인 마디는 먼저 기둥 방향으로 다시 나눈다(위 기둥 = 1성부, 아래 기둥 =
+    2성부 — 뭉게구름 5·16마디). 넣는 머리의 붙임점도 잉크로 본다. 마디가 맞게 될 때만 바꾸고, 아니면 모두 되돌린다.
+    반환: 고친 마디들."""
     from score import editing as ed
     from score.model import Element, _alter_map
+    import itertools
     staff_clefs = getattr(score, "staff_clefs", None) or {}
     fixed = []
+
+    def _dir_of(e, il):
+        st_ = getattr(e, "src_stem", None)
+        if st_ and e.src_bbox:
+            hy = e.src_bbox[1] + e.src_bbox[3] / 2.0
+            if st_[1] < hy - 0.8 * il and st_[2] <= hy + 0.8 * il:
+                return "up"
+            if st_[2] > hy + 0.8 * il and st_[1] >= hy - 0.8 * il:
+                return "down"
+        if e.src_bbox:
+            x, y, w, h = e.src_bbox
+            return _stem_dir(gray, (int(x), int(y), int(x + w), int(y + h)), il)
+        return None
+
+    def _good(m, cap):
+        return ed.measure_status(m, cap) == "ok" and not ed._same_stem_lone_conflict(m, cap)
+
     for m in score.measures:
-        if getattr(m, "source_as_is", False):
+        if getattr(m, "source_as_is", False) or getattr(m, "free_meter", False):
             continue
         grp = (staff_groups or {}).get(m.system)
         if not grp:
@@ -4183,26 +4225,52 @@ def recover_multivoice_heads(score, blobs, gray, staff_groups):
         for sn in range(1, len(grp) + 1):
             mine = [e for e in m.elements if e.staff_no == sn and not e.is_grace]
             voices = sorted({e.voice_no for e in mine})
-            if len(voices) != 2:
+            if len(voices) < 2 or _good(m, cap):
                 continue
             ys = grp[sn - 1]
             il = (ys[4] - ys[0]) / 4.0
-            vdir = {}
-            for vo in voices:
-                ups = downs = 0
-                for e in mine:
-                    st_ = getattr(e, "src_stem", None)
-                    if e.voice_no != vo or not st_ or not e.src_bbox:
-                        continue
-                    hy = e.src_bbox[1] + e.src_bbox[3] / 2.0
-                    if st_[1] < hy - 0.8 * il:
-                        ups += 1
-                    elif st_[2] > hy + 0.8 * il:
-                        downs += 1
-                if ups != downs:
-                    vdir[vo] = "up" if ups > downs else "down"
-            if len(set(vdir.values())) != 2:
+            notes_ = [e for e in mine if e.kind == "note"]
+            if any(getattr(e, "in_triplet", False) for e in mine):
                 continue
+            dirs = {id(e): _dir_of(e, il) for e in notes_}
+            if not notes_ or any(d is None for d in dirs.values()) or len(set(dirs.values())) != 2:
+                continue
+            # 화음은 한 방향이어야 한다
+            cg = {}
+            for e in notes_:
+                if e.chord_group not in (-1, None):
+                    cg.setdefault(e.chord_group, set()).add(dirs[id(e)])
+            if any(len(v) > 1 for v in cg.values()):
+                continue
+            # 화음 묶음이 아직 어긋난 마디(자리·길이가 다른 음이 한 묶음)는 뒤 단계에 맡긴다 — 여기서 '맞음'이 되면
+            # 뒤의 화음 정리가 건너뛴다(뭉게구름 6마디)
+            bad_cg = False
+            for g_ in {e.chord_group for e in notes_ if e.chord_group not in (-1, None)}:
+                mem = [e for e in notes_ if e.chord_group == g_]
+                if len({(e.duration_base, e.dotted) for e in mem}) > 1 \
+                        or max(e.src_x for e in mem) - min(e.src_x for e in mem) > 1.2 * il:
+                    bad_cg = True
+            if bad_cg:
+                continue
+            old_voice = [(e, e.voice_no) for e in mine]
+            vmap = {"up": 1, "down": 2}
+            # 쉼표: 원래 성부의 음표들이 주로 간 쪽으로(없으면 1성부)
+            # [v7.51] 쉼표는 세로 자리로: 오선 가운데 줄 반 칸 아래까지는 위 성부, 그 아래는 아래 성부(옹헤야: 쉬는
+            # 성부의 2분쉼표를 오선 위·아래로 따로 적음)
+            for e in mine:
+                if e.kind != "note":
+                    cy_ = (e.src_bbox[1] + e.src_bbox[3] / 2.0) if e.src_bbox else ys[2]
+                    e._nv = 1 if cy_ <= ys[2] + 0.5 * il else 2
+            for e in notes_:
+                e._nv = vmap[dirs[id(e)]]
+            for e in mine:
+                e.voice_no = e._nv
+            vdir = {1: "up", 2: "down"}
+
+            def _revert():
+                for e, v0 in old_voice:
+                    e.voice_no = v0
+
             xs_have = [(e.src_bbox[0] + e.src_bbox[2] / 2.0, e.src_bbox[1] + e.src_bbox[3] / 2.0)
                        for e in mine if e.src_bbox]
             heads = [b for b in blobs if b.get("kind") == "head" and b.get("measure") == m.number
@@ -4210,9 +4278,8 @@ def recover_multivoice_heads(score, blobs, gray, staff_groups):
                      and (b["box"][3] - b["box"][1]) >= 0.72 * il
                      and all(abs((b["box"][0] + b["box"][2]) / 2.0 - x) > 0.6 * il
                              or abs((b["box"][1] + b["box"][3]) / 2.0 - y) > 0.4 * il for x, y in xs_have)]
-            if not heads or len(heads) > 4:
-                continue
-            if ed.measure_status(m, cap) == "ok":
+            if len(heads) > 6:
+                _revert()
                 continue
             cl = staff_clefs.get(m.system) or []
             clef = cl[sn - 1] if sn - 1 < len(cl) else ("F" if sn >= 2 else "G")
@@ -4223,7 +4290,7 @@ def recover_multivoice_heads(score, blobs, gray, staff_groups):
                     if e.staff_no == sn and e.clef_change:
                         clef = e.clef_change
             kmap = _alter_map(score.key_at(m.number))
-            # 넣을 머리(기둥 방향 → 성부, 꼬리 수 → 길이)
+            # 넣을 머리(기둥 방향 → 성부, 꼬리 수 → 길이, 오른쪽 점)
             new_els = []
             for b in sorted(heads, key=lambda b: b["box"][0]):
                 dirn = _stem_dir(gray, b["box"], il)
@@ -4238,41 +4305,56 @@ def recover_multivoice_heads(score, blobs, gray, staff_groups):
                 for q in sorted(mine, key=lambda q: q.src_x):       # 마디 안 앞쪽 임시표가 이어진다
                     if q.kind == "note" and q.src_x < x0 and (q.step, q.octave) == (step, octave) and q.accidental:
                         alt_ = q.alter
-                el = Element(kind="note", duration_base={0: 4, 1: 8, 2: 16}.get(ns, 16), dotted=False, step=step,
+                el = Element(kind="note", duration_base={0: 4, 1: 8, 2: 16}.get(ns, 16),
+                             dotted=_ink_dot_right(gray, b["box"], il), step=step,
                              octave=octave, alter=alt_, src_bbox=(x0, y0, x1 - x0, y1 - y0), src_x=x0,
                              staff_no=sn, voice_no=vo, synthetic=True)
                 el.stem_dir_img = dirn
                 el.auto_added = True
                 new_els.append((el, b))
-            if not new_els:
-                continue
             # 꼬리 수와 다른 지금 길이(빔 없는 채운 머리)
             durs = []
+            via_beam = set()
             for e in mine:
-                if e.kind != "note" or e.duration_base < 4 or getattr(e, "beam_group", -1) != -1 \
-                        or getattr(e, "in_triplet", False) or not getattr(e, "src_stem", None):
+                if e.kind != "note" or e.duration_base < 2 or getattr(e, "beam_group", -1) != -1 or not e.src_bbox:
                     continue
-                fb = _flag_base(gray, e, il)
+                if e.duration_base == 2:                     # 2분으로 읽었지만 머리가 채워져 있을 때만 다시 본다
+                    x, y, w, h = [int(v) for v in e.src_bbox]
+                    core = gray[y + h // 3:y + h - h // 3, x + w // 3:x + w - w // 3]
+                    if not core.size or (core < 140).mean() < 0.85:
+                        continue
+                if getattr(e, "src_stem", None):
+                    nb = _beam_at_stem(gray, e, il)
+                    if nb:
+                        # 빔 묶음 끝의 음은 줄 수가 덜 세어진다 — 같은 방향 이웃(3.5칸 안)의 줄 수와 큰 쪽을 따른다
+                        for q in mine:
+                            if q is not e and q.kind == "note" and getattr(q, "src_stem", None) \
+                                    and dirs[id(q)] == dirs[id(e)] and abs(q.src_x - e.src_x) <= 3.5 * il:
+                                nb = max(nb, _beam_at_stem(gray, q, il) or 0)
+                    fb = (8 if nb == 1 else 16) if nb else _flag_base(gray, e, il)
+                    if nb:
+                        via_beam.add(id(e))
+                else:
+                    x, y, w, h = e.src_bbox
+                    ns = _blob_flag_strokes(gray, (int(x), int(y), int(x + w), int(y + h)), dirs[id(e)], il)
+                    fb = None if ns is None else {0: 4, 1: 8, 2: 16}.get(ns, 16)
                 if fb and fb != e.duration_base:
                     durs.append((e, fb))
-            if len(durs) > 4:
+            if len(durs) > 5:
+                _revert()
                 continue
-            import itertools
             best = None
             # 꼬리 수가 말하는 길이를 되도록 많이 따른다(앞 쉼표를 생략한 성부는 '덜 고친' 조합도 박이 맞아 버린다)
+            m.elements.extend(el for el, _b in new_els)
+            uh0 = getattr(m, "unexplained_heads", None)
+            if uh0 and len(new_els) >= len(heads):
+                m.unexplained_heads = {k_: v_ for k_, v_ in uh0.items() if k_ != sn}   # 넣을 머리가 그 전부
             for k in range(len(durs), -1, -1):
                 for combo in itertools.combinations(durs, k):
                     old = [(e, e.duration_base) for e, _fb in combo]
                     for e, fb in combo:
                         e.duration_base = fb
-                    m.elements.extend(el for el, _b in new_els)
-                    uh0 = getattr(m, "unexplained_heads", None)
-                    if uh0 and len(new_els) >= len(heads):
-                        m.unexplained_heads = {k_: v_ for k_, v_ in uh0.items() if k_ != sn}   # 넣을 머리가 그 전부
-                    good = ed.measure_status(m, cap) == "ok"
-                    m.unexplained_heads = uh0
-                    for el, _b in new_els:
-                        m.elements.remove(el)
+                    good = _good(m, cap)
                     for e, b0 in old:
                         e.duration_base = b0
                     if good:
@@ -4280,17 +4362,33 @@ def recover_multivoice_heads(score, blobs, gray, staff_groups):
                         break
                 if best is not None:
                     break
-            added_any = False
-            if best is not None:
-                for e, fb in best:
-                    e.duration_base = fb
-                for el, b in new_els:
-                    m.elements.append(el)
-                    b["kind"] = "done"
-                added_any = True
-            if added_any:
-                m.elements.sort(key=lambda e: (e.src_x, e.staff_no))
-                fixed.append(m.number)
+            m.unexplained_heads = uh0
+            if best is None:
+                for el, _b in new_els:
+                    m.elements.remove(el)
+                _revert()
+                continue
+            for e, fb in best:
+                e.duration_base = fb
+            # 빔으로 길이를 정한 이웃 음들은 한 빔 묶음으로(꼬리 대신 빔으로 그려지게)
+            bm = sorted((e for e, _fb in best if id(e) in via_beam), key=lambda e: e.src_x)
+            nxt = max((q.beam_group for mm in score.measures for q in mm.elements
+                       if q.beam_group is not None), default=-1) + 1
+            k0 = 0
+            while k0 < len(bm):
+                k1 = k0
+                while k1 + 1 < len(bm) and bm[k1 + 1].voice_no == bm[k0].voice_no \
+                        and bm[k1 + 1].src_x - bm[k1].src_x <= 4.0 * il:
+                    k1 += 1
+                if k1 > k0:
+                    for q in bm[k0:k1 + 1]:
+                        q.beam_group = nxt
+                    nxt += 1
+                k0 = k1 + 1
+            for el, b in new_els:
+                b["kind"] = "done"
+            m.elements.sort(key=lambda e: (e.src_x, e.staff_no))
+            fixed.append(m.number)
     return sorted(set(fixed))
 
 
@@ -4530,9 +4628,19 @@ def fill_empty_measures(score, gray, staff_groups):
     for m in list(score.measures):
         b = getattr(m, "_src_bounds", None)
         grp = (staff_groups or {}).get(m.system) or []
-        if m.elements or not b or not grp or b[1] >= 10 ** 8:
+        if not b or not grp or b[1] >= 10 ** 8:
             continue
         il0 = (grp[0][4] - grp[0][0]) / 4.0
+        # [v7.60] 좁은 마디에 쉼표만 있고 그 쉼표가 오선에서 3.5칸 넘게 떨어져 있으면(앞 줄 가사 글자를 쉼표로 읽음 —
+        # 라쿠카라차 17마디: 줄 머리 도돌이 시작줄 앞의 좁은 틈) 그 쉼표는 버린다
+        if m.elements and il0 > 2 and b[1] - b[0] < 3.0 * il0 and all(
+                e.kind == "rest" and e.src_bbox and all(
+                    (e.src_bbox[1] + e.src_bbox[3] / 2.0) < ys_[0] - 3.5 * il0
+                    or (e.src_bbox[1] + e.src_bbox[3] / 2.0) > ys_[4] + 3.5 * il0 for ys_ in grp)
+                for e in m.elements):
+            m.elements = []
+        if m.elements:
+            continue
         if il0 > 2 and b[1] - b[0] < 3.0 * il0:
             idx = score.measures.index(m)
             prv = score.measures[idx - 1] if idx > 0 else None
