@@ -147,3 +147,37 @@ def measure(gray, ctx):
 def get(score):
     e = getattr(score, "engrave", None)
     return e if isinstance(e, dict) else DEFAULT
+
+
+def chord_weight(gray, score, ctx):
+    """[v7.43] 원본 기타 코드 글자의 굵기: 'bold' | 'regular' | None(모름).
+    글자 획 굵기(거리 변환 능선값 × 2)를 글자 높이로 나눠 본다 — 보통 굵기 0.10 안팎, 굵은 글꼴 0.16 이상."""
+    try:
+        import cv2
+        g = np.asarray(gray)
+        H, W = g.shape[:2]
+        ratios = []
+        for m in score.measures:
+            for e in m.elements:
+                h = getattr(e, "harmony", None) or {}
+                if h.get("x") is None or not h.get("bw") or not h.get("bh"):
+                    continue
+                bw, bh = float(h["bw"]), float(h["bh"])
+                x0, x1 = int(max(0, h["x"] - bw / 2 - 2)), int(min(W, h["x"] + bw / 2 + 2))
+                y0, y1 = int(max(0, h["y"] - bh / 2 - 2)), int(min(H, h["y"] + bh / 2 + 2))
+                if x1 - x0 < 4 or y1 - y0 < 6:
+                    continue
+                ink = (g[y0:y1, x0:x1] < 140).astype(np.uint8)
+                if ink.sum() < 20:
+                    continue
+                dt = cv2.distanceTransform(ink, cv2.DIST_L2, 3)
+                sw = 2.0 * float(np.percentile(dt[ink > 0], 90))
+                ratios.append(sw / bh)
+                if len(ratios) >= 40:
+                    break
+        if len(ratios) < 3:
+            return None
+        r = float(np.median(ratios))
+        return "bold" if r >= 0.15 else "regular"
+    except Exception:
+        return None

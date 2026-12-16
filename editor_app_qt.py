@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "7.42"
+APP_VERSION = "7.50"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -941,6 +941,12 @@ class ScorePanel(SyncedViewport):
             g = lay.hit_test(wx, wy)
             if g is not None:
                 self.contextRequested.emit((ev.globalPos(), g))
+            else:
+                # [v7.43] 마디의 빈 곳 — 마디 단위 메뉴(AI로 이 마디 다시 읽기·원본 그대로)
+                mb = next((b for b in getattr(lay, "measure_boxes", []) or []
+                           if b.bbox[0] <= wx <= b.bbox[2] and b.bbox[1] - 10 <= wy <= b.bbox[3] + 10), None)
+                if mb is not None:
+                    self.contextRequested.emit((ev.globalPos(), None, mb, wy))
         ev.accept()
     marqueeSelected = Signal(list)         # [드래그 다중선택] 사각형 안의 Glyph 목록
     badgeClicked = Signal(object, str)     # [v7.00] ! 배지 클릭 → (마디, 상태)
@@ -1230,6 +1236,19 @@ class ScorePanel(SyncedViewport):
         for s in L.systems:
             systems_by_idx.setdefault(s.index, []).append(s)
 
+        bb = getattr(self, "ai_busy_box", None)       # [v7.43] AI가 읽는 마디 — 깜박이는 파란 테두리
+        if bb is not None:
+            import time as _t
+            x0_, y0_ = self.world_to_widget(bb[0], bb[1])
+            x1_, y1_ = self.world_to_widget(bb[2], bb[3])
+            a_ = int(90 + 80 * abs(((_t.time() * 1.5) % 2) - 1))
+            painter.save()
+            painter.setPen(QPen(QColor(37, 99, 235, a_ + 60), 3, Qt.DashLine))
+            painter.setBrush(QColor(37, 99, 235, a_ // 4))
+            painter.drawRoundedRect(QRectF(x0_ - 4, y0_ - 4, x1_ - x0_ + 8, y1_ - y0_ + 8), 6, 6)
+            painter.setPen(QColor(29, 78, 216))
+            painter.drawText(QPointF(x0_ + 4, y0_ - 8), "AI가 읽는 중…")
+            painter.restore()
         self._badge_hits = []                        # [v7.00] ! 배지 자리(화면 좌표) — 올리면 까닭을 보여 준다
         for mb in L.measure_boxes:
             sys_members = sorted(systems_by_idx[mb.measure.system],
@@ -5454,6 +5473,9 @@ class ScoreEditorWindow(QMainWindow):
     def _score_context_menu(self, payload):
         """[v2.41] 편집 악보 오른쪽 버튼 메뉴 — 고른 것에 쓸 수 있는 동작.
         [v2.52] 이미 고른 음표 위에서 누른 경우에만 연다."""
+        if len(payload) == 4:
+            self._measure_context_menu(*payload)
+            return
         gpos, g = payload
         sel = self.selected_multi or ([self.selected] if self.selected is not None else [])
         if g is None or g.element not in sel:
@@ -5536,6 +5558,71 @@ class ScoreEditorWindow(QMainWindow):
             self._set_status(f"{meas.number}마디의 '원본 그대로' 표시를 지웠습니다")
 
     # ---------------------------------------------------------------- [v7.30] AI로 한 마디 읽기
+    def _measure_context_menu(self, gpos, _g, mb, wy):
+        """[v7.43] 마디 빈 곳 오른쪽 버튼 — 음표를 먼저 고르지 않아도 마디 단위 동작을 쓴다."""
+        meas = mb.measure
+        sn = 1
+        grp = (self.staff_groups or {}).get(meas.system) or []
+        if len(grp) > 1:
+            oy = wy / (self.sx or 1.0)
+            sn = 1 + min(range(len(grp)), key=lambda i: abs((grp[i][0] + grp[i][4]) / 2.0 - oy))
+        menu = QMenu(self)
+        try:
+            from omr_bridge import ai_text as _ait
+            act_ai = menu.addAction(f"AI로 이 마디 다시 읽기 ({meas.number}마디"
+                                    + (f" · {sn}번째 보표)" if len(grp) > 1 else ")"))
+            act_ai.setEnabled(bool(_ait.api_key()))
+            if not _ait.api_key():
+                act_ai.setText(act_ai.text() + " — AI 암호문 필요")
+        except Exception:
+            act_ai = None
+        if getattr(meas, "source_as_is", False):
+            act_src = menu.addAction(f"'원본 그대로' 표시 지우기 ({meas.number}마디)")
+        else:
+            act_src = menu.addAction(f"이 마디는 원본 그대로 — 박자 검사에서 빼기 ({meas.number}마디)")
+        chosen = menu.exec(gpos)
+        if chosen is act_src:
+            self._toggle_source_as_is(meas)
+        elif act_ai is not None and chosen is act_ai:
+            self._ai_read_measure_at((mb.bbox[0] + mb.bbox[2]) / 2.0, meas.system, sn)
+
+    def _ai_busy_tick(self):
+        """[v7.43] AI 읽는 동안: 상태 줄을 파란 굵은 글씨 + 도는 표시 + 지난 초로(살아 있다는 신호)."""
+        job = getattr(self, "_ai_busy_job", None)
+        if job is None:
+            return
+        import time as _t
+        n = int(_t.time() - job["t0"])
+        spin = "◐◓◑◒"[int(_t.time() * 4) % 4]
+        self.status.setText(f"{spin}  AI가 {job['meas'].number}마디를 읽는 중… {n}초 "
+                            f"(보통 10~40초 — 그동안 다른 편집을 해도 됩니다)")
+        self.score_panel.update()
+
+    def _ai_busy(self, job):
+        from PySide6.QtCore import QTimer
+        import time as _t
+        if job is None:
+            self._ai_busy_job = None
+            t = getattr(self, "_ai_busy_timer", None)
+            if t is not None:
+                t.stop()
+            self.status.setStyleSheet(getattr(self, "_status_css0", ""))
+            self.score_panel.ai_busy_box = None
+            self.score_panel.update()
+            return
+        job["t0"] = _t.time()
+        self._ai_busy_job = job
+        if not hasattr(self, "_status_css0"):
+            self._status_css0 = self.status.styleSheet()
+        self.status.setStyleSheet(self._status_css0 + "; color:#1d4ed8; font-weight:bold")
+        if getattr(self, "_ai_busy_timer", None) is None:
+            self._ai_busy_timer = QTimer(self)
+            self._ai_busy_timer.timeout.connect(self._ai_busy_tick)
+        self._ai_busy_timer.start(250)
+        self.score_panel.ai_busy_box = job.get("mb_box")
+        self.score_panel.update()
+        self._ai_busy_tick()
+
     def _ai_read_measure_at(self, wx, line, sn):
         """원본 x(화면 좌표 wx)가 든 줄 line·보표 sn의 마디를 잘라 AI에 묻는다(작업 스레드). 결과는 _on_ai_measure_done."""
         from omr_bridge import ai_text as _ait, ai_notes as _an
@@ -5576,8 +5663,9 @@ class ScoreEditorWindow(QMainWindow):
             ts_text = f"{tsc[0]}/{tsc[1]}" if isinstance(tsc, (tuple, list)) and len(tsc) == 2 else ts_text
         fifths = self.score.key_at(meas.number)
         self._ai_measure_busy = True
-        self._set_status(f"AI로 {meas.number}마디를 읽는 중… (몇 초 걸립니다)")
-        job = {"meas": meas, "sn": sn, "gray": gray, "ys": ys, "il": il, "box": box, "dy": dy, "score": self.score}
+        job = {"meas": meas, "sn": sn, "gray": gray, "ys": ys, "il": il, "box": box, "dy": dy, "score": self.score,
+               "mb_box": tuple(mb.bbox)}
+        self._ai_busy(job)
 
         def work():
             try:
@@ -5590,6 +5678,7 @@ class ScoreEditorWindow(QMainWindow):
     def _on_ai_measure_done(self, job):
         from omr_bridge import ai_notes as _an
         self._ai_measure_busy = False
+        self._ai_busy(None)
         meas, sn = job["meas"], job["sn"]
         if job.get("score") is not self.score:
             return                                      # 그새 다른 악보를 열었다
@@ -5603,6 +5692,15 @@ class ScoreEditorWindow(QMainWindow):
             return
         if not res["elements"]:
             self._set_status(f"AI로 {meas.number}마디 읽기: 음표를 받지 못했습니다")
+            return
+        if _an.same_as_current(meas, sn, res):
+            # [v7.43] AI도 지금과 똑같이 읽었다 — '바꿨습니다'라고 하면 아무것도 안 바뀐 화면과 어긋난다
+            memo = (res.get("uncertain") or "").strip()
+            QMessageBox.information(
+                self, f"AI로 {meas.number}마디 읽기",
+                f"AI도 지금 화면과 같은 음표를 읽었습니다 — 바꿀 것이 없습니다.\n\n{_an.summary_text(res)}"
+                + ("\n\n빠진 음이 있다면 원본의 주황 점선을 눌러 붓 후보 '음표 넣기'로 넣어 주세요." if memo else ""))
+            self._set_status(f"AI로 {meas.number}마디 읽기: 지금과 같아 바꾸지 않았습니다")
             return
         box = QMessageBox(self)
         box.setWindowTitle(f"AI로 {meas.number}마디 읽기")
@@ -5621,7 +5719,9 @@ class ScoreEditorWindow(QMainWindow):
         _an.apply(meas, sn, res)
         self._dirty = True
         self._rerender()
-        self._set_status(f"AI가 읽은 대로 {meas.number}마디를 바꿨습니다 — 박 합 {res['sum_beats']:g}/{res['cap']:g}, "
+        self._set_status(f"AI가 읽은 대로 {meas.number}마디를 바꿨습니다"
+                         + (" (두 성부)" if res.get("two_voices") else "")
+                         + f" — 박 합 {res['sum_beats']:g}/{res['cap']:g}, "
                          f"원본 확인 {res['confirmed']}/{res['total']}음 (Ctrl+Z로 되돌리기)")
 
     def _align_selected(self):

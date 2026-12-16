@@ -27,7 +27,11 @@ def _base_dir():
 
 
 _FONT_DIR = os.path.join(_base_dir(), "src", "fonts")
-_CANDIDATES = ["Bravura.otf", "Bravura.ttf", "Leland.otf", "Petaluma.otf"]
+# [v7.43] 그리기는 Leland(MuseScore 4 기본 글꼴)를 먼저 — Bravura보다 플랫 둥근 배·꼬리 끝·4분쉼표가 가늘고 날렵해
+# 교과서·성가 PDF(가는 글꼴) 모양에 가깝다. 원본 잉크와 모양을 맞춰 보는 인식(붓 후보·임시표 찾기)은 지금까지 맞춰 온
+# Bravura를 그대로 쓴다(get_match_font) — 인식 결과가 글꼴 바꿈에 흔들리지 않게.
+_CANDIDATES = ["Leland.otf", "Bravura.otf", "Bravura.ttf", "Petaluma.otf"]
+_MATCH_CANDIDATES = ["Bravura.otf", "Bravura.ttf", "Leland.otf", "Petaluma.otf"]
 
 # SMuFL 표준 코드포인트(https://w3c.github.io/smufl/latest/tables/)
 GLYPHS = {
@@ -75,6 +79,27 @@ def _font_path():
         if os.path.exists(p):
             return p
     return None
+
+
+@lru_cache(maxsize=1)
+def _match_font_path():
+    for name in _MATCH_CANDIDATES:
+        p = os.path.normpath(os.path.join(_FONT_DIR, name))
+        if os.path.exists(p):
+            return p
+    return None
+
+
+@lru_cache(maxsize=64)
+def get_match_font(px: int) -> ImageFont.FreeTypeFont | None:
+    """인식(원본 잉크와 모양 맞추기)용 글꼴 — 늘 Bravura가 먼저."""
+    path = _match_font_path()
+    if not path:
+        return None
+    try:
+        return ImageFont.truetype(path, max(6, int(px)))
+    except Exception:
+        return None
 
 
 def font_available() -> bool:

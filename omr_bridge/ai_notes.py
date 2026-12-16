@@ -41,6 +41,10 @@ TOOL = {
                     "duration": {"type": "string", "enum": list(DUR_KEYS)},
                     "dots": {"type": "integer", "minimum": 0, "maximum": 2},
                     "tuplet": {"type": ["integer", "null"], "description": "3 for a triplet member, else null"},
+                    "voice": {"type": "integer", "enum": [1, 2],
+                              "description": "1 normally. Only when the staff carries two independent voices "
+                                             "(stems up and stems down with different rhythms): 1 = upper voice "
+                                             "(stems up), 2 = lower voice (stems down)"},
                     "x": {"type": "number", "description": "horizontal centre of the note head (or rest) as a "
                                                            "fraction of the image width, 0..1"},
                 }}},
@@ -57,7 +61,10 @@ PROMPT = (
     "beats in total. Lyric syllables, chord names and fingering may overlap note heads — they are text, not notes; "
     "a hollow (white) head crossed by a letter stroke is still a half or whole note.\n"
     "Report every note and rest of this measure left to right with the report_measure_notes tool. For chords list "
-    "all pitches in one event. Use scientific pitch (C4 = middle C).{hint}"
+    "all pitches in one event (heads on one shared stem are one chord). If the staff has two independent voices "
+    "(stems up and stems down moving in different rhythms), report both: voice 1 = upper (stems up), voice 2 = lower "
+    "(stems down); each voice must fill the whole measure on its own — a head shared by both voices goes in both. "
+    "Use scientific pitch (C4 = middle C). Keep 'uncertain' to one short sentence.{hint}"
 )
 
 _CLEF_NAME = {"G": "treble (G)", "F": "bass (F)", "C": "alto (C)"}
@@ -131,7 +138,7 @@ def request(png, clef, fifths, ts_text, cap, xl, xr, hint=""):
         hint=(" " + hint) if hint else "")},
         {"type": "image", "source": {"type": "base64", "media_type": "image/png",
                                      "data": base64.b64encode(png).decode("ascii")}}]
-    return ai_text._call(content, max_tokens=2000, timeout=90, tool=TOOL,
+    return ai_text._call(content, max_tokens=8000, timeout=120, tool=TOOL,     # [v7.43] 2000은 두 성부에서 잘림
                          check=lambda d: isinstance(d.get("events"), list))
 
 
@@ -237,7 +244,7 @@ def build(score, m, sn, data, gray, ys, il, crop_box, dy=0.0):
     kmap = _alter_map(fifths)
     top = ys[0]
     old = [e for e in m.elements if e.staff_no == sn]
-    used = []
+    used_by = {}
     out, lines = [], []
     n_notes = n_ok = 0
     cg = max([e.chord_group for e in m.elements] + [0]) + 1
@@ -247,16 +254,21 @@ def build(score, m, sn, data, gray, ys, il, crop_box, dy=0.0):
             continue
         dots = int(ev.get("dots") or 0)
         trip = ev.get("tuplet") == 3
+        try:
+            vo = 2 if int(ev.get("voice") or 1) == 2 else 1
+        except (TypeError, ValueError):
+            vo = 1
+        used = used_by.setdefault(vo, [])          # 두 성부가 같이 쓰는 머리는 성부마다 한 번씩 쓸 수 있다
         x = cx0 + float(ev.get("x") or 0.0) * cw
         if ev.get("type") == "rest" or not ev.get("pitches"):
-            el = Element(kind="rest", duration_base=base, dotted=dots >= 1, staff_no=sn, voice_no=1)
+            el = Element(kind="rest", duration_base=base, dotted=dots >= 1, staff_no=sn, voice_no=vo)
             el.double_dot = dots >= 2
             el.src_x = int(x)
             el.src_bbox = (int(x - 0.5 * il), int(ys[1] + dy), int(il), int(2 * il))
             if trip:
                 el.in_triplet, el.tup_actual, el.tup_normal = True, 3, 2
             out.append(el)
-            lines.append(("rest", f"{NAMES_KO[base]}{'점' * dots}쉼표", None))
+            lines.append(("rest", f"{NAMES_KO[base]}{'점' * dots}쉼표", el))
             continue
         chord = []
         for p in ev.get("pitches") or []:
@@ -308,7 +320,7 @@ def build(score, m, sn, data, gray, ys, il, crop_box, dy=0.0):
                 mark = "same"
             else:
                 el = Element(kind="note", duration_base=base, dotted=dots >= 1, step=step, octave=octave, alter=alter,
-                             staff_no=sn, voice_no=1)
+                             staff_no=sn, voice_no=vo)
                 el.double_dot = dots >= 2
                 if box is not None:
                     el.src_bbox = (int(box[0]), int(box[1] + dy), int(box[2] - box[0]), int(box[3] - box[1]))
@@ -321,7 +333,7 @@ def build(score, m, sn, data, gray, ys, il, crop_box, dy=0.0):
                 el.from_ai = True
             if trip:
                 el.in_triplet, el.tup_actual, el.tup_normal = True, 3, 2
-            el.voice_no = 1
+            el.voice_no = vo
             chord.append(el)
             lines.append((mark, f"{step}{_ACC_KO.get(alter, '')}{octave} {NAMES_KO[base]}{'점' * dots}음표", el))
         if len(chord) > 1:
@@ -335,25 +347,43 @@ def build(score, m, sn, data, gray, ys, il, crop_box, dy=0.0):
     probe = copy.copy(m)
     probe.elements = [e for e in m.elements if e.staff_no != sn] + out
     cap = ed._capacity_of(score, m)
-    tot = 0.0
+    sums = {}
     seen = set()
     for e in out:
         if e.chord_group != -1:
             if e.chord_group in seen:
                 continue
             seen.add(e.chord_group)
-        tot += e.quarter_length()
-    # 그 보표의 다른 성부(2성부 등)는 그대로 둔다 — AI는 1성부만 읽었다고 보고 1성부만 바꾼다
+        sums[e.voice_no] = sums.get(e.voice_no, 0.0) + e.quarter_length()
+    tot = sums.get(1, 0.0)
+    two = 2 in sums
+    ok = all(abs(v - cap) < 1e-3 for v in sums.values()) if sums else False
+    # 한 성부로 읽었으면 그 보표의 다른 성부(2성부 등)는 그대로 두고 1성부만 바꾼다. 두 성부로 읽었으면 보표 전체를 바꾼다
     return {"elements": out, "lines": lines, "confirmed": n_ok, "total": n_notes,
-            "sum_beats": round(tot, 3), "cap": cap, "ok": abs(tot - cap) < 1e-3,
+            "sum_beats": round(tot, 3), "sums": {k: round(v, 3) for k, v in sums.items()}, "two_voices": two,
+            "cap": cap, "ok": ok,
             "uncertain": str(data.get("uncertain") or "")[:200], "clef": clef}
+
+
+def _sig(e):
+    return (e.kind, e.voice_no, e.step if e.kind == "note" else None, e.octave if e.kind == "note" else None,
+            e.alter if e.kind == "note" else None, e.duration_base, bool(e.dotted), bool(getattr(e, "double_dot", False)))
+
+
+def same_as_current(m, sn, result):
+    """[v7.43] AI 결과가 지금 그 보표(바꿀 성부)와 음·길이가 똑같은가 — 같으면 '바꿀 것이 없음'으로 알린다."""
+    voices = {1, 2} if result.get("two_voices") else {1}
+    cur = sorted(_sig(e) for e in m.elements if e.staff_no == sn and e.voice_no in voices)
+    new = sorted(_sig(e) for e in result["elements"])
+    return cur == new
 
 
 def apply(m, sn, result):
     """마디 m의 보표 sn 1성부를 결과로 바꾼다(되돌리기 기록은 부르는 쪽에서)."""
-    keep = [e for e in m.elements if e.staff_no != sn or e.voice_no != 1]
+    voices = {1, 2, 3, 4} if result.get("two_voices") else {1}
+    keep = [e for e in m.elements if e.staff_no != sn or e.voice_no not in voices]
     srcs = [getattr(q, "_ai_src", None) for q in result["elements"]]
-    gone = [e for e in m.elements if e.staff_no == sn and e.voice_no == 1
+    gone = [e for e in m.elements if e.staff_no == sn and e.voice_no in voices
             and not any(e is q for q in result["elements"]) and not any(e is q for q in srcs)]
     for q in result["elements"]:
         if hasattr(q, "_ai_src"):
@@ -376,8 +406,17 @@ def summary_text(result):
              "ok_ink": "✓ 그 자리에 잉크 있음(글자와 겹쳐 모양은 확인 못 함)",
              "moved_ink": "△ 잉크가 한 칸 위·아래에 있어 옮김(모양은 확인 못 함)",
              "missing": "✗ 원본에서 머리를 못 찾음", "rest": ""}
-    rows = [f"  {txt}   {marks.get(k, '')}".rstrip() for k, txt, _e in result["lines"]]
-    head = (f"박 합 {result['sum_beats']:g} / {result['cap']:g}박 "
+    two = result.get("two_voices")
+    rows = []
+    for vo in ((1, 2) if two else (1,)):
+        if two:
+            rows.append("  [위 성부]" if vo == 1 else "  [아래 성부]")
+        rows += [f"  {txt}   {marks.get(k, '')}".rstrip() for k, txt, e_ in result["lines"]
+                 if not two or e_ is None or e_.voice_no == vo]
+    sums = result.get("sums") or {}
+    beat = (" · ".join(f"{'위' if v == 1 else '아래'} {sums[v]:g}" for v in sorted(sums)) if two
+            else f"{result['sum_beats']:g}")
+    head = (f"박 합 {beat} / {result['cap']:g}박 "
             + ("(맞음)" if result["ok"] else "(맞지 않음)")
             + f" · 원본 확인 {result['confirmed']}/{result['total']}음")
     tail = f"\nAI 메모: {result['uncertain']}" if result.get("uncertain") else ""

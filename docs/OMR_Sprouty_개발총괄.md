@@ -2,7 +2,7 @@
 
 > 광학 악보 인식기 **콩나물지기(OMR_Sprouty)** 의 지금까지 개발 내용과 앞으로의 계획을 한 곳에 정리한 문서입니다.
 > 새 대화(채팅)에서 작업을 이어갈 때 **이 문서와 최신 코드 묶음(OMR_Sprouty_vX.XX.zip)** 을 함께 올리면 됩니다.
-> 기준 버전: **v7.42** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-16
+> 기준 버전: **v7.50** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-16
 
 ---
 
@@ -318,6 +318,17 @@ OMR_Sprouty_v1.00/
 ### v2.02 — 볼타 그리기·배포 zip
 - **볼타 꺾쇠**: 번호 글자가 옛 엔진 기준 크기(ss×2.6×3 ≈ 7칸)로 남아 오선을 덮었다 → 숫자 높이 약 2칸(_font(ss×2.7)). 다리 2칸, 선 굵기 0.1칸, 가로선은 왼쪽 다리에서 시작(마디선 쪽으로 삐져나오지 않게). 높이는 오선 위 4칸(원본과 같게). 줄 첫 마디의 볼타는 음자리표·조표 뒤(첫 음 1.2칸 앞)에서 시작. 오른쪽 다리는 되돌이(:|)로 끝나는 볼타만(마지막 볼타·줄을 넘는 볼타는 열린 끝).
 - **배포 zip 한글 파일명**: 리눅스 `zip` 명령은 파일명을 UTF-8로 넣으면서 'UTF-8 표시(일반 목적 플래그 11번)'를 켜지 않아, Windows가 CP949로 읽어 `OMR_Sprouty_媛쒕컻珥앷큵.md`처럼 깨졌다. 이제 파이썬 `zipfile`로 묶는다(한글 이름에 UTF-8 표시가 자동으로 켜짐). 개발총괄 문서는 소스의 `docs/`에 들어 있다.
+
+### v7.50 — 그리기 글꼴 Leland(G06)·마디 메뉴·AI 두 성부·두 성부 마디 되살리기(V07)·꾸밈음 이음줄(S08)
+- score/smufl: 그리기 _CANDIDATES는 Leland 먼저, 인식(brush 템플릿)은 get_match_font(Bravura 먼저). src/fonts/Leland.otf + OFL_Leland.txt 번들.
+- engrave.chord_weight: 코드 글자 획 굵기(거리 변환 90% × 2 ÷ 글자 높이) ≥ 0.15면 bold → render._font_chord가 그때만 Bold. harmony에 bw·bh 저장.
+- render 임시표: acc_dx(원본 자리)라도 머리 왼쪽 0.12칸 밖으로(글꼴 폭 차이).
+- 편집기: ScorePanel.contextMenuEvent가 빈 곳이면 마디 메뉴(_measure_context_menu: AI 읽기·원본 그대로, 보표는 클릭 높이로). _ai_busy/_ai_busy_tick: 상태 줄 파란 굵은 글씨·도는 표시·초, score_panel.ai_busy_box 깜박이는 테두리. same_as_current면 '바꿀 것 없음' 창.
+- ai_notes: TOOL event에 voice(1·2), 프롬프트에 두 성부 규칙, max_tokens 2000 → 8000, 성부별 박 합(sums)·two_voices면 보표 전체 성부를 바꿈, 같은 머리는 성부마다 한 번씩 쓸 수 있음.
+- ink_check.drop_slurs_on_flags를 길이 고치기 앞으로 옮기고 두 끝 음 모두의 꼬리 자리(위·아래 기둥)를 봄. fix_multivoice_flags(성부별 꼬리 수 길이), recover_multivoice_heads(기둥 방향으로 성부 고르기 + 꼬리 수 길이 + 꼬리 수와 다른 길이 고침을 함께 찾아 measure_status ok인 조합, 꼬리 말을 많이 따르는 쪽 먼저) → 되살렸으면 recover_accidentals 다시.
+- recover_accidentals: 앞 음표가 창에 걸리면 창을 그 오른쪽~머리 0.12칸 안으로 좁히고 왼쪽 끝 조각·이 음 머리 조각은 뺌. 창 왼쪽에 걸린 작은 꼬리 끝도 뺌.
+- 꾸밈음 이음줄 찾기: 오선 줄(행 잉크 80% 넘음)을 빼고 보며 곡선이 휘었을 때만, 꾸밈음 머리 아래 → 본음 기둥 이음줄(아래로) 추가.
+- 시험 악보 149곡: 틀린 마디 61 → 59(뭉게구름 14 — tb8·tb20 두 사본), 새로 틀린 곳 0. 원본과 다른 덩어리(blobs)는 글꼴 덕에 대부분 줄어듦(예: 음악사 114 → 67).
 
 ### v7.42 — 여러 페이지 장구·타악기(G05)·장단 상자 괄호(A10)·꼬리 이음줄(S07)·틀린 맞음(V06)
 - book.append_page: 페이지 sc의 janggu_boxes·long_brackets·system_lines·perc를 dy/extra_scale만큼 옮겨 곡에 이음(_shift_janggu, perc["dy_song"]). layout._attach_gugak: dy_song이 있으면 작은 레이아웃을 page_view(-dy)로(y_shift=-dy 유지 — 원본 좌표 기둥·빔은 페이지 안 좌표). page_view가 janggu_boxes·long_brackets·system_lines·extra_k·sub_layouts를 함께 넘김. render._draw_gugak_extras: 그 페이지 밖 타악기 줄은 건너뜀.
@@ -1328,4 +1339,4 @@ QT_QPA_PLATFORM=offscreen python3 ...      # 실행 후 win._loading 이 False �
 
 ## 14. 새 대화 첫 메시지 예시
 
-> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v7.42.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.
+> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v7.50.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.

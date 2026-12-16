@@ -105,13 +105,18 @@ _FONT_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file
                           "src", "fonts", "DejaVuSans.ttf")
 
 
-@lru_cache(maxsize=64)
 def _font_chord(size):
-    """[v3.00] 기타 코드 글꼴: 번들 DejaVu Sans Bold(없으면 보통 굵기)."""
+    """[v3.00] 기타 코드 글꼴. [v7.43] 원본 코드 글자가 굵을 때만 Bold — 보통 굵기 원본(교과서 대부분)에 Bold를 쓰니
+    편집 악보가 투박해 보였다. 잴 수 없으면 보통 굵기."""
+    return _font_chord_w(size, (_ENG.get("chord_weight") or "regular") == "bold")
+
+
+@lru_cache(maxsize=64)
+def _font_chord_w(size, bold):
     import os
     size = max(6, int(size))
     p = os.path.join(os.path.dirname(_FONT_PATH), "DejaVuSans-Bold.ttf")
-    for path in (p, _FONT_PATH):
+    for path in ((p, _FONT_PATH) if bold else (_FONT_PATH,)):
         try:
             return ImageFont.truetype(path, size)
         except Exception:
@@ -1729,6 +1734,9 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
         if getattr(e, "acc_dx", None) is not None:
             # [v2.03] 원본에 찍힌 자리(머리 가운데 기준 거리) — 화음·2도에서 계산 위치가 마디선에 걸치던 문제
             ax = x + e.acc_dx * F
+            # [v7.43] 원본 글꼴의 임시표가 더 좁으면 원본 자리 그대로는 머리에 겹친다 — 머리 왼쪽 0.12칸 밖으로
+            half = {"sharp": 0.52, "flat": 0.45, "natural": 0.36}.get(acc, 0.5) * ss
+            ax = min(ax, x - rx - 0.12 * ss - half)
         # 마디선과는 0.7칸 넘게 떨어뜨린다(임시표가 마디선에 걸치지 않게)
         mb_left = _measure_left(layout, g.measure)
         if mb_left is not None:

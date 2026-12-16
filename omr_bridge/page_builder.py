@@ -378,9 +378,19 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             import traceback
             traceback.print_exc()
         notes += ik.apply_orphan_flags(score, omr, sheet)   # [v2.56] 읽은 꼬리를 길이에(4분 → 8분 등)
+        _nfl = ik.drop_slurs_on_flags(score, groups)   # [v7.42→v7.43] 음표 꼬리를 읽은 이음줄(길이 고치기 앞)
+        if _nfl:
+            notes.append(f"음표 꼬리를 잘못 읽은 이음줄 {_nfl}개를 뺐습니다")
         ik.refresh_unexplained(score)                                                  # [v7.41] 쓴 머리 빼고 다시 셈
         _col = ik.collapse_split_voices(score, groups)                                 # [v7.41] 쪼개진 성부 모으기
         notes += ik.fix_durations_by_ink(score, ik._gray(img, up), groups, blobs)   # [v3.62] 머리 속·점 수·꼬리로 길이 확인
+        _mv = ik.fix_multivoice_flags(score, ik._gray(img, up), groups)              # [v7.43] 두 성부 마디 꼬리 수
+        _rmv = ik.recover_multivoice_heads(score, blobs, ik._gray(img, up), groups)
+        if _rmv:
+            notes += ik.recover_accidentals(score, ik._gray(img, up), groups)      # 되살린 음의 임시표(♮ 등)
+        _mv = sorted(set(_mv) | set(_rmv))
+        if _mv:
+            notes.append("두 성부 마디의 음표 길이를 꼬리 수로 고쳤습니다: " + ", ".join(f"{n}마디" for n in _mv))
         _col_all = sorted(set(ik.finish_collapse(score, _col)) | set(getattr(score, "_collapsed_ok", []) or []))
         if _col_all:
             notes.append(f"여러 성부로 쪼개 읽은 마디를 한 성부로 모았습니다: {', '.join(map(str, _col_all))}마디")
@@ -455,9 +465,6 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             notes += ik.drop_fermatas_in_lyrics(score, omr, sheet, _lb)      # [v7.00] 가사 글자를 읽은 늘임표
             notes += ik.drop_articulations_in_lyrics(score, _lb)              # [v7.21] 가사 글자를 읽은 악센트 등
             notes += ik.drop_tuplets_in_lyrics(score, omr, sheet, _lb)        # [v7.32] 가사 글자를 읽은 셋잇단 3
-            _nfl = ik.drop_slurs_on_flags(score, groups)                    # [v7.42] 음표 꼬리를 읽은 이음줄
-            if _nfl:
-                notes.append(f"음표 꼬리를 잘못 읽은 이음줄 {_nfl}개를 뺐습니다")
             _nls = ik.drop_slurs_in_lyrics(score, omr, groups, sheet, _lb)   # [v7.00] 가사 글자를 읽은 이음줄
             if _nls:
                 notes.append(f"가사 글자를 잘못 읽은 이음줄 {_nls}개를 뺐습니다")
@@ -579,6 +586,9 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         from score import engrave as _eng
         from omr_bridge import ink_check as _ik2
         score.engrave = _eng.measure(_ik2._gray(img, ctx.get("_upscale_factor") or 1.0), ctx)
+        _cw = _eng.chord_weight(_ik2._gray(img, ctx.get("_upscale_factor") or 1.0), score, ctx)
+        if _cw:
+            score.engrave["chord_weight"] = _cw                       # [v7.43] 코드 글자 굵기(원본)
         if ctx.get("hangul_font"):
             score.engrave["lyric_font"] = ctx["hangul_font"]          # [v6.14] 가사 글꼴 갈래(명조·고딕)
         elif _ai and _ai.get("lyric_font"):
@@ -798,6 +808,10 @@ def attach_pdf_chords(score, text_items, staff_groups, il):
         e = min(cand, key=lambda q: abs((q.src_bbox[0] + q.src_bbox[2] / 2.0) - cx))
         h = _ch.parse(t)
         h.update({"x": cx, "y": cy, "src": it.get("src") or "pdf"})
+        if it.get("x0") is not None and it.get("x1") is not None:
+            h["bw"] = float(it["x1"]) - float(it["x0"])               # [v7.43] 글자 굵기 재기용 너비·높이
+        if it.get("h"):
+            h["bh"] = float(it["h"])
         e.harmony = h
         n += 1
     return keep, n

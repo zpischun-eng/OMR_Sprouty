@@ -4,6 +4,12 @@
 음악 폰트를 넣으세요. **폰트가 없어도 프로그램은 정상 동작**하며, 기존
 벡터 방식으로 자동 폴백합니다.
 
+## [v7.50] 함께 들어 있는 글꼴
+
+- `Leland.otf` — 편집 악보 **그리기**에 먼저 씀(MuseScore 4 기본 글꼴, SIL OFL — 라이선스 `OFL_Leland.txt`).
+  Bravura보다 플랫·꼬리 끝·4분쉼표가 가늘고 날렵해 교과서·성가 PDF 모양에 가깝다.
+- `Bravura.otf` — 원본 잉크와 기호 모양을 **맞춰 보는 인식**(붓 후보·임시표 찾기)에 씀. Leland가 없으면 그리기에도 씀.
+
 ## 권장: Bravura (무료, 상업 배포 가능 — SIL Open Font License)
 
 1. https://github.com/steinbergmedia/bravura 접속

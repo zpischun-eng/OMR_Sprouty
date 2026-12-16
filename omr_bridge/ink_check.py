@@ -925,7 +925,7 @@ def accept_suggestion(score, sug):
         main = sug.get("main")
         if sug.get("slur") and main is not None and main in m.elements:
             from score.model import Arc
-            arc_ = Arc(start=el, stop=main, kind="slur", above=True)
+            arc_ = Arc(start=el, stop=main, kind="slur", above=not sug.get("slur_below"))
             if sug.get("slur_curve"):
                 arc_.src_curve = tuple(sug["slur_curve"])         # [v2.30] 원본 곡선
             score.arcs.append(arc_)
@@ -1389,6 +1389,7 @@ def find_graces(score, img_bgr, staff_groups, omr_path=None, scale=1.0, _dbg=Non
                        for sx, sy, sw, sh in slur_boxes)
             # [v2.30] 원본에 그 이음줄 곡선이 있으면 곡선 그대로 쓰도록 찾아 둔다
             slur_curve = None
+            slur_below = False
             for (sx, sy, sw, sh), cv in zip(slur_boxes, _slur_curves(omr_path, getattr(score, "_omr_sheet", 1))
                                             if omr_path else []):
                 if cv and sx <= gx1 + il and sx + sw >= mx - il and sy - 2 * il <= gy0 <= sy + sh + 3 * il:
@@ -1399,22 +1400,51 @@ def find_graces(score, img_bgr, staff_groups, omr_path=None, scale=1.0, _dbg=Non
                 top_ = min(gy0, my) - 2.8 * il
                 bot_ = min(gy0, my) - 0.2 * il
                 ca, cb = int(gx1 + 0.6 * il), int(mx + mw * 0.5)
+                def _no_lines(msk):
+                    # [v7.43] 오선(거의 모든 열에 잉크인 가로줄)은 빼고 본다 — 오선 한 줄만으로 '이음줄 있음'이 되어
+                    # 오선 위에 납작한 가짜 이음줄이 그려졌다(쾌지나칭칭나네 꾸밈음 → 본음, 얼룩처럼 보임)
+                    if msk.size:
+                        msk = msk.copy()
+                        msk[msk.mean(axis=1) > 0.8, :] = False
+                    return msk
+
+                def _curved(cv_):
+                    if not cv_:
+                        return False
+                    ya_, yb_ = cv_[1], cv_[7]
+                    return abs((cv_[3] + cv_[5]) / 2.0 - (ya_ + yb_) / 2.0) >= 0.12 * il
                 if cb - ca >= 3:
-                    arc = gray[max(0, int(top_)):max(0, int(bot_)), ca:cb] < 140
+                    arc = _no_lines(gray[max(0, int(top_)):max(0, int(bot_)), ca:cb] < 140)
                     slur = bool(arc.size) and arc.any(axis=0).mean() > 0.7
+                    if slur and slur_curve is None and not _curved(_trace_curve(arc, ca, max(0, int(top_)))):
+                        slur = False
                     if slur and slur_curve is None:
                         slur_curve = _trace_curve(arc, ca, max(0, int(top_)))      # [v2.30] 원본 잉크로 곡선
                     if not slur:
                         # 아래로 휜 이음줄(머리 아래 — "교회" 36마디)
                         lo_ = max(gy1, my + mh) + 0.2 * il
-                        arc2 = gray[int(lo_):min(H, int(lo_ + 2.6 * il)), ca:cb] < 140
+                        arc2 = _no_lines(gray[int(lo_):min(H, int(lo_ + 2.6 * il)), ca:cb] < 140)
                         slur = bool(arc2.size) and arc2.any(axis=0).mean() > 0.7
+                        if slur and slur_curve is None and not _curved(_trace_curve(arc2, ca, int(lo_))):
+                            slur = False
+                    if not slur:
+                        # [v7.43] 꾸밈음 머리 아래에서 본음 기둥으로 올라가는 짧은 이음줄(본음 기둥이 아래로 — 쾌지나칭칭나네)
+                        la_, lb_ = int(gx0 + 0.3 * (gx1 - gx0)), int(mx)
+                        lt_, lbt = int(gy1 - 0.1 * il), int(min(H, gy1 + 1.4 * il))
+                        if lb_ - la_ >= 3 and lbt - lt_ >= 3:
+                            arc3 = _no_lines(gray[lt_:lbt, la_:lb_] < 140)
+                            cv3 = _trace_curve(arc3, la_, lt_) if arc3.size else None
+                            if arc3.size and arc3.any(axis=0).mean() > 0.7 and _curved(cv3) \
+                                    and (cv3[3] + cv3[5]) / 2.0 > (cv3[1] + cv3[7]) / 2.0:
+                                slur, slur_below = True, True
+                                if slur_curve is None:
+                                    slur_curve = cv3
                         slur_below = slur
                         if slur and slur_curve is None:
                             slur_curve = _trace_curve(arc2, ca, int(lo_))
             acc = {1: "♯", -1: "♭"}.get(alter, "")
             out.append({"measure": m.number, "element": el, "chord_with": None, "kind": "grace",
-                        "main": main, "slur": slur, "slur_curve": slur_curve,
+                        "main": main, "slur": slur, "slur_curve": slur_curve, "slur_below": slur_below,
                         "blob": {"box": (gx0, gy0, gx1, gy1), "il": il, "kind": "grace", "line": m.system,
                                  "staff_no": main.staff_no, "measure": m.number},
                         "text": f"{m.number}마디 · 꾸밈음 {step}{acc}{octave} → "
@@ -2736,10 +2766,17 @@ def recover_accidentals(score, gray, staff_groups, _dbg=None):
             if xb - xa < 0.8 * il or yb - ya < 2 * il:
                 continue
             # 다른 음표 머리·기둥이 이 자리에 있으면 건너뜀
-            if any(o is not e and o.src_bbox and o.src_bbox[0] + o.src_bbox[2] > xa - 0.3 * il
-                   and o.src_bbox[0] < xb and abs((o.src_bbox[1] + o.src_bbox[3] / 2.0) - cy) < 3.5 * il
-                   for o in m.elements):
-                continue
+            # [v7.43] 앞 음표의 머리가 창 왼쪽에 걸리기만 하면 창을 그 오른쪽부터로 좁혀 본다(뭉게구름 14마디: 16분 화음
+            # 바로 뒤 A♯ — 창이 앞 머리에 걸려 통째로 건너뛰었다)
+            near_ = [o for o in m.elements if o is not e and o.src_bbox and o.src_bbox[0] + o.src_bbox[2] > xa - 0.3 * il
+                     and o.src_bbox[0] < xb and abs((o.src_bbox[1] + o.src_bbox[3] / 2.0) - cy) < 3.5 * il]
+            if near_:
+                if any(o.src_bbox[0] >= xa - 0.3 * il and o.src_bbox[0] + o.src_bbox[2] > xb - 0.9 * il for o in near_):
+                    continue
+                xa = int(max(o.src_bbox[0] + o.src_bbox[2] for o in near_) + 0.12 * il)
+                xb = int(x0 + 0.12 * il)                    # 임시표가 머리 상자에 살짝 걸려도 담는다(머리 조각은 아래에서 뺌)
+                if xb - xa < 0.8 * il:
+                    continue
             reg = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
             # 오선·덧줄 걷어 내기: 가로로 긴 얇은 줄(세로 두께 0.25칸 이하)
             hk = cv2.getStructuringElement(cv2.MORPH_RECT, (max(3, int(1.2 * il)), 1))
@@ -2754,6 +2791,12 @@ def recover_accidentals(score, gray, staff_groups, _dbg=None):
                 if ar < 0.03 * il * il:
                     continue
                 if bx == 0 and bh > 1.2 * il and bw < 0.3 * il:      # 창 왼쪽 끝에 걸린 세로줄(마디선·앞 기둥)
+                    continue
+                if near_ and bx == 0:                       # [v7.43] 좁힌 창: 왼쪽 끝에 걸린 것은 앞 음표의 꼬리·머리
+                    continue
+                if near_ and xa + bx >= x0 - 0.1 * il:      # 이 음 머리의 왼쪽 조각
+                    continue
+                if bx == 0 and bw < 0.6 * il and bh < 1.6 * il:   # [v7.43] 창 왼쪽에 걸린 앞 음표 꼬리 끝(뭉게구름 14 ♮)
                     continue
                 keep[lab == j] = 1
             yy, xx = np.nonzero(keep)
@@ -2777,7 +2820,7 @@ def recover_accidentals(score, gray, staff_groups, _dbg=None):
                 continue
             old = e.alter
             e.alter, e.accidental = ALT[kind], kind
-            e.acc_dx = (xa + (bx0 + bx1) / 2.0) - (x0 + w / 2.0)
+            e.acc_dx = float((xa + (bx0 + bx1) / 2.0) - (x0 + w / 2.0))
             for o in els:
                 if (o.src_x > e.src_x and o.staff_no == e.staff_no and o.step == e.step and o.octave == e.octave
                         and not o.accidental and o.alter == old):
@@ -4011,16 +4054,18 @@ def drop_slurs_in_lyrics(score, omr_path, staff_groups, sheet, bands):
 
 
 def drop_slurs_on_flags(score, staff_groups):
-    """[v7.42] 꼬리 달린(빔 없는) 8·16분음표의 꼬리 곡선을 이음줄로 읽은 것을 지운다(쾌지나칭칭나네 1마디: 16분음표
-    두 개의 겹꼬리가 첫 음에서 셋째 음으로 가는 이음줄로 읽혔다). 곡선 전체가 시작 음의 기둥 오른쪽, 머리 위
-    ~기둥 끝 사이(꼬리 자리)에 들어 있고 짧으면(4칸 미만) 꼬리다. 진짜 이음줄은 기둥 끝 위나 머리 아래로 지난다."""
+    """[v7.42] 음표 꼬리 곡선을 이음줄로 읽은 것을 지운다.
+    - 쾌지나칭칭나네 1마디: 빔 없는 16분 두 개의 겹꼬리(위 기둥) → 첫 음에서 셋째 음으로 가는 이음줄
+    - [v7.43] 뭉게구름 14마디: 아래 기둥 점8분 F의 꼬리 → 앞 음 A3에서 F로 오는 이음줄(그래서 F가 점4분이 됨)
+    두 끝 음 중 하나의 꼬리 자리(기둥 바깥쪽 1.6칸 안, 머리 끝 ~ 기둥 끝 사이)에 곡선 전체가 들어 있고 4칸보다 짧으면
+    꼬리다. 진짜 이음줄은 머리 위·아래를 지나 기둥 끝 바깥으로 나간다."""
     n = 0
     for a in list(score.arcs):
         s, e = a.start, a.stop
         cv_ = getattr(a, "src_curve", None)
-        if a.kind != "slur" or getattr(a, "auto_added", False) or not cv_ or len(cv_) < 8 or not s.src_bbox:
+        if a.kind != "slur" or getattr(a, "auto_added", False) or not cv_ or len(cv_) < 8:
             continue
-        if s.kind != "note" or s.is_grace or s.duration_base < 8 or getattr(s, "beam_group", -1) != -1:
+        if isinstance(cv_[0], (tuple, list)):
             continue
         m = next((m_ for m_ in score.measures if s in m_.elements), None)
         grp = (staff_groups or {}).get(m.system) if m else None
@@ -4028,20 +4073,225 @@ def drop_slurs_on_flags(score, staff_groups):
             continue
         ys = grp[s.staff_no - 1]
         il = (ys[4] - ys[0]) / 4.0
-        hx, hy, hw, hh = s.src_bbox
         xs, yv = list(cv_[0::2]), list(cv_[1::2])
-        stem = getattr(s, "src_stem", None)
-        top = (stem[1] if stem else hy - 3.5 * il) - 0.3 * il
-        if not (hx + hw - 0.4 * il <= xs[0] <= hx + hw + 1.2 * il):
-            continue
         if max(xs) - min(xs) >= 4.0 * il:
             continue
-        if min(yv) >= top and max(yv) <= hy + 0.2 * hh:
+        hit = False
+        for q in (s, e):
+            if q.kind != "note" or q.is_grace or not q.src_bbox or getattr(q, "beam_group", -1) != -1:
+                continue
+            hx, hy, hw, hh = q.src_bbox
+            stem = getattr(q, "src_stem", None)
+            up = None
+            if stem:
+                if stem[1] < hy - 0.8 * il and stem[2] <= hy + hh + 0.5 * il:
+                    up = True
+                elif stem[2] > hy + hh + 0.8 * il and stem[1] >= hy - 0.5 * il:
+                    up = False
+            elif q is s and q.duration_base >= 8:
+                up = True                       # 기둥을 모르면 예전 규칙(위 기둥 시작 음)만
+            if up is None:
+                continue
+            sx_ = stem[0] if stem else hx + hw
+            if up:
+                top = (stem[1] if stem else hy - 3.5 * il) - 0.3 * il
+                inside = (sx_ - 0.4 * il <= min(xs) and max(xs) <= sx_ + 1.6 * il
+                          and min(yv) >= top and max(yv) <= hy + 0.2 * hh)
+            else:
+                bot = stem[2] + 0.3 * il
+                inside = (sx_ - 0.4 * il <= min(xs) and max(xs) <= sx_ + 1.6 * il
+                          and min(yv) >= hy + 0.8 * hh and max(yv) <= bot)
+            if inside:
+                hit = True
+                break
+        if hit:
             score.arcs.remove(a)
             s.slur_start = False
             e.slur_stop = False
             n += 1
     return n
+
+
+def fix_multivoice_flags(score, gray, staff_groups):
+    """[v7.43] 두 성부 마디의 음표 길이를 꼬리 수로 바로잡는다(길이 고치기 fix_durations_by_ink는 한 성부 마디만 본다).
+    빔 없는 채운 머리 음의 기둥 끝 꼬리 수(_flag_base)가 지금 길이와 다르면 바꿔 보고, 그 성부의 박 합이 마디 길이와
+    딱 맞을 때만 둔다(뭉게구름 14마디: 꼬리를 이음줄로 읽어 점8분 F·A가 점4분이 됨). 반환: 고친 마디 번호들."""
+    from score import editing as ed
+    fixed = []
+    for m in score.measures:
+        if getattr(m, "source_as_is", False):
+            continue
+        grp = (staff_groups or {}).get(m.system)
+        if not grp:
+            continue
+        cap = ed._capacity_of(score, m)
+        for sn in range(1, len(grp) + 1):
+            voices = sorted({e.voice_no for e in m.elements if e.staff_no == sn and not e.is_grace})
+            if len(voices) < 2:
+                continue
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            for vo in voices:
+                sums = m.quarter_sum_by_voice(cap)
+                if abs(sums.get((sn, vo), 0.0) - cap) < 1e-3:
+                    continue
+                cands = []
+                for e in m.elements:
+                    if e.staff_no != sn or e.voice_no != vo or e.kind != "note" or e.is_grace \
+                            or e.duration_base < 4 or getattr(e, "beam_group", -1) != -1 \
+                            or getattr(e, "in_triplet", False) or not getattr(e, "src_stem", None):
+                        continue
+                    fb = _flag_base(gray, e, il)
+                    if fb and fb != e.duration_base:
+                        cands.append((e, fb))
+                if not cands or len(cands) > 4:
+                    continue
+                import itertools
+                done = False
+                for k in range(1, len(cands) + 1):
+                    for combo in itertools.combinations(cands, k):
+                        old = [(e, e.duration_base) for e, _fb in combo]
+                        for e, fb in combo:
+                            e.duration_base = fb
+                        if abs(m.quarter_sum_by_voice(cap).get((sn, vo), 0.0) - cap) < 1e-3:
+                            done = True
+                            break
+                        for e, b0 in old:
+                            e.duration_base = b0
+                    if done:
+                        break
+                if done:
+                    fixed.append(m.number)
+    return sorted(set(fixed))
+
+
+def recover_multivoice_heads(score, blobs, gray, staff_groups):
+    """[v7.43] 두 성부 마디에서 Audiveris가 머리로는 읽었지만 성부에 넣지 못해 버린 음을 되살린다
+    (recover_dropped_notes는 한 성부 마디만 본다). 머리의 기둥 방향(위·아래)이 같은 성부에 넣고, 꼬리 수로 길이를 정해
+    그 성부가 마디 길이를 정확히 채울 때만 넣는다(뭉게구름 14마디 끝: 위 성부 A8, 아래 성부 A♮8). 반환: 고친 마디들."""
+    from score import editing as ed
+    from score.model import Element, _alter_map
+    staff_clefs = getattr(score, "staff_clefs", None) or {}
+    fixed = []
+    for m in score.measures:
+        if getattr(m, "source_as_is", False):
+            continue
+        grp = (staff_groups or {}).get(m.system)
+        if not grp:
+            continue
+        cap = ed._capacity_of(score, m)
+        for sn in range(1, len(grp) + 1):
+            mine = [e for e in m.elements if e.staff_no == sn and not e.is_grace]
+            voices = sorted({e.voice_no for e in mine})
+            if len(voices) != 2:
+                continue
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            vdir = {}
+            for vo in voices:
+                ups = downs = 0
+                for e in mine:
+                    st_ = getattr(e, "src_stem", None)
+                    if e.voice_no != vo or not st_ or not e.src_bbox:
+                        continue
+                    hy = e.src_bbox[1] + e.src_bbox[3] / 2.0
+                    if st_[1] < hy - 0.8 * il:
+                        ups += 1
+                    elif st_[2] > hy + 0.8 * il:
+                        downs += 1
+                if ups != downs:
+                    vdir[vo] = "up" if ups > downs else "down"
+            if len(set(vdir.values())) != 2:
+                continue
+            xs_have = [(e.src_bbox[0] + e.src_bbox[2] / 2.0, e.src_bbox[1] + e.src_bbox[3] / 2.0)
+                       for e in mine if e.src_bbox]
+            heads = [b for b in blobs if b.get("kind") == "head" and b.get("measure") == m.number
+                     and b.get("staff_no") == sn and b.get("from_omr") and not b.get("hollow")
+                     and (b["box"][3] - b["box"][1]) >= 0.72 * il
+                     and all(abs((b["box"][0] + b["box"][2]) / 2.0 - x) > 0.6 * il
+                             or abs((b["box"][1] + b["box"][3]) / 2.0 - y) > 0.4 * il for x, y in xs_have)]
+            if not heads or len(heads) > 4:
+                continue
+            if ed.measure_status(m, cap) == "ok":
+                continue
+            cl = staff_clefs.get(m.system) or []
+            clef = cl[sn - 1] if sn - 1 < len(cl) else ("F" if sn >= 2 else "G")
+            for mm in sorted(score.measures, key=lambda q: q.number):
+                if mm.system != m.system or mm.number > m.number:
+                    continue
+                for e in sorted(mm.elements, key=lambda e: e.src_x):
+                    if e.staff_no == sn and e.clef_change:
+                        clef = e.clef_change
+            kmap = _alter_map(score.key_at(m.number))
+            # 넣을 머리(기둥 방향 → 성부, 꼬리 수 → 길이)
+            new_els = []
+            for b in sorted(heads, key=lambda b: b["box"][0]):
+                dirn = _stem_dir(gray, b["box"], il)
+                vo = next((v for v, d in vdir.items() if d == dirn), None)
+                ns = _blob_flag_strokes(gray, b["box"], dirn, il) if vo else None
+                if vo is None or ns is None:
+                    continue
+                x0, y0, x1, y1 = b["box"]
+                dia = _DIA_TOP.get(clef, 38) - int(round(((y0 + y1) / 2.0 - ys[0]) / (il / 2.0)))
+                step, octave = _STEP[dia % 7], dia // 7
+                alt_ = kmap.get(step, 0)
+                for q in sorted(mine, key=lambda q: q.src_x):       # 마디 안 앞쪽 임시표가 이어진다
+                    if q.kind == "note" and q.src_x < x0 and (q.step, q.octave) == (step, octave) and q.accidental:
+                        alt_ = q.alter
+                el = Element(kind="note", duration_base={0: 4, 1: 8, 2: 16}.get(ns, 16), dotted=False, step=step,
+                             octave=octave, alter=alt_, src_bbox=(x0, y0, x1 - x0, y1 - y0), src_x=x0,
+                             staff_no=sn, voice_no=vo, synthetic=True)
+                el.stem_dir_img = dirn
+                el.auto_added = True
+                new_els.append((el, b))
+            if not new_els:
+                continue
+            # 꼬리 수와 다른 지금 길이(빔 없는 채운 머리)
+            durs = []
+            for e in mine:
+                if e.kind != "note" or e.duration_base < 4 or getattr(e, "beam_group", -1) != -1 \
+                        or getattr(e, "in_triplet", False) or not getattr(e, "src_stem", None):
+                    continue
+                fb = _flag_base(gray, e, il)
+                if fb and fb != e.duration_base:
+                    durs.append((e, fb))
+            if len(durs) > 4:
+                continue
+            import itertools
+            best = None
+            # 꼬리 수가 말하는 길이를 되도록 많이 따른다(앞 쉼표를 생략한 성부는 '덜 고친' 조합도 박이 맞아 버린다)
+            for k in range(len(durs), -1, -1):
+                for combo in itertools.combinations(durs, k):
+                    old = [(e, e.duration_base) for e, _fb in combo]
+                    for e, fb in combo:
+                        e.duration_base = fb
+                    m.elements.extend(el for el, _b in new_els)
+                    uh0 = getattr(m, "unexplained_heads", None)
+                    if uh0 and len(new_els) >= len(heads):
+                        m.unexplained_heads = {k_: v_ for k_, v_ in uh0.items() if k_ != sn}   # 넣을 머리가 그 전부
+                    good = ed.measure_status(m, cap) == "ok"
+                    m.unexplained_heads = uh0
+                    for el, _b in new_els:
+                        m.elements.remove(el)
+                    for e, b0 in old:
+                        e.duration_base = b0
+                    if good:
+                        best = combo
+                        break
+                if best is not None:
+                    break
+            added_any = False
+            if best is not None:
+                for e, fb in best:
+                    e.duration_base = fb
+                for el, b in new_els:
+                    m.elements.append(el)
+                    b["kind"] = "done"
+                added_any = True
+            if added_any:
+                m.elements.sort(key=lambda e: (e.src_x, e.staff_no))
+                fixed.append(m.number)
+    return sorted(set(fixed))
 
 
 def recount_flags_ok(score, gray, staff_groups):

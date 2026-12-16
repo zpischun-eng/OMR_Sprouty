@@ -63,7 +63,7 @@ def _timesig_template(key, il):
     from PIL import Image, ImageDraw
     from score import smufl
     size = int(4 * il)
-    fnt = smufl.get_font(size)
+    fnt = smufl.get_match_font(size)
     im = Image.new("L", (size * 3, size * 3), 0)
     d = ImageDraw.Draw(im)
     top = size                                          # 오선 맨 윗줄 y
@@ -90,7 +90,7 @@ def _digits_template(text, il):
     size = int(4 * il)
     im = Image.new("L", (size * 3, size * 2), 0)
     digs = smufl.GLYPHS["timeSig"]
-    ImageDraw.Draw(im).text((size * 1.5, size), "".join(digs[c] for c in text), font=smufl.get_font(size),
+    ImageDraw.Draw(im).text((size * 1.5, size), "".join(digs[c] for c in text), font=smufl.get_match_font(size),
                             fill=255, anchor="mm")
     a = np.array(im) > 110
     ys, xs = np.nonzero(a)
@@ -214,7 +214,7 @@ def _template(ch, size):
         return _TCACHE[key]
     from PIL import Image, ImageDraw
     from score import smufl
-    fnt = smufl.get_font(int(size))
+    fnt = smufl.get_match_font(int(size))
     im = Image.new("L", (int(size * 3), int(size * 3)), 0)
     ImageDraw.Draw(im).text((size, size * 1.6), ch, font=fnt, fill=255, anchor="ls")
     a = np.array(im) > 110
