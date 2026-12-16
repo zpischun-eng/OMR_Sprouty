@@ -125,7 +125,10 @@ def _imread_unicode(path: str):
 # 프로그램과 함께 배포하는 데모곡 결과도 같은 형식으로 동봉해, 시작할 때 Audiveris를
 # 아예 돌리지 않게 한다. CACHE_VERSION을 올리면(엔진·변환 방식 변경 시) 전부 무효가 된다.
 CACHE_VERSION = "audiveris-5.11.0/r2"     # [v6.82] r2: 동시 검증 중 다른 곡의 빔 옵션이 섞여 든 인식 결과를 버린다
-_CACHE_MAX_ENTRIES = 60
+# [v7.31] 60 → 3000곡·2 GB. 60곡만 남겨 두어 일괄 검증(584곡)에서는 거의 모든 곡의 Audiveris 결과가 지워져
+# 매번 처음부터 다시 인식했다(v7.13의 전처리 표시 보관이 빛을 못 본 진짜 까닭). 한 곡 결과는 보통 0.2 MB 안팎.
+_CACHE_MAX_ENTRIES = 3000
+_CACHE_MAX_BYTES = 2 * 1024 ** 3
 
 
 def _user_cache_root() -> Path:
@@ -188,6 +191,20 @@ def _cache_put(key: str, res):
         entries = sorted((x for x in root.iterdir() if x.is_dir()), key=lambda x: x.stat().st_mtime)
         for old in entries[:-_CACHE_MAX_ENTRIES]:
             shutil.rmtree(old, ignore_errors=True)
+        entries = entries[-_CACHE_MAX_ENTRIES:]
+        if len(entries) > 200:                  # 크기 상한(가끔만 셈 — 200곡 넘을 때)
+            sizes = []
+            for x in entries:
+                try:
+                    sizes.append(sum(f.stat().st_size for f in x.iterdir() if f.is_file()))
+                except OSError:
+                    sizes.append(0)
+            total = sum(sizes)
+            i = 0
+            while total > _CACHE_MAX_BYTES and i < len(entries) - 1:
+                shutil.rmtree(entries[i], ignore_errors=True)
+                total -= sizes[i]
+                i += 1
     except Exception:
         pass                                    # 캐시는 부가 기능 — 실패해도 인식 결과는 정상
 
