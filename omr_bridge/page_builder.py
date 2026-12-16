@@ -94,6 +94,23 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         for m_ in score.measures:
             m_.ending = None
         notes.append("도돌이표가 없는 곡이라, 괄호(1번·2번)로 읽힌 것은 지웠습니다(장단 상자 등)")
+    # [v7.42] 도돌이 시작(|:) 마디에서 바로 시작하는 '1번 괄호'는 괄호가 아니다 — 1번 괄호는 되풀이
+    # 구간의 끝에 붙는다(쾌지나칭칭나네: 장구 장단 상자 윗변을 ENDING으로 읽어 3·4마디에 '1.'이 붙었다).
+    _ms = sorted(score.measures, key=lambda m_: m_.number)
+    _i = 0
+    while _i < len(_ms):
+        if _ms[_i].ending and (_i == 0 or _ms[_i - 1].ending != _ms[_i].ending):
+            _j = _i
+            while _j + 1 < len(_ms) and _ms[_j + 1].ending == _ms[_i].ending:
+                _j += 1
+            if getattr(_ms[_i], "start_repeat", False) and not any(
+                    m_.ending and m_.ending != _ms[_i].ending for m_ in _ms):
+                for _k in range(_i, _j + 1):
+                    _ms[_k].ending = None
+                notes.append(f"도돌이 시작 마디에서 시작하는 괄호({_ms[_i].number}마디)는 괄호가 아니라 지웠습니다")
+            _i = _j + 1
+            continue
+        _i += 1
     try:                                               # [v4.50] 줄 머리 대괄호
         from omr_bridge import ink_check as _ikb
         score.bracket_systems = _ikb.detect_brackets(_ikb._gray(img, ctx.get("_upscale_factor") or 1.0),
@@ -438,6 +455,9 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             notes += ik.drop_fermatas_in_lyrics(score, omr, sheet, _lb)      # [v7.00] 가사 글자를 읽은 늘임표
             notes += ik.drop_articulations_in_lyrics(score, _lb)              # [v7.21] 가사 글자를 읽은 악센트 등
             notes += ik.drop_tuplets_in_lyrics(score, omr, sheet, _lb)        # [v7.32] 가사 글자를 읽은 셋잇단 3
+            _nfl = ik.drop_slurs_on_flags(score, groups)                    # [v7.42] 음표 꼬리를 읽은 이음줄
+            if _nfl:
+                notes.append(f"음표 꼬리를 잘못 읽은 이음줄 {_nfl}개를 뺐습니다")
             _nls = ik.drop_slurs_in_lyrics(score, omr, groups, sheet, _lb)   # [v7.00] 가사 글자를 읽은 이음줄
             if _nls:
                 notes.append(f"가사 글자를 잘못 읽은 이음줄 {_nls}개를 뺐습니다")

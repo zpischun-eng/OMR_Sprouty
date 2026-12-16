@@ -2084,6 +2084,21 @@ def collapse_split_voices(score, staff_groups):
                     groups_.append([e])
             if any(len({x.quarter_length() for x in g}) > 1 for g in groups_):
                 continue
+
+            def _sdir(e):
+                st_ = getattr(e, "src_stem", None)
+                if not st_ or not e.src_bbox:
+                    return None
+                hy = e.src_bbox[1] + e.src_bbox[3] / 2.0
+                if st_[1] < hy - 0.8 * il and st_[2] <= hy + 0.8 * il:
+                    return "up"
+                if st_[2] > hy + 0.8 * il and st_[1] >= hy - 0.8 * il:
+                    return "down"
+                return None
+            # [v7.42] 같은 자리의 머리들이 기둥을 위·아래 따로 내면 진짜 두 성부다 — 화음 한 성부로 모으면 길이 고치기가
+            # 엉뚱한 음을 바꿔 '맞음'을 만든다(뭉게구름 14마디: 끝의 8분 A·C♮이 16분 A 둘로 바뀌어 맞음 처리)
+            if any(len({d for d in map(_sdir, g) if d}) > 1 for g in groups_ if len(g) > 1):
+                continue
             total = sum(g[0].quarter_length() for g in groups_)
             if total > st[2] + 1.5 or total < st[2] - 1.5:
                 continue
@@ -3988,6 +4003,40 @@ def drop_slurs_in_lyrics(score, omr_path, staff_groups, sheet, bands):
         else:
             far = bool(near) and min(it[1] for it in near) - ext >= 1.5 * il
         if far and (by_curve or (near and all(_in_band(it) for it in near))):
+            score.arcs.remove(a)
+            s.slur_start = False
+            e.slur_stop = False
+            n += 1
+    return n
+
+
+def drop_slurs_on_flags(score, staff_groups):
+    """[v7.42] 꼬리 달린(빔 없는) 8·16분음표의 꼬리 곡선을 이음줄로 읽은 것을 지운다(쾌지나칭칭나네 1마디: 16분음표
+    두 개의 겹꼬리가 첫 음에서 셋째 음으로 가는 이음줄로 읽혔다). 곡선 전체가 시작 음의 기둥 오른쪽, 머리 위
+    ~기둥 끝 사이(꼬리 자리)에 들어 있고 짧으면(4칸 미만) 꼬리다. 진짜 이음줄은 기둥 끝 위나 머리 아래로 지난다."""
+    n = 0
+    for a in list(score.arcs):
+        s, e = a.start, a.stop
+        cv_ = getattr(a, "src_curve", None)
+        if a.kind != "slur" or getattr(a, "auto_added", False) or not cv_ or len(cv_) < 8 or not s.src_bbox:
+            continue
+        if s.kind != "note" or s.is_grace or s.duration_base < 8 or getattr(s, "beam_group", -1) != -1:
+            continue
+        m = next((m_ for m_ in score.measures if s in m_.elements), None)
+        grp = (staff_groups or {}).get(m.system) if m else None
+        if not grp or s.staff_no - 1 >= len(grp):
+            continue
+        ys = grp[s.staff_no - 1]
+        il = (ys[4] - ys[0]) / 4.0
+        hx, hy, hw, hh = s.src_bbox
+        xs, yv = list(cv_[0::2]), list(cv_[1::2])
+        stem = getattr(s, "src_stem", None)
+        top = (stem[1] if stem else hy - 3.5 * il) - 0.3 * il
+        if not (hx + hw - 0.4 * il <= xs[0] <= hx + hw + 1.2 * il):
+            continue
+        if max(xs) - min(xs) >= 4.0 * il:
+            continue
+        if min(yv) >= top and max(yv) <= hy + 0.2 * hh:
             score.arcs.remove(a)
             s.slur_start = False
             e.slur_stop = False

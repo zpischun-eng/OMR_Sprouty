@@ -764,6 +764,12 @@ def _draw_gugak_extras(img, layout, orig_w, orig_h, F, ss, left_margin):
 
     def X(px): return px * kx * F + left_margin
     def Y(py): return (py * ky - ysh) * F
+
+    def _on_page(sub):
+        # [v7.42] 여러 페이지: 다른 페이지의 타악기 줄은 그리지 않는다(화면 밖 좌표가 긴 세로줄로 번졌다)
+        tops = [s_.lines_y[2] for s_ in getattr(sub, "systems", []) or []]
+        return not tops or any(-orig_h * 0.05 <= t <= orig_h * 1.05 for t in tops)
+    subs = [(sub, p) for sub, p in subs if _on_page(sub)]
     for sub, p in subs:
         try:
             simg = render(sub, orig_w, orig_h, F=F)

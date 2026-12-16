@@ -335,6 +335,30 @@ def carry_time(state):
     return t
 
 
+def _shift_janggu(b, dy):
+    """장구 네모 칸 하나의 세로 좌표를 dy만큼 옮긴 사본."""
+    x0, y0, x1, y1 = b["rect"]
+    items = []
+    for it in b.get("items") or []:
+        k = it[0]
+        it = list(it)
+        if k in ("ring", "ring_line"):
+            it[2] += dy
+            if k == "ring_line":
+                it[5] += dy
+                it[6] += dy
+        elif k == "bar":
+            it[2] += dy
+            it[4] += dy
+        elif k in ("dot", "raw"):
+            it[2] += dy
+        items.append(tuple(it))
+    out = dict(b)
+    out["rect"] = (x0, y0 + dy, x1, y1 + dy)
+    out["items"] = items
+    return out
+
+
 def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None):
     """페이지 모델(pm)을 곡(state) 끝에 잇는다. 좌표는 앞 페이지 높이만큼 아래로, 줄·마디 번호는 이어서."""
     from omr_bridge.document_adapter import PageInfo
@@ -423,6 +447,21 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
     br_old = set(getattr(state.score, "bracket_systems", None) or ()) if state.score is not None else set()
     st_new = {int(l) + L: v for l, v in (getattr(sc, "staff_tail", None) or {}).items()}      # [v6.74]
     st_old = dict(getattr(state.score, "staff_tail", None) or {}) if state.score is not None else {}
+    # ---- [v7.42] 한 줄 타악기 오선·장구 네모 칸·긴 대괄호·줄 머리 세로선(gugak)도 곡 좌표로 옮겨 잇는다 — 전에는
+    # 여러 페이지 악보에서 통째로 빠졌다(쾌지나칭칭나네). 그림 픽셀 좌표에 '앞 페이지 높이 ÷ 배율'을 더한다.
+    g_ek = float(getattr(sc, "extra_scale", 1.0) or 1.0)
+    g_dy = dy / g_ek if g_ek else dy
+    g_jb = [_shift_janggu(b, g_dy) for b in (getattr(sc, "janggu_boxes", None) or [])]
+    g_lb = [(b[0], b[1] + g_dy, b[2] + g_dy) + tuple(b[3:]) for b in (getattr(sc, "long_brackets", None) or [])]
+    g_sl = [(b[0], b[1] + g_dy, b[2] + g_dy) for b in (getattr(sc, "system_lines", None) or [])]
+    g_pc = []
+    for p_ in (getattr(sc, "perc", None) or []):
+        p2 = dict(p_)
+        for k_ in ("y", "staff_bot"):
+            if p2.get(k_) is not None:
+                p2[k_] = p2[k_] + g_dy
+        p2["dy_song"] = float(p_.get("dy_song", 0.0)) + dy
+        g_pc.append(p2)
     # ---- 곡에 잇기
     if state.score is None:
         state.score = sc
@@ -439,6 +478,17 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
             list(getattr(sc, "suggestions", None) or [])
         state.score.ink_blobs = list(getattr(state.score, "ink_blobs", None) or []) + \
             list(getattr(sc, "ink_blobs", None) or [])
+    if g_jb or g_lb or g_sl or g_pc or state.score is sc:
+        if state.score is sc:
+            state.score.janggu_boxes, state.score.long_brackets = g_jb, g_lb
+            state.score.system_lines, state.score.perc = g_sl, g_pc
+        else:
+            state.score.janggu_boxes = list(getattr(state.score, "janggu_boxes", None) or []) + g_jb
+            state.score.long_brackets = list(getattr(state.score, "long_brackets", None) or []) + g_lb
+            state.score.system_lines = list(getattr(state.score, "system_lines", None) or []) + g_sl
+            state.score.perc = list(getattr(state.score, "perc", None) or []) + g_pc
+        if not getattr(state.score, "extra_scale", None):
+            state.score.extra_scale = g_ek
     state.score.bracket_systems = br_old | br_new
     st_old.update(st_new)
     state.score.staff_tail = st_old

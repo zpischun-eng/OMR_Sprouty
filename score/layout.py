@@ -870,6 +870,10 @@ def _attach_gugak(layout, score, sx, sy):
         for s_ in sub.systems:
             mid, sp = s_.lines_y[2], s_.staff_space
             s_.lines_y = [mid - 0.5 * sp, mid - 0.25 * sp, mid, mid + 0.25 * sp, mid + 0.5 * sp]
+        if p.get("dy_song"):
+            # [v7.42] 여러 페이지: 그 페이지 높이만큼 아래로(페이지 안 좌표로 만든 작은 레이아웃)
+            sub = page_view(sub, -float(p["dy_song"]))
+            sub.one_line = True        # y_shift는 -dy로 남긴다(원본 좌표 기둥·빔이 페이지 안 좌표라서)
         layout.sub_layouts.append((sub, p))
 
 
@@ -1189,4 +1193,17 @@ def page_view(layout, y0: float):
         out.ts_x = dict(layout.ts_x)
     out.clef_marks = list(getattr(layout, "clef_marks", []))
     out.header_items = [dict(it, y=it["y"] - y0) for it in (getattr(layout, "header_items", None) or [])]
+    # [v7.42] 한 줄 타악기 오선·장구 네모 칸 등(그리기 때 y_shift로 페이지 자리를 맞춘다)
+    for k_ in ("janggu_boxes", "long_brackets", "system_lines", "extra_k"):
+        if hasattr(layout, k_):
+            setattr(out, k_, getattr(layout, k_))
+    if hasattr(layout, "sub_layouts"):
+        subs = []
+        for sub, p in layout.sub_layouts:
+            sv = page_view(sub, y0)
+            sv.one_line = True
+            subs.append((sv, p))
+        out.sub_layouts = subs
+    if hasattr(layout, "one_line"):
+        out.one_line = layout.one_line
     return out
