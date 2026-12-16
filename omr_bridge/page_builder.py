@@ -361,7 +361,12 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             import traceback
             traceback.print_exc()
         notes += ik.apply_orphan_flags(score, omr, sheet)   # [v2.56] 읽은 꼬리를 길이에(4분 → 8분 등)
+        ik.refresh_unexplained(score)                                                  # [v7.41] 쓴 머리 빼고 다시 셈
+        _col = ik.collapse_split_voices(score, groups)                                 # [v7.41] 쪼개진 성부 모으기
         notes += ik.fix_durations_by_ink(score, ik._gray(img, up), groups, blobs)   # [v3.62] 머리 속·점 수·꼬리로 길이 확인
+        _col_all = sorted(set(ik.finish_collapse(score, _col)) | set(getattr(score, "_collapsed_ok", []) or []))
+        if _col_all:
+            notes.append(f"여러 성부로 쪼개 읽은 마디를 한 성부로 모았습니다: {', '.join(map(str, _col_all))}마디")
         notes += ik.flatten_sequential_voices(score, ik._gray(img, up), groups, blobs)  # [v4.50] 앞뒤로 이어지는 두 성부
         notes += ik.move_trailing_to_lower_voice(score)                                # [v4.61] 아래 성부 뒷음
         notes += ik.recover_triplets(score, ik._gray(img, up), groups)                 # [v5.00] 놓친 셋잇단 3
@@ -373,7 +378,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         try:                                   # [v7.14] 길이 고치기가 끝난 뒤 아직 '부족'한 마디에 남은 머리를 한 번 더
             # (성가 002 12마디: 빠진 2분음표를 처음 넣어 볼 때는 앞 8분음표가 아직 4분으로 읽혀 있어 모자란 양이 맞지 않았다)
             notes += ik.recover_dropped_notes(score, blobs, ik._gray(img, up), groups)
-            notes += ik.fill_triplet_gaps(score, blobs, groups)                     # [v7.32] 셋잇단 빠진 음
+            notes += ik.fill_triplet_gaps(score, blobs, groups, ik._gray(img, up))  # [v7.32] 셋잇단 빠진 음·쉼표
             if ik.promote_heads_under_lyrics(score, blobs, ik._gray(img, up), groups):   # [v7.22] 가사와 겹친 머리
                 notes += ik.recover_dropped_notes(score, blobs, ik._gray(img, up), groups)
         except Exception:
@@ -543,6 +548,11 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     try:                                                   # [v5.00] 한 줄 타악기 오선·장구 네모 칸
         from omr_bridge import gugak as _gk
         notes += _gk.attach(score, img, ctx, ctx.get("_upscale_factor") or 1.0)
+    except Exception:
+        pass
+    try:
+        from omr_bridge import ink_check as _ik3
+        _ik3.refresh_unexplained(score)                        # [v7.41] 끝에 한 번 더(마지막 되살리기 뒤)
     except Exception:
         pass
     try:                                                       # [v6.10] 원본 선 굵기·오선 진하기

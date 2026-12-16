@@ -429,6 +429,20 @@ def attach_to_score(score, blobs, barlines=None):
     return res
 
 
+def refresh_unexplained(score):
+    """[v7.41] 마디마다 '읽지 못한 머리' 수를 지금 표시 목록으로 다시 센다 — 되살리기·화음 채우기로 쓴 머리
+    ("done")가 그대로 세어져, 박자 검사가 짧은 성부를 '생략 쉼표'가 아니라 '누락'으로 보던 것(아 목동아 11마디)."""
+    res = {}
+    for b in getattr(score, "ink_blobs", None) or []:
+        if b.get("kind") == "head" and b.get("measure") is not None:
+            key = (b["measure"], b.get("staff_no", 1))
+            res[key] = res.get(key, 0) + 1
+    for m in score.measures:
+        m.unexplained_heads = {sn: c for (num, sn), c in res.items() if num == m.number}
+    score.unexplained_heads = res
+    return res
+
+
 # --------------------------------------------------------------------- 제안
 _STEP = "CDEFGAB"
 _DIA_TOP = {"G": 38, "F": 26, "C": 32}
@@ -1964,6 +1978,145 @@ def _add_visible_dots(m, gray, il_of):
     for x in changed:
         x.dotted = True
     return changed
+
+def collapse_split_voices(score, staff_groups):
+    """[v7.41] Audiveris가 한 성부를 여러 성부로 쪼갠 마디를 한 성부로 모아 본다(아 목동아 9·11마디: 같은 머리를
+    기둥 위·아래 두 성부에 겹쳐 넣고, 8분 하나를 다른 성부로 보냄 / 라쿠카라차 중2 1마디: 8분 여섯을 세 성부로).
+    · 같은 자리·같은 높이·같은 길이의 겹친 음은 하나만 남긴다(길이가 다르면 진짜 두 성부라 그만둔다)
+    · 오선에서 멀리 떨어진 쉼표(가사 줄 등)는 뺀다
+    · 같은 x의 음은 화음으로 묶는다(길이가 다르면 그만둔다)
+    바로 맞으면 그대로 두고, 아니면 '잠정'으로 두어 뒤의 길이 고치기가 한 성부 마디로 손보게 한다.
+    반환: 잠정 목록 [(마디, 원래 요소들, 원래 (요소, 성부, 화음))] — finish_collapse가 안 맞은 것을 되돌린다."""
+    from score import editing as ed
+    good = ("ok", "anacrusis", "time_change")
+    v = ed.validate(score)
+    pending = []
+    cg_next = max([e.chord_group for m in score.measures for e in m.elements] + [0]) + 1
+    for m in score.measures:
+        st = v.get(m.number)
+        if not st or st[0] in good or getattr(m, "free_meter", False):
+            continue
+        grp = (staff_groups or {}).get(m.system) or []
+        for sn in sorted({e.staff_no for e in m.elements}):
+            els = [e for e in m.elements if e.staff_no == sn and not e.is_grace]
+            if len({e.voice_no for e in els}) < 2 or sn - 1 >= len(grp):
+                continue
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            snap = (list(m.elements), [(e, e.voice_no, e.chord_group) for e in m.elements])
+
+            def cx(e):
+                return (e.src_bbox[0] + e.src_bbox[2] / 2.0) if e.src_bbox else float(e.src_x or 0)
+            keep, drop, ok_ = [], [], True
+            for e in sorted(els, key=cx):
+                if e.kind == "rest" and e.src_bbox:
+                    ry = e.src_bbox[1] + e.src_bbox[3] / 2.0
+                    if ry < ys[0] - 2.5 * il or ry > ys[4] + 2.5 * il:
+                        drop.append(e)
+                        continue
+                dup = next((q for q in keep if q.kind == e.kind == "note" and (q.step, q.octave) == (e.step, e.octave)
+                            and abs(cx(q) - cx(e)) < 0.5 * il), None)
+                if dup is not None:
+                    if abs(dup.quarter_length() - e.quarter_length()) > 1e-6:
+                        ok_ = False
+                        break
+                    drop.append(e)
+                    continue
+                keep.append(e)
+            if not ok_:
+                continue
+            # 2) 진짜 두 성부인 마디: 겹친 음(같은 자리·높이·길이)마다 어느 성부 하나에만 남겨 보아 맞으면 그대로
+            #    (아 목동아 11마디: 아래 성부 B3·C4는 진짜, 8분 G4만 아래 성부 둘에 겹쳐 들어가 위 성부가 0.5박 모자람)
+            dgroups = []
+            for e in sorted(els, key=cx):
+                if e.kind != "note":
+                    continue
+                g_ = next((g for g in dgroups if (g[0].step, g[0].octave) == (e.step, e.octave)
+                           and abs(cx(g[0]) - cx(e)) < 0.5 * il
+                           and abs(g[0].quarter_length() - e.quarter_length()) < 1e-6), None)
+                if g_ is not None:
+                    g_.append(e)
+                else:
+                    dgroups.append([e])
+            dgroups = [g for g in dgroups if len({x.voice_no for x in g}) > 1]
+            if dgroups and len(dgroups) <= 4:
+                import itertools as _it
+                vset = sorted({e.voice_no for e in els})
+                done2 = False
+                base_els = list(m.elements)
+                for choice in _it.product(*[[None] + vset for _g in dgroups]):
+                    if all(c is None for c in choice):
+                        continue
+                    rm = []
+                    for g, vc in zip(dgroups, choice):
+                        if vc is None:                    # 두 성부가 함께 내는 같은 음(진짜 겹침)은 그대로
+                            continue
+                        keep1 = next((x for x in g if x.voice_no == vc), None)
+                        if keep1 is None:
+                            keep1 = g[0]
+                        for x in g:
+                            if x is not keep1:
+                                rm.append(x)
+                        keep1._v_save = keep1.voice_no
+                        keep1.voice_no = vc
+                    m.elements = [e for e in base_els if not any(e is r for r in rm)]
+                    if ed.validate(score).get(m.number, ("",))[0] in good:
+                        done2 = True
+                        for g in dgroups:
+                            for x in g:
+                                if hasattr(x, "_v_save"):
+                                    del x._v_save
+                        break
+                    for g in dgroups:
+                        for x in g:
+                            if hasattr(x, "_v_save"):
+                                x.voice_no = x._v_save
+                                del x._v_save
+                    m.elements = base_els
+                if done2:
+                    score._collapsed_ok = list(getattr(score, "_collapsed_ok", []) or []) + [m.number]
+                    continue
+            groups_ = []
+            for e in sorted(keep, key=cx):
+                if groups_ and abs(cx(groups_[-1][0]) - cx(e)) < 0.5 * il and e.kind == "note" == groups_[-1][0].kind:
+                    groups_[-1].append(e)
+                else:
+                    groups_.append([e])
+            if any(len({x.quarter_length() for x in g}) > 1 for g in groups_):
+                continue
+            total = sum(g[0].quarter_length() for g in groups_)
+            if total > st[2] + 1.5 or total < st[2] - 1.5:
+                continue
+            v0 = min(e.voice_no for e in els)
+            m.elements = [e for e in m.elements if not any(e is d for d in drop)]
+            for g in groups_:
+                for e in g:
+                    e.voice_no = v0
+                if len(g) > 1:
+                    for e in g:
+                        e.chord_group = cg_next
+                    cg_next += 1
+            if ed.validate(score).get(m.number, ("",))[0] in good:
+                score._collapsed_ok = list(getattr(score, "_collapsed_ok", []) or []) + [m.number]
+                continue                                   # 바로 맞음
+            pending.append((m, snap))
+    return pending
+
+
+def finish_collapse(score, pending):
+    """collapse_split_voices의 잠정 마디 중 길이 고치기 뒤에도 안 맞은 것은 원래 성부로 되돌린다. 반환: 알림."""
+    from score import editing as ed
+    good = ("ok", "anacrusis", "time_change")
+    kept = []
+    for m, (els0, attrs) in pending:
+        if ed.validate(score).get(m.number, ("",))[0] in good:
+            kept.append(m.number)
+            continue
+        m.elements = els0
+        for e, vno, cg in attrs:
+            e.voice_no, e.chord_group = vno, cg
+    return kept
+
 
 def fix_durations_by_ink(score, gray, staff_groups, blobs=None):
     """[v6.30] 단락 세로줄(겹·끝·도돌이) 뒤 새 단락의 못갖춘마디는 '앞 마디가 모자란 만큼'이 용량이다.
@@ -4361,7 +4514,7 @@ def promote_heads_under_lyrics(score, blobs, gray, staff_groups):
     return n
 
 
-def fill_triplet_gaps(score, blobs, staff_groups):
+def fill_triplet_gaps(score, blobs, staff_groups, gray=None):
     """[v7.32] 셋잇단 묶음에서 하나가 빠진 마디(하얀 겨울로 간다 8마디: 셋잇단 8분 셋 중 덧줄 위 가운데 B3을
     Audiveris가 놓쳐 2와 2/3박). 셋잇단 음이 3의 배수가 아니고, 모자란 양이 그 음 하나(또는 둘)와 같고, 묶음
     사이·바로 뒤에 읽지 못한 머리가 있으면 같은 길이의 셋잇단 음으로 넣는다. 반환: 알림 줄 목록."""
@@ -4369,6 +4522,7 @@ def fill_triplet_gaps(score, blobs, staff_groups):
     from score.model import Element, _alter_map
     v = ed.validate(score)
     staff_clefs = getattr(score, "staff_clefs", None) or {}
+    score._gray_for_fix = gray
     out = []
     for m in score.measures:
         st = v.get(m.number)
@@ -4395,6 +4549,40 @@ def fill_triplet_gaps(score, blobs, staff_groups):
             xb = tri[-1].src_bbox[0] + tri[-1].src_bbox[2] + 3.0 * il
             heads = sorted([b for b in blobs or [] if b.get("kind") == "head" and b.get("measure") == m.number
                             and b.get("staff_no", 1) == sn and xa <= b["box"][0] <= xb], key=lambda b: b["box"][0])
+            if not heads and k == 1:
+                # [v7.41] 셋잇단 첫 자리의 8분쉼표를 놓침(어머니 30마디 아래 성부: 쉼표 + A3 B3 셋잇단) — 빔 묶음별로
+                # 둘뿐인 묶음 바로 앞에 쉼표 같은 잉크가 있으면 같은 길이의 셋잇단 쉼표를 넣는다
+                bgs = {}
+                for e in tri:
+                    bgs.setdefault(e.beam_group, []).append(e)
+                short = [g for bg_, g in bgs.items() if bg_ not in (-1, None) and len(g) == 2]
+                if len(short) == 1:
+                    g0 = sorted(short[0], key=lambda e: e.src_x)
+                    xr = g0[0].src_bbox[0]
+                    gray_ = getattr(score, "_gray_for_fix", None)
+                    if gray_ is not None:
+                        xa_, xb_ = int(xr - 1.6 * il), int(xr - 0.2 * il)
+                        ya_, yb_ = int(ys[0] + 0.5 * il), int(ys[4] + 1.5 * il)
+                        sub = gray_[max(0, ya_):yb_, max(0, xa_):max(0, xb_)] < 140
+                        if sub.size:
+                            rows = sub.mean(axis=1)
+                            sub = sub[rows < 0.85]
+                        if sub.size and sub.mean() > 0.03 and not any(
+                                x.src_bbox and xa_ <= x.src_bbox[0] + x.src_bbox[2] / 2.0 <= xb_
+                                for x in m.elements if x.staff_no == sn and x.voice_no == g0[0].voice_no):
+                            r_ = Element(kind="rest", duration_base=g0[0].duration_base, dotted=False, staff_no=sn,
+                                         voice_no=g0[0].voice_no, src_x=int(xr - 1.0 * il),
+                                         src_bbox=(int(xr - 1.0 * il), int(ys[1]), int(0.8 * il), int(1.5 * il)),
+                                         synthetic=True)
+                            r_.in_triplet, r_.tup_actual, r_.tup_normal = True, g0[0].tup_actual, g0[0].tup_normal
+                            r_.auto_added = True
+                            m.elements.append(r_)
+                            if ed.validate(score).get(m.number, ("",))[0] in ("ok", "anacrusis", "time_change"):
+                                out.append(m.number)
+                                v = ed.validate(score)
+                            else:
+                                m.elements.remove(r_)
+                continue
             if len(heads) != k:
                 continue
             cl = staff_clefs.get(m.system) or []

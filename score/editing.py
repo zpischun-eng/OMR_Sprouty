@@ -195,6 +195,12 @@ def _omitted_rest_voices(measure, pool, by_voice, capacity, full_keys):
         # 시작 위치: 첫 음과 같은 자리의 기준 음 박 위치(다른 보표 포함). 없으면 보표 안 배치값.
         a0 = _anchor(sl[0])
         pos = a0["on"] if a0 is not None else sl[0]["on"]
+        if a0 is None:
+            # [v7.41] 첫 음 자리에 기준 음이 없어도, 그보다 앞의 기준 음이 모두 마디 첫 박이면 이 성부도 첫 박에서
+            # 시작한다(무궁화 12마디: 아래 성부 2분음표가 위 성부 같은 높이 점4분과 부딪혀 오른쪽으로 비켜 찍힘)
+            before = [a for a in anchors if a["x"] < sl[0]["x"]]
+            if before and all(a["on"] == 0 for a in before):
+                pos = 0
         matched, bad = 0, False
         for s in sl:
             a = _anchor(s)
