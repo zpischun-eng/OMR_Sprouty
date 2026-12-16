@@ -652,6 +652,11 @@ def verify_file(path, out_dir, rel_name, progress=None, crops_per_file=10, timeo
     try:
         pages, score, notes = load_pages(path, progress=progress, timeout_sec=timeout_sec)
         item["notes"] = [str(n) for n in notes][:8]
+        try:                                               # [v7.40] 편집기에서 '원본 그대로'로 표시한 마디
+            from omr_bridge import source_marks as _sm
+            item["source_marks"] = _sm.apply(path, score)
+        except Exception:
+            item["source_marks"] = []
         v = ed.validate(score)
         item["measures"] = len(v)
         item["measures_ok"] = sum(1 for s in v.values() if s[0] in GOOD)
@@ -892,6 +897,7 @@ def write_reports(out_dir, items, folder="", app_version="", total=None, timing=
                      "text_pct": None if miss is None else round(100.0 * it["text"] / max(1, it["ink_orig"]), 1),
                      "blobs": len(it["blobs"]), **{f"n_{t}": counts[t] for t in TYPE_ORDER},
                      "bad_measures": " ".join(str(m) for m in it["bad_measures"][:40]),
+                     "source_marks": " ".join(str(m) for m in (it.get("source_marks") or [])),   # [v7.40]
                      "seconds": it.get("seconds"),
                      "carried_from": it.get("carried_from") or "",
                      "aud_events": " ".join(it.get("aud_events") or []),
@@ -935,6 +941,7 @@ def write_reports(out_dir, items, folder="", app_version="", total=None, timing=
                "type_counts": {t: sum(r[f"n_{t}"] for r in rows) for t in TYPE_ORDER},
                "cause_counts": dict(sorted(cause_counts.items(), key=lambda kv: -kv[1])),
                "seconds_total": round(sum((it.get("seconds") or 0) for it in items), 1),
+               "measures_source": sum(len(it.get("source_marks") or []) for it in items),     # [v7.40] 원본 그대로
                "env": _env_info()}
     if timing:
         # [v7.20] 실제로 걸린 시간(동시 검증이면 곡별 초의 합보다 훨씬 짧다)

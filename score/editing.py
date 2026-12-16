@@ -559,6 +559,8 @@ def validate(score: Score) -> dict:
         if status == "under" and not getattr(score, "time_sig_known", True) and idx > 0 and m.elements \
                 and score.measures[idx - 1].end_barline in ("double", "final", "repeat_end"):
             status = "ok"                      # [v6.60] 박자표 없는 곡에서 단락 세로줄 뒤 짧은 마디(성가 195 '아멘')
+        if getattr(m, "source_as_is", False):
+            status = "ok"                      # [v7.40] 사람이 '원본 그대로'로 표시한 마디(원본 표기가 박자와 다름)
         result[m.number] = (status, round(total, 3), cap)
     return result
 

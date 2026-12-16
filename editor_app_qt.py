@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "7.32"
+APP_VERSION = "7.40"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -1288,6 +1288,15 @@ class ScorePanel(SyncedViewport):
                 painter.drawText(QRectF(BX - r, BY - r, 2 * r, 2 * r), Qt.AlignCenter, "!")
                 painter.setFont(mono)
                 self._badge_hits.append((BX, BY, r + 4, mb.measure, mb.status))
+            elif getattr(mb.measure, "source_as_is", False):
+                # [v7.40] '원본 그대로' 표시 마디 — 회색 작은 글자(박자 검사에서 뺀 마디임을 알림)
+                sysL = sys_members[0]
+                BX, BY = self.world_to_widget(mb.bbox[2] - L.staff_space * 0.9, sysL.lines_y[0] - L.staff_space * 1.6)
+                f_ = QFont("sans-serif", 8)
+                painter.setFont(f_)
+                painter.setPen(QColor(Tokens.TEXT_DIM))
+                painter.drawText(QRectF(BX - 50, BY - 8, 60, 16), Qt.AlignRight | Qt.AlignVCenter, "원본 그대로")
+                painter.setFont(mono)
 
 
 # ----------------------------------------------------------------------------
@@ -2327,8 +2336,9 @@ class TopToolbar(QFrame):
         )
         outer.addWidget(self.stats_label, 0, Qt.AlignRight)
 
-    def set_stats(self, total: int, ok: int, error: int):
-        self.stats_label.setText(f"마디 {total}개 중 정상 {ok} · 오류 {error}")
+    def set_stats(self, total: int, ok: int, error: int, src: int = 0):
+        self.stats_label.setText(f"마디 {total}개 중 정상 {ok}"
+                                 + (f" · 원본 그대로 {src}" if src else "") + f" · 오류 {error}")
 
 
 # ----------------------------------------------------------------------------
@@ -3475,6 +3485,7 @@ class ScoreEditorWindow(QMainWindow):
     def _apply_book_state(self, path):
         st, job = self._book_state, self._book_job
         self.score = st.score
+        self._apply_source_marks(path)
         self.by_sys = st.by_sys
         self.staff_groups, self.staff_left = st.staff_groups, st.staff_left
         self.staff_clefs, self.staff_parts = st.staff_clefs, st.staff_parts
@@ -3560,6 +3571,7 @@ class ScoreEditorWindow(QMainWindow):
             from omr_bridge.page_builder import build_page
             pm = build_page(doc, sheet=1)
             self.score = pm.score
+            self._apply_source_marks(path)
             self._load_notes += pm.notes
             self.header_items = pm.header_items
             self._sync_meta_from_items()
@@ -5000,6 +5012,13 @@ class ScoreEditorWindow(QMainWindow):
         self.score = self._undo.pop()
         if getattr(self, "_book_state", None) is not None:
             self._book_state.score = self.score
+        try:                                       # [v7.40] '원본 그대로' 보관도 되돌린 악보에 맞춘다
+            from omr_bridge import source_marks as _sm
+            if getattr(self, "_source_path", None):
+                _sm.set_marks(self._source_path, [m.number for m in self.score.measures
+                                                  if getattr(m, "source_as_is", False)])
+        except Exception:
+            pass
         self.selected_suggestion = None          # [v1.40] 되돌린 악보의 제안 목록으로 다시 그린다
         self._refresh_ink_marks()
         self.selected = None
@@ -5176,7 +5195,8 @@ class ScoreEditorWindow(QMainWindow):
         report = ed.validate(self.score)
         ok = sum(1 for s, _, _ in report.values() if s == "ok")
         n = len(report)
-        self.toolbar.set_stats(total=n, ok=ok, error=n - ok)
+        n_src = sum(1 for m in self.score.measures if getattr(m, "source_as_is", False))
+        self.toolbar.set_stats(total=n, ok=ok - n_src, error=n - ok, src=n_src)
         self.bottom_bar.set_signatures(
             self.score.fifths, self.score.beats, self.score.beat_type,
             getattr(self.score, "time_sig_known", True),
@@ -5378,6 +5398,7 @@ class ScoreEditorWindow(QMainWindow):
             return
         recog = self.score                          # 방금 인식한 악보(원본 정보가 최신)
         self.score = data["score"]
+        self._apply_source_marks(getattr(self, "_source_path", None))
         # [v2.56] 예전 저장 파일에 없는 '마디 단위 원본 정보'를 방금 인식한 결과에서 마디 번호로 옮겨 온다
         # (볼타 꺾쇠 높이 v2.54, 줄 첫 마디 도돌이 v2.51, 줄 머리 기호 자리 v2.30) — 사용자가 편집할 수 없는 정보
         try:
@@ -5443,6 +5464,16 @@ class ScoreEditorWindow(QMainWindow):
         n_art = sum(len(getattr(e, "articulations", None) or []) for e in sel)
         act_art = menu.addAction(f"꾸밈·시김새 기호 지우기 ({n_art}개)")      # [v6.70]
         act_art.setEnabled(n_art > 0)
+        # [v7.40] 원본 그대로 표시(원본 표기 자체가 박자와 다른 마디 — 박자 검사·일괄 검증 집계에서 뺀다)
+        act_src, m_src = None, None
+        ms_src = {id(mb.measure): mb.measure for mb in self.layout_obj.measure_boxes
+                  if any(e in mb.measure.elements for e in sel)}
+        if len(ms_src) == 1:
+            m_src = next(iter(ms_src.values()))
+            if getattr(m_src, "source_as_is", False):
+                act_src = menu.addAction(f"'원본 그대로' 표시 지우기 ({m_src.number}마디)")
+            else:
+                act_src = menu.addAction(f"이 마디는 원본 그대로 — 박자 검사에서 빼기 ({m_src.number}마디)")
         act_ai, m_ai = None, None
         try:
             from omr_bridge import ai_text as _ait
@@ -5457,6 +5488,9 @@ class ScoreEditorWindow(QMainWindow):
         act_del = menu.addAction("삭제")
         act_del.setEnabled(bool(sel))
         chosen = menu.exec(gpos)
+        if act_src is not None and chosen is act_src:
+            self._toggle_source_as_is(m_src)
+            return
         if act_ai is not None and chosen is act_ai:
             self._ai_read_measure_at((m_ai.bbox[0] + m_ai.bbox[2]) / 2.0, m_ai.measure.system, sel[0].staff_no)
             return
@@ -5472,6 +5506,34 @@ class ScoreEditorWindow(QMainWindow):
             self._align_selected()
         elif chosen is act_del:
             self._delete()
+
+    # ---------------------------------------------------------------- [v7.40] 원본 그대로 표시
+    def _apply_source_marks(self, path):
+        """이 PC에 보관된 '원본 그대로' 표시를 악보에 붙인다(일괄 검증과 같은 보관소)."""
+        if not path or self.score is None:
+            return
+        try:
+            from omr_bridge import source_marks as _sm
+            got = _sm.apply(path, self.score)
+            if got:
+                self._load_notes = list(getattr(self, "_load_notes", []) or []) + \
+                    [f"'원본 그대로'로 표시한 마디(박자 검사에서 뺌): {', '.join(map(str, got))}마디"]
+        except Exception:
+            pass
+
+    def _toggle_source_as_is(self, meas):
+        from omr_bridge import source_marks as _sm
+        self._snapshot()
+        meas.source_as_is = not getattr(meas, "source_as_is", False)
+        nums = [m.number for m in self.score.measures if getattr(m, "source_as_is", False)]
+        saved = _sm.set_marks(getattr(self, "_source_path", None) or "", nums) if getattr(self, "_source_path", None) else False
+        self._dirty = True
+        self._rerender()
+        if meas.source_as_is:
+            self._set_status(f"{meas.number}마디를 '원본 그대로'로 표시했습니다 — 박자 검사와 일괄 검증 집계에서 뺍니다"
+                             + ("" if saved else " (이 PC 보관은 못 함 — 편집 파일로 저장하세요)"))
+        else:
+            self._set_status(f"{meas.number}마디의 '원본 그대로' 표시를 지웠습니다")
 
     # ---------------------------------------------------------------- [v7.30] AI로 한 마디 읽기
     def _ai_read_measure_at(self, wx, line, sn):
