@@ -373,6 +373,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         try:                                   # [v7.14] 길이 고치기가 끝난 뒤 아직 '부족'한 마디에 남은 머리를 한 번 더
             # (성가 002 12마디: 빠진 2분음표를 처음 넣어 볼 때는 앞 8분음표가 아직 4분으로 읽혀 있어 모자란 양이 맞지 않았다)
             notes += ik.recover_dropped_notes(score, blobs, ik._gray(img, up), groups)
+            notes += ik.fill_triplet_gaps(score, blobs, groups)                     # [v7.32] 셋잇단 빠진 음
             if ik.promote_heads_under_lyrics(score, blobs, ik._gray(img, up), groups):   # [v7.22] 가사와 겹친 머리
                 notes += ik.recover_dropped_notes(score, blobs, ik._gray(img, up), groups)
         except Exception:
@@ -431,6 +432,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         try:
             notes += ik.drop_fermatas_in_lyrics(score, omr, sheet, _lb)      # [v7.00] 가사 글자를 읽은 늘임표
             notes += ik.drop_articulations_in_lyrics(score, _lb)              # [v7.21] 가사 글자를 읽은 악센트 등
+            notes += ik.drop_tuplets_in_lyrics(score, omr, sheet, _lb)        # [v7.32] 가사 글자를 읽은 셋잇단 3
             _nls = ik.drop_slurs_in_lyrics(score, omr, groups, sheet, _lb)   # [v7.00] 가사 글자를 읽은 이음줄
             if _nls:
                 notes.append(f"가사 글자를 잘못 읽은 이음줄 {_nls}개를 뺐습니다")

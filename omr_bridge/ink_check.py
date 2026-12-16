@@ -1422,10 +1422,18 @@ def drop_phantom_heads(score, omr_path, img_bgr, scale=1.0):
     gray = _gray(img_bgr, scale)
     root = _sheet_root(omr_path, getattr(score, "_omr_sheet", 1))
     bad = []
+    _hs = [float(h.find("bounds").get("h")) for h in root.iter("head")
+           if h.find("bounds") is not None and float(h.get("grade") or 1.0) >= 0.6]
+    _med_h = float(np.median(_hs)) if _hs else 0.0
     for h in root.iter("head"):
         g = float(h.get("grade") or 1.0)
         b = h.find("bounds")
         if g >= 0.4 or b is None:
+            continue
+        if g < 0.3 and _med_h and float(b.get("h")) < 0.8 * _med_h and "VOID" not in (h.get("shape") or ""):
+            # [v7.32] 빔 끝을 납작한 머리로 읽음(성가 284번 14·18마디: 코드 이름 'A'와 겹친 빔 오른쪽 끝을 G5 머리
+            # 0.23, 높이 21 — 진짜 머리 29)으로 — 빔은 꽉 찬 잉크라 안쪽 잉크로는 못 가른다. 납작하고 신뢰도 낮은 것
+            bad.append((float(b.get("x")), float(b.get("y"))))
             continue
         x, y, w, hh = (float(b.get(k)) for k in ("x", "y", "w", "h"))
         sub = (gray[int(y):int(y + hh), int(x):int(x + w)] < 140).astype(np.uint8)
@@ -2217,6 +2225,28 @@ def _fix_durations_by_ink_core(score, gray, staff_groups, blobs=None):
             if done_:
                 continue
         if st and st[0] == "under":
+            # [v7.32] 빔 묶음 안의 16분인데 기둥 끝 빔이 한 줄뿐 → 8분(성가 83번 5마디: 비스듬한 빔 첫머리에 가사 '주'의
+            # 획이 닿아 Audiveris가 빔 두 줄로 셈). 한 음만 바꿔 마디가 딱 맞을 때만.
+            _b16 = False
+            for e in m.elements:
+                if e.kind != "note" or e.is_grace or not e.src_bbox or e.duration_base != 16 \
+                        or getattr(e, "beam_group", -1) == -1 or e.in_triplet:
+                    continue
+                il = il_of(m, e.staff_no)
+                if not il or _beam_at_stem(gray, e, il) != 1:
+                    continue
+                grp_ = [x for x in m.elements if x is e or (getattr(e, "chord_group", -1) != -1
+                                                            and getattr(x, "chord_group", -2) == e.chord_group)]
+                for x in grp_:
+                    x.duration_base = 8
+                if ed.validate(score).get(m.number, ("",))[0] in ("ok", "anacrusis", "time_change"):
+                    fixed.append(f"{m.number}마디 16분→8분(빔이 한 줄)")
+                    _b16 = True
+                    break
+                for x in grp_:
+                    x.duration_base = 16
+            if _b16:
+                continue
             # [v4.00] 점을 놓침: 머리 오른쪽에 점이 찍혀 있는데 점 없는 음표로 읽혀 마디가 '부족'
             # (성가 74번: 붙임줄이 시작되는 점2분음표의 점). 점을 붙였을 때 마디가 정확히 맞으면 붙인다.
             got = False
@@ -2360,11 +2390,24 @@ def _fix_durations_by_ink_core(score, gray, staff_groups, blobs=None):
             hv = []
             for e in notes:
                 il = il_of(m, e.staff_no)
-                if not il or e.dotted or getattr(e, "chord_group", -1) not in (-1, None):
+                if not il or getattr(e, "chord_group", -1) not in (-1, None):
                     continue
                 if e.in_triplet and e.duration_base != 4:
                     continue                          # [v6.72] 셋잇단 4분은 함께 8분으로(성가 510 10·14마디: 빔 놓침)
                 lv = _beam_at_stem(gray, e, il)
+                if e.dotted:
+                    # [v7.32] 점음표는 기둥 끝에 빔이 보일 때만(꼬리 잉크는 점과 헷갈림) — 성가 503번 36마디: 코드 이름
+                    # 'D7'과 겹친 빔을 놓쳐 점8분+16분을 점4분+8분으로 읽음(Audiveris는 16분 쪽 갈고리만 찾음)
+                    if e.double_dot or e.duration_base not in (4, 8):
+                        continue
+                    if lv < 1:
+                        # 빔이 글자와 겹쳐 기둥 끝에서 안 보이면: 꼬리 획이 보이고 바로 옆 음에 빔(갈고리)이 있을 때
+                        nb = [o for o in notes if o is not e and o.src_bbox and abs(o.src_bbox[0] - e.src_bbox[0]) < 4.5 * il
+                              and _beam_at_stem(gray, o, il) >= 1]
+                        if not (nb and getattr(e, "beam_group", -1) == -1 and _flag_strokes(gray, e, il) >= 1):
+                            continue
+                    hv.append((e, 8 if e.duration_base == 4 else 16))
+                    continue
                 nobeam = getattr(e, "beam_group", -1) == -1
                 fs_ = _flag_strokes(gray, e, il) if (e.duration_base == 4 and nobeam) else 0
                 fb_ = _flag_base(gray, e, il) if (nobeam and e.duration_base in (4, 8, 16) and fs_ != 1) else None
@@ -2372,6 +2415,9 @@ def _fix_durations_by_ink_core(score, gray, staff_groups, blobs=None):
                     hv.append((e, 32 if fb_ == 32 else (16 if (lv >= 2 or fs_ >= 2) else 8)))
                 elif e.duration_base == 8 and (lv >= 2 or (nobeam and _flag_strokes(gray, e, il) >= 2)):
                     hv.append((e, 32 if fb_ == 32 else 16))
+                elif e.duration_base == 8 and nobeam and lv == 1:
+                    # [v7.32] 빔 갈고리만 찾고 큰 빔을 놓친 16분(갈고리 하나를 8분 꼬리로 셈) — 조합으로 딱 맞을 때만
+                    hv.append((e, 16))
                 elif e.duration_base == 16 and nobeam and fb_ == 32:          # [v7.13] 32분을 16분으로
                     hv.append((e, 32))
             done_c = False
@@ -2379,6 +2425,9 @@ def _fix_durations_by_ink_core(score, gray, staff_groups, blobs=None):
                 # [v6.15] 근거가 있는 음을 한꺼번에 모두 고치는 경우를 먼저(홍보가 7마디: 꼬리 달린 8분음표 8개 중
                 # 6개를 4분으로 읽음 — 2~3개 조합으로는 맞출 수 없었다)
                 sizes = [len(hv)] + [k for k in (2, 3) if k < len(hv)]
+                if len(hv) <= 8:
+                    # [v7.32] 한 개 뺀 묶음도(점음표를 후보에 넣으면서 '전부'가 넘쳐 성가 510 10·14마디가 다시 틀렸다)
+                    sizes = [len(hv)] + [k for k in range(len(hv) - 1, 1, -1)]
                 n_tri = sum(1 for e, _d in hv if e.in_triplet)
                 for size in sizes:
                     for combo in itertools.combinations(hv, size):
@@ -3511,6 +3560,46 @@ def drop_fermatas_in_lyrics(score, omr_path, sheet, bands):
     return [f"가사 글자를 잘못 읽은 늘임표를 뺐습니다: {', '.join(str(n) for n in out)}마디"] if out else []
 
 
+def drop_tuplets_in_lyrics(score, omr_path, sheet, bands):
+    """[v7.32] 가사 줄 안의 셋잇단 숫자 '3'은 가사 글자를 잘못 읽은 것(성가 111번 9마디: 가사 '서' 자리를
+    TUPLET_THREE 0.76으로 읽어 8분 셋이 셋잇단이 됨 → 마디 0.5박 부족). 그 숫자 가까이의 셋잇단을 풀어 마디가
+    맞으면 둔다. 반환: 알림 줄 목록."""
+    from score import editing as ed
+    if not omr_path or not bands:
+        return []
+    try:
+        root = _sheet_root(omr_path, sheet)
+    except Exception:
+        return []
+    good = ("ok", "anacrusis", "time_change")
+    out = []
+    for t in root.iter("tuplet"):
+        b = t.find("bounds")
+        if b is None:
+            continue
+        x, y, w, h = (float(b.get(k)) for k in ("x", "y", "w", "h"))
+        cx, cy = x + w / 2.0, y + h / 2.0
+        if not any(x0 <= cx <= x1 and y0 <= cy <= y1 for x0, y0, x1, y1 in bands):
+            continue
+        for m in score.measures:
+            near = [e for e in m.elements if e.in_triplet and e.src_bbox
+                    and abs(e.src_bbox[0] + e.src_bbox[2] / 2.0 - cx) < 3.0 * max(w, 20)]
+            if not near:
+                continue
+            if ed.validate(score).get(m.number, ("",))[0] in good:
+                continue
+            grp = [e for e in m.elements if e.in_triplet]
+            saved = [(e, e.in_triplet, e.tup_actual, e.tup_normal) for e in grp]
+            for e in grp:
+                e.in_triplet, e.tup_actual, e.tup_normal = False, 3, 2
+            if ed.validate(score).get(m.number, ("",))[0] in good:
+                out.append(m.number)
+            else:
+                for e, a, ta, tn in saved:
+                    e.in_triplet, e.tup_actual, e.tup_normal = a, ta, tn
+    return [f"가사 글자를 셋잇단 숫자로 잘못 읽은 것을 풀었습니다: {', '.join(map(str, out))}마디"] if out else []
+
+
 def drop_articulations_in_lyrics(score, bands):
     """[v7.21] 가사 줄 안에 놓인 '아래' 악센트·스타카토·테누토·마르카토는 가사 글자 획을 잘못 읽은 것이다(성가 469번
     12마디: 덧줄 두 개 아래 A3 밑 '사' 글자를 ACCENT로 읽음 — 머리에서 1.9칸이라 v6.83의 '오선 아래 머리 바로 밑' 예외에
@@ -4266,10 +4355,78 @@ def promote_heads_under_lyrics(score, blobs, gray, staff_groups):
         b["_under_lyric"] = True
         if len(parts) > 1:
             for q in parts:
-                q["kind"] = "hidden"
+                q["kind"] = "done"
             blobs.append(b)
         n += 1
     return n
+
+
+def fill_triplet_gaps(score, blobs, staff_groups):
+    """[v7.32] 셋잇단 묶음에서 하나가 빠진 마디(하얀 겨울로 간다 8마디: 셋잇단 8분 셋 중 덧줄 위 가운데 B3을
+    Audiveris가 놓쳐 2와 2/3박). 셋잇단 음이 3의 배수가 아니고, 모자란 양이 그 음 하나(또는 둘)와 같고, 묶음
+    사이·바로 뒤에 읽지 못한 머리가 있으면 같은 길이의 셋잇단 음으로 넣는다. 반환: 알림 줄 목록."""
+    from score import editing as ed
+    from score.model import Element, _alter_map
+    v = ed.validate(score)
+    staff_clefs = getattr(score, "staff_clefs", None) or {}
+    out = []
+    for m in score.measures:
+        st = v.get(m.number)
+        if not st or st[0] != "under":
+            continue
+        for sn in sorted({e.staff_no for e in m.elements}):
+            tri = sorted([e for e in m.elements if e.staff_no == sn and e.in_triplet and e.kind == "note"
+                          and e.src_bbox and e.chord_group == -1], key=lambda e: e.src_x)
+            if not tri or len(tri) % 3 == 0:
+                continue
+            k = 3 - len(tri) % 3
+            ql = tri[0].quarter_length()
+            if any(abs(e.quarter_length() - ql) > 1e-6 for e in tri):
+                continue
+            miss = float(st[2]) - float(st[1])
+            if abs(miss - k * ql) > 1e-3:
+                continue
+            grp = (staff_groups or {}).get(m.system)
+            if not grp or sn - 1 >= len(grp):
+                continue
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            xa = tri[0].src_bbox[0] - 0.5 * il
+            xb = tri[-1].src_bbox[0] + tri[-1].src_bbox[2] + 3.0 * il
+            heads = sorted([b for b in blobs or [] if b.get("kind") == "head" and b.get("measure") == m.number
+                            and b.get("staff_no", 1) == sn and xa <= b["box"][0] <= xb], key=lambda b: b["box"][0])
+            if len(heads) != k:
+                continue
+            cl = staff_clefs.get(m.system) or []
+            clef0 = cl[sn - 1] if sn - 1 < len(cl) else ("F" if sn >= 2 else "G")
+            added = []
+            for b in heads:
+                x0, y0, x1, y1 = b["box"]
+                cy = (y0 + y1) / 2.0
+                clef = clef0
+                for e in sorted(m.elements, key=lambda e: e.src_x):
+                    if e.staff_no == sn and e.clef_change and e.src_x <= x0:
+                        clef = e.clef_change
+                dia = _DIA_TOP.get(clef, 38) - int(round((cy - ys[0]) / (il / 2.0)))
+                step, octave = _STEP[dia % 7], dia // 7
+                el = Element(kind="note", duration_base=tri[0].duration_base, dotted=tri[0].dotted, step=step,
+                             octave=octave, alter=_alter_map(score.key_at(m.number)).get(step, 0),
+                             src_bbox=(x0, y0, x1 - x0, y1 - y0), src_x=x0, staff_no=sn, voice_no=tri[0].voice_no,
+                             synthetic=True)
+                el.in_triplet, el.tup_actual, el.tup_normal = True, tri[0].tup_actual, tri[0].tup_normal
+                el.beam_group = tri[0].beam_group if tri[0].beam_group == tri[-1].beam_group else -1
+                el.auto_added = True
+                m.elements.append(el)
+                added.append((el, b))
+            if ed.validate(score).get(m.number, ("",))[0] in ("ok", "anacrusis", "time_change"):
+                for el, b in added:
+                    b["kind"] = "done"
+                out.append(m.number)
+                v = ed.validate(score)
+            else:
+                for el, _b in added:
+                    m.elements.remove(el)
+    return [f"셋잇단에서 빠진 음표를 원본에서 채웠습니다: {', '.join(map(str, out))}마디"] if out else []
 
 
 def recover_dropped_notes(score, blobs, gray, staff_groups, only=None):
@@ -4425,10 +4582,33 @@ def recover_dropped_notes(score, blobs, gray, staff_groups, only=None):
                     continue
                 _uniq.append(b)
             cand = _uniq
+            # [v7.32] 같은 x의 머리들은 화음 하나(아빠 사랑해요 15마디: 끝 8분 화음 B4·F4를 Audiveris가 통째로 놓침 —
+            # 둘을 따로 세면 8분 둘(1박)이 되어 길이가 안 맞았다). 대표 하나로 길이를 맞추고 나머지는 같은 길이로 붙인다.
+            _mates = {}
+            _reps = []
+            for b in sorted(cand, key=lambda b: b["box"][0]):
+                bcx = (b["box"][0] + b["box"][2]) / 2.0
+                r = next((q for q in _reps if abs((q["box"][0] + q["box"][2]) / 2.0 - bcx) < 0.5 * il), None)
+                if r is None:
+                    _reps.append(b)
+                    _mates[id(b)] = []
+                else:
+                    _mates[id(r)].append(b)
+            cand = _reps
             if not cand or len(cand) > 7:
                 continue
             cand.sort(key=lambda b: b["box"][0])
-            missing = cap - sum(e.quarter_length() for e in mine)
+            # [v7.32] 화음은 한 번만 센다(전에는 화음 구성음마다 더해 화음 마디에서는 늘 '넘침'으로 보고 건너뜀)
+            _seen_cg = set()
+            _have = 0.0
+            for e in mine:
+                cg = getattr(e, "chord_group", -1)
+                if cg not in (-1, None):
+                    if cg in _seen_cg:
+                        continue
+                    _seen_cg.add(cg)
+                _have += e.quarter_length()
+            missing = cap - _have
             cl = staff_clefs.get(m.system) or []
             clef0 = cl[sn - 1] if sn - 1 < len(cl) else ("F" if sn >= 2 else "G")
             guess = []
@@ -4508,6 +4688,23 @@ def recover_dropped_notes(score, blobs, gray, staff_groups, only=None):
                 el.auto_added = True
                 m.elements.append(el)
                 added.append((el, b))
+                if _mates.get(id(b)):
+                    cg_ = max([q.chord_group for mm in score.measures for q in mm.elements] + [0]) + 1
+                    el.chord_group = cg_
+                    for b2 in _mates[id(b)]:
+                        u0, v0, u1, v1 = b2["box"]
+                        dia2 = _DIA_TOP.get(clef, 38) - int(round(((v0 + v1) / 2.0 - ys[0]) / (il / 2.0)))
+                        st2_, oc2_ = _STEP[dia2 % 7], dia2 // 7
+                        el2 = Element(kind="note", duration_base=base, dotted=bool(dot), step=st2_, octave=oc2_,
+                                      alter=_alter_map(score.key_at(m.number)).get(st2_, 0),
+                                      src_bbox=(u0, v0, u1 - u0, v1 - v0), src_x=x0, staff_no=sn, voice_no=voice,
+                                      synthetic=True)
+                        el2.chord_group = cg_
+                        el2.auto_added = True
+                        if stem in ("up", "down"):
+                            el2.stem_dir_img = stem
+                        m.elements.append(el2)
+                        b2["kind"] = "done"
             # 빔: 오른쪽으로 빔이 나간 음표부터 왼쪽에서 빔이 들어온 음표까지 한 묶음
             bg = max([e.beam_group for e in m.elements if e.beam_group is not None] + [0])
             prev = None
