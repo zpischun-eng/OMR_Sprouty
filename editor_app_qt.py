@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "7.80"
+APP_VERSION = "7.90"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -1296,7 +1296,22 @@ class ScorePanel(SyncedViewport):
 
             # 옅은 틴트는 score_render 가 처리 → 여기서는 작은 원형 "!" 배지만
             # (마디 전체를 대표하는 배지 하나 — 위치는 첫 보표 위, 기존과 동일)
-            if not overall_ok:
+            if not overall_ok and getattr(mb.measure, "_src_beat", False):
+                # [v7.81] 박은 틀리지만 원본과 똑같이 그려진 마디 — 원본 표기의 박 오류로 보고 회색 '?'
+                sysL = sys_members[0]
+                BX, BY = self.world_to_widget(mb.bbox[2] - L.staff_space * 0.9, sysL.lines_y[0] - L.staff_space * 1.6)
+                r = 9
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor("#9ca3af"))
+                painter.drawEllipse(QPointF(BX, BY), r, r)
+                painter.setPen(QColor("#ffffff"))
+                bold = QFont("sans-serif", 9)
+                bold.setBold(True)
+                painter.setFont(bold)
+                painter.drawText(QRectF(BX - r, BY - r, 2 * r, 2 * r), Qt.AlignCenter, "?")
+                painter.setFont(mono)
+                self._badge_hits.append((BX, BY, r + 4, mb.measure, "src_beat"))
+            elif not overall_ok:
                 sysL = sys_members[0]
                 bx_w = mb.bbox[2] - L.staff_space * 0.9
                 by_w = sysL.lines_y[0] - L.staff_space * 1.6
@@ -2375,9 +2390,10 @@ class TopToolbar(QFrame):
         )
         outer.addWidget(self.stats_label, 0, Qt.AlignRight)
 
-    def set_stats(self, total: int, ok: int, error: int, src: int = 0, sus: int = 0):
+    def set_stats(self, total: int, ok: int, error: int, src: int = 0, sus: int = 0, sbeat: int = 0):
         self.stats_label.setText(f"마디 {total}개 중 정상 {ok}"
                                  + (f" · 원본 그대로 {src}" if src else "")
+                                 + (f" · 원본 박? {sbeat}" if sbeat else "")
                                  + (f" · 확인 {sus}" if sus else "") + f" · 오류 {error}")
 
 
@@ -3043,7 +3059,7 @@ class ScoreEditorWindow(QMainWindow):
         self.score_panel.setMouseTracking(True)                               # [v7.00] ! 배지 설명
         self.score_panel.badge_explainer = self._explain_badge
         self.score_panel.badgeClicked.connect(
-            lambda meas, st: self._set_status(("❓ " if st == "suspect" else "❗ ") + self._explain_badge(meas, st)))
+            lambda meas, st: self._set_status(("❓ " if st in ("suspect", "src_beat") else "❗ ") + self._explain_badge(meas, st)))
         right_v.addWidget(self.score_panel, 1)
         self._right_card = right_card
         try:
@@ -4793,6 +4809,8 @@ class ScoreEditorWindow(QMainWindow):
                if res.get("files_carried") else "")
             + f"원본에만 있는 잉크 평균 {res['avg_miss_pct']}% · 편집 악보에만 평균 {res['avg_extra_pct']}%\n"
             f"마디 검산 통과 평균 {res['avg_measures_ok_pct']}%\n"
+            + (f"원본 박 오류 의심 {res['measures_source_beat']}마디 — 원본과 똑같이 읽어 오인식에서 뺌(summary.csv source_beat)\n"
+               if res.get("measures_source_beat") else "")
             + (f"\nAI로 다시 읽기({res.get('ai_model')}): 요청 {res.get('ai_requests', 0)}번"
                f"(저장분 {res.get('ai_cached', 0)}) · 바꿈 {res.get('ai_changed', 0)} · 같음 {res.get('ai_same', 0)}"
                f" · 안 바꿈 {res.get('ai_rejected', 0)} · 오류 {res.get('ai_errors', 0)}\n"
@@ -5324,7 +5342,9 @@ class ScoreEditorWindow(QMainWindow):
         n_src = sum(1 for m in self.score.measures if getattr(m, "source_as_is", False))
         n_sus = sum(1 for m in self.score.measures if getattr(m, "_suspect", False)
                     and not getattr(m, "source_as_is", False) and (report.get(m.number) or ("",))[0] == "ok")
-        self.toolbar.set_stats(total=n, ok=ok - n_src - n_sus, error=n - ok, src=n_src, sus=n_sus)
+        n_sb = sum(1 for m in self.score.measures if getattr(m, "_src_beat", False)
+                   and (report.get(m.number) or ("ok",))[0] != "ok")
+        self.toolbar.set_stats(total=n, ok=ok - n_src - n_sus, error=n - ok - n_sb, src=n_src, sus=n_sus, sbeat=n_sb)
         self.bottom_bar.set_signatures(
             self.score.fifths, self.score.beats, self.score.beat_type,
             getattr(self.score, "time_sig_known", True),
@@ -5671,9 +5691,14 @@ class ScoreEditorWindow(QMainWindow):
                     "원본 쪽 주황 점선을 눌러 넣거나, 오른쪽 버튼 'AI로 이 마디 다시 읽기'를 써 보세요 · "
                     "원본과 같다면 '원본 그대로'로 표시하면 사라집니다")
 
+    SRC_BEAT_TEXT = ("{n}마디: 박 합이 마디 길이와 다르지만 편집 악보가 원본과 똑같이 그려졌습니다 — 원본 표기 자체의 "
+                     "박 오류로 보여 오류로 세지 않습니다 · 확인했으면 오른쪽 버튼 '원본 그대로'로 표시하세요")
+
     def _explain_badge(self, meas, st):
         if st == "suspect":
             return self.SUSPECT_TEXT.format(n=meas.number)
+        if st == "src_beat":
+            return self.SRC_BEAT_TEXT.format(n=meas.number)
         return ed.explain_measure(self.score, meas, st)
 
     def _measure_context_menu(self, gpos, _g, mb, wy):
@@ -6034,6 +6059,14 @@ class ScoreEditorWindow(QMainWindow):
             sus_ = set(sus_)
             for m_ in self.score.measures:
                 m_._suspect = m_.number in sus_
+            try:                               # [v7.81] 박은 틀려도 원본과 똑같이 그려진 마디 — 원본 박 오류 의심
+                rep_ = ed.validate(self.score)
+                bad_ = [k for k, v in rep_.items() if v[0] not in ("ok", "anacrusis", "time_change")]
+                sb_ = set(_vf.source_beat_measures(self.score, bad_, getattr(self.score, "_diff_blob_measures", set())))
+            except Exception:
+                sb_ = set()
+            for m_ in self.score.measures:
+                m_._src_beat = m_.number in sb_
             self._refresh_summary()
             self.score_panel.update()
         except Exception:

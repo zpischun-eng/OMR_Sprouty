@@ -2,7 +2,7 @@
 
 > 광학 악보 인식기 **콩나물지기(OMR_Sprouty)** 의 지금까지 개발 내용과 앞으로의 계획을 한 곳에 정리한 문서입니다.
 > 새 대화(채팅)에서 작업을 이어갈 때 **이 문서와 최신 코드 묶음(OMR_Sprouty_vX.XX.zip)** 을 함께 올리면 됩니다.
-> 기준 버전: **v7.80** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-18
+> 기준 버전: **v7.90** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-18
 
 ---
 
@@ -318,6 +318,11 @@ OMR_Sprouty_v1.00/
 ### v2.02 — 볼타 그리기·배포 zip
 - **볼타 꺾쇠**: 번호 글자가 옛 엔진 기준 크기(ss×2.6×3 ≈ 7칸)로 남아 오선을 덮었다 → 숫자 높이 약 2칸(_font(ss×2.7)). 다리 2칸, 선 굵기 0.1칸, 가로선은 왼쪽 다리에서 시작(마디선 쪽으로 삐져나오지 않게). 높이는 오선 위 4칸(원본과 같게). 줄 첫 마디의 볼타는 음자리표·조표 뒤(첫 음 1.2칸 앞)에서 시작. 오른쪽 다리는 되돌이(:|)로 끝나는 볼타만(마지막 볼타·줄을 넘는 볼타는 열린 끝).
 - **배포 zip 한글 파일명**: 리눅스 `zip` 명령은 파일명을 UTF-8로 넣으면서 'UTF-8 표시(일반 목적 플래그 11번)'를 켜지 않아, Windows가 CP949로 읽어 `OMR_Sprouty_媛쒕컻珥앷큵.md`처럼 깨졌다. 이제 파이썬 `zipfile`로 묶는다(한글 이름에 UTF-8 표시가 자동으로 켜짐). 개발총괄 문서는 소스의 `docs/`에 들어 있다.
+
+### v7.90 — 원본 박 오류 의심 마디(사용자 원칙: 원본과 같으면 오인식 아님)
+- verify.source_beat_measures: 틀린 마디 중 (1) 그 마디에 차이 덩어리 0개 (2) 음표·쉼표가 있음 (3) 요소 중심이 마디 원본 범위 안 (4) 성부별 박 합(_real_voice_pool)이 모두 같음 → source_beat. bad_measures·bad_detail에서 빼고 measures_ok에 더함. summary.csv source_beat, summary measures_source_beat, 보고서 줄. VERIFY_VERSION 6.
+- diff_candidates가 score._diff_blob_measures를 남기고, 편집기는 m._src_beat → 회색 '?' 배지(상태 "src_beat", SRC_BEAT_TEXT), 통계 "원본 박? N"(오류 수에서 뺌).
+- 시험 악보 149곡: 틀린 마디 48 → 34, 원본 박 오류 의심 14(성가 469·079×2·518·194·311·449, Do You Hear 6 — 모두 눈으로 확인). 경사롭다 5마디(빈 마디, 음표가 옆 마디로 감)는 틀린 마디로 남음. 7.72 일괄 검증 기준 예상: 27 → 19(10월의 어느 멋진 날에 25마디는 성부 나눔 오류라 남음).
 
 ### v7.80 — 일괄 검증 AI 다시 읽기(비용 시험)
 - ai_text: 모델별 단가 PRICE_PER_MTOK, 사용량 누적 USAGE(usage_reset/usage_snapshot). ai_notes.request_cached: 마디 그림+조건+모델+프롬프트 sha1로 ai_measures/ 에 답 저장(다시 물으면 요청 없음).
@@ -1370,4 +1375,4 @@ QT_QPA_PLATFORM=offscreen python3 ...      # 실행 후 win._loading 이 False �
 
 ## 14. 새 대화 첫 메시지 예시
 
-> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v7.80.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.
+> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v7.90.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.

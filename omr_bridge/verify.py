@@ -40,7 +40,7 @@ def _ccs(img, conn=8, *a, **k):
 
 
 EXTS = (".pdf", ".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff")
-VERIFY_VERSION = "5"                    # 비교 방법이 바뀌면 올린다(예전 items 결과를 다시 계산)
+VERIFY_VERSION = "6"                    # 비교 방법이 바뀌면 올린다(예전 items 결과를 다시 계산)
 GOOD = ("ok", "anacrusis", "time_change")
 
 # 유형(내부 키) → 보고서 문구
@@ -195,6 +195,41 @@ def _ai_apply(score, targets, lay, sx, gray_of, groups, log):
             rec.update(result="error", why=f"{type(ex).__name__}: {ex}"[:160])
         log.append(rec)
     return changed
+
+
+def source_beat_measures(score, bad, blob_measures):
+    """[v7.81] 원본 박 오류 의심 마디: 박 합은 마디 길이와 다르지만 편집 악보가 원본과 똑같이 그려진 마디
+    (그 마디에 원본과 다른 잉크 덩어리가 하나도 없음). 원본 표기 자체가 박자와 다른 것이므로 오인식으로 세지 않는다.
+    단, 비어 있는 마디, 음표가 다른 마디 자리에 들어간 마디(그림은 같아도 마디 나눔이 틀림), 성부마다 박 합이
+    다른 마디(그림은 같아도 성부 나눔이 틀림 — 10월의 어느 멋진 날에 25마디)는 뺀다."""
+    out = []
+    byn = {m.number: m for m in score.measures}
+    for num in bad:
+        m = byn.get(num)
+        if m is None or num in blob_measures:
+            continue
+        els = [e for e in m.elements if getattr(e, "kind", "") in ("note", "rest")]
+        if not els:
+            continue
+        # 마디 전체 길이가 원본에서 다른 것만: 성부마다 박 합이 다르면(한 성부만 짧음) 성부 나눔 오인식일 수 있다
+        try:
+            from score import editing as ed_
+            cap = ed_._capacity_of(score, m)
+            bv = m.quarter_sum_by_voice(cap)
+            pool = ed_._real_voice_pool(m, bv, cap) if len(bv) > 1 else bv
+            tots = list(pool.values()) or [m.quarter_sum(cap)]
+            if max(tots) - min(tots) > 0.01:
+                continue
+        except Exception:
+            continue
+        bd = getattr(m, "_src_bounds", None)
+        if bd and bd[1] < 1e8:
+            pad = 0.02 * max(1.0, bd[1] - bd[0])
+            if any(e.src_bbox and not (bd[0] - pad <= e.src_bbox[0] + e.src_bbox[2] / 2.0 <= bd[1] + pad)
+                   for e in els):
+                continue
+        out.append(num)
+    return sorted(out)
 
 
 def _ai_targets(score, item, pages):
@@ -438,6 +473,7 @@ def diff_candidates(score, orig_bgr, by_sys, sx, sy, barlines, staff_groups, sta
         ao, bo = int(a_ns[Y0:Y1, X0:X1].sum()), int(b_ns[Y0:Y1, X0:X1].sum())
         return ao >= 0.3 * bo
 
+    score._diff_blob_measures = {b["measure"] for b in res["blobs"]}   # [v7.81] 원본 박 오류 의심 판정용
     for b in res["blobs"]:
         if b.get("staff_dist", 0) > 4.5:
             continue
@@ -885,6 +921,21 @@ def verify_file(path, out_dir, rel_name, progress=None, crops_per_file=10, timeo
         src_ = set(item.get("source_marks") or [])
         item["suspect_measures"] = sorted({b_["measure"] for b_ in all_blobs if b_.get("suspect")}
                                           - set(item["bad_measures"]) - src_)
+        # [v7.81] 박은 틀려도 원본과 똑같이 그려진 마디 → '원본 박 오류 의심'(틀린 마디에서 뺌)
+        try:
+            sb_ = source_beat_measures(score, item["bad_measures"], {b_["measure"] for b_ in all_blobs})
+        except Exception:
+            sb_ = []
+        item["source_beat"] = sb_
+        if sb_:
+            item["bad_measures"] = [n_ for n_ in item["bad_measures"] if n_ not in sb_]
+            item["measures_ok"] += len(sb_)
+            item["bad_detail"] = [d_ for d_ in item.get("bad_detail") or [] if d_["measure"] not in sb_]
+            try:
+                from omr_bridge import misrec as _mr
+                item["song_codes"] = _mr.song_level_codes(item["bad_detail"], item["measures"])
+            except Exception:
+                pass
         return score
 
     try:
@@ -1104,6 +1155,7 @@ def write_reports(out_dir, items, folder="", app_version="", total=None, timing=
                      "bad_measures": " ".join(str(m) for m in it["bad_measures"][:40]),
                      "source_marks": " ".join(str(m) for m in (it.get("source_marks") or [])),   # [v7.40]
                      "suspect_measures": " ".join(str(m) for m in (it.get("suspect_measures") or [])[:60]),  # [v7.70]
+                     "source_beat": " ".join(str(m) for m in (it.get("source_beat") or [])),     # [v7.81] 원본 박 오류 의심
                      "ai_changed": " ".join(str(r["measure"]) for r in (it.get("ai") or [])
                                             if r.get("result") == "changed"),                  # [v7.80]
                      "seconds": it.get("seconds"),
@@ -1151,6 +1203,7 @@ def write_reports(out_dir, items, folder="", app_version="", total=None, timing=
                "seconds_total": round(sum((it.get("seconds") or 0) for it in items), 1),
                "measures_source": sum(len(it.get("source_marks") or []) for it in items),     # [v7.40] 원본 그대로
                "measures_suspect": sum(len(it.get("suspect_measures") or []) for it in items),  # [v7.70] 숨은 오류 후보
+               "measures_source_beat": sum(len(it.get("source_beat") or []) for it in items),  # [v7.81] 원본 박 오류 의심
                "env": _env_info()}
     try:                                                       # [v7.80] AI로 다시 읽은 마디마다 결과
         ai_rows = [dict(r, file=it["file"]) for it in items if not it.get("carried_from") for r in (it.get("ai") or [])]
@@ -1262,6 +1315,7 @@ def _write_html(out_dir, rows, items, summary):
                      f"{r['extra_pct']}% · 검산 통과 {r['measures_ok_pct']}%"
                      + (f" · 오류 마디 {_h.escape(r['bad_measures'])}" if r["bad_measures"] else "")
                      + (f" · 확인할 마디 {_h.escape(r['suspect_measures'])}" if r.get("suspect_measures") else "")
+                     + (f" · 원본 박 오류 의심 {_h.escape(r['source_beat'])}" if r.get("source_beat") else "")
                      + "</h2>")
         crops = [b for b in it["blobs"] if b.get("crop")]
         if crops:
