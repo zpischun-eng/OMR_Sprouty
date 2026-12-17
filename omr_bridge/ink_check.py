@@ -3211,8 +3211,9 @@ def recover_arcs(score, gray, staff_groups, _dbg=None):
                 continue
             if any(getattr(t[2], "chord_group", -1) not in (-1, None) for t in seq):
                 continue
+            pairs = [(t1[0], t1[2], t2[2]) for t1, t2 in zip(seq, seq[1:])]
             lt = max(2, int(round(0.09 * il)))                      # 오선 반 두께(+여유)
-            for (_n1, _x1, a), (_n2, _x2, b) in zip(seq, seq[1:]):
+            for _n1, a, b in pairs:
                 if a.kind != "note" or b.kind != "note":
                     continue
                 if (id(a), id(b)) in linked or a.tie_start or b.tie_stop:
@@ -4612,6 +4613,73 @@ def detect_tail_final(score, gray, staff_groups, barlines):
     except Exception:
         pass
     return out
+
+
+def recover_voice_rests(score, gray, staff_groups):
+    """[v7.70] 다른 성부가 쉬는 자리의 온쉼표·2분쉼표(검은 네모)를 Audiveris가 못 읽은 것을 넣는다(옹헤야 2·5·9·14·15·18,
+    오 내 사랑 6·9·27·29 — 메기고 받는 노래에서 한 성부가 한 마디 쉼). 오선 줄을 뺀 잉크에서 1~1.7칸 폭·0.3~0.7칸
+    높이의 꽉 찬 네모를 찾고, 위가 줄에 붙어 매달리면 온쉼표, 아래가 줄에 붙어 얹히면 2분쉼표로 본다. 그 자리에 이미
+    요소가 있으면 건너뛰고, 넣은 뒤 마디가 '맞음'일 때만 둔다(새 성부 번호). 반환: 알림 문구 목록."""
+    from score import editing as ed
+    from score.model import Element
+    H, W = gray.shape[:2]
+    done = []
+    for m in score.measures:
+        if getattr(m, "source_as_is", False):
+            continue
+        b = getattr(m, "_src_bounds", None)
+        grp = (staff_groups or {}).get(m.system) or []
+        if not b or not grp or b[1] >= 10 ** 8:
+            continue
+        cap = ed._capacity_of(score, m)
+        if ed.measure_status(m, cap) != "ok":
+            continue
+        for sn, ys in enumerate(grp, start=1):
+            il = (ys[4] - ys[0]) / 4.0
+            if il <= 2:
+                continue
+            xa, xb = int(max(0, b[0] + 0.5 * il)), int(min(W, b[1] - 0.3 * il))
+            ya, yb = int(max(0, ys[0] - 2.6 * il)), int(min(H, ys[4] + 2.6 * il))
+            if xb - xa < 2 * il:
+                continue
+            ink = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
+            kl = max(5, int(2.4 * il))
+            lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (kl, 1)))
+            body = cv2.subtract(ink, lines)
+            body = cv2.morphologyEx(body, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 3)))
+            n, _lab, st, _c = cv2.connectedComponentsWithStats(body, 8)
+            line_ys = [ys[0] - 2 * il, ys[0] - il] + list(ys) + [ys[4] + il, ys[4] + 2 * il]
+            for k in range(1, n):
+                x_, y_, w_, h_, a_ = st[k]
+                if not (0.9 * il <= w_ <= 1.75 * il and 0.25 * il <= h_ <= 0.7 * il and a_ >= 0.8 * w_ * h_):
+                    continue
+                X0, Y0 = xa + x_, ya + y_
+                X1, Y1 = X0 + w_, Y0 + h_
+                if any(e.src_bbox and e.staff_no == sn and e.src_bbox[0] < X1 + 0.3 * il
+                       and X0 - 0.3 * il < e.src_bbox[0] + e.src_bbox[2]
+                       and e.src_bbox[1] < Y1 + 0.3 * il and Y0 - 0.3 * il < e.src_bbox[1] + e.src_bbox[3]
+                       for e in m.elements):
+                    continue
+                top_on = min(abs(Y0 - ly) for ly in line_ys) <= 0.22 * il
+                bot_on = min(abs(Y1 - ly) for ly in line_ys) <= 0.22 * il
+                if top_on == bot_on:
+                    continue
+                base = 1 if top_on else 2
+                if base == 1 and any(getattr(e, "auto_added", False) and e.kind == "rest" and e.staff_no == sn
+                                     for e in m.elements):
+                    continue                                   # 온쉼표는 한 보표에 하나만
+                used = {e.voice_no for e in m.elements if e.staff_no == sn}
+                vo = max(used | {1}) + 1
+                el = Element(kind="rest", duration_base=base, dotted=False, src_bbox=(X0, Y0, w_, h_), src_x=X0,
+                             staff_no=sn, voice_no=vo, synthetic=False)    # 원본 잉크 자리 그대로 그리게
+                el.auto_added = True
+                m.elements.append(el)
+                if ed.measure_status(m, cap) != "ok" or ed._same_stem_lone_conflict(m, cap):
+                    m.elements.remove(el)
+                    continue
+                m.elements.sort(key=lambda e: (e.src_x, e.staff_no))
+                done.append(f"{m.number}마디")
+    return ([f"Audiveris가 읽지 못한 다른 성부의 쉼표를 원본에서 찾아 넣었습니다: {', '.join(done)}"] if done else [])
 
 
 def fill_empty_measures(score, gray, staff_groups):

@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "7.60"
+APP_VERSION = "7.70"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -1312,6 +1312,21 @@ class ScorePanel(SyncedViewport):
                 painter.drawText(QRectF(BX - r, BY - r, 2 * r, 2 * r), Qt.AlignCenter, "!")
                 painter.setFont(mono)
                 self._badge_hits.append((BX, BY, r + 4, mb.measure, mb.status))
+            elif getattr(mb.measure, "_suspect", False) and not getattr(mb.measure, "source_as_is", False):
+                # [v7.70] 박자는 맞지만 원본에 있는 기호(음표·쉼표·임시표·붙임줄·점)가 편집 악보에 없는 마디 — 주황 '?'
+                sysL = sys_members[0]
+                BX, BY = self.world_to_widget(mb.bbox[2] - L.staff_space * 0.9, sysL.lines_y[0] - L.staff_space * 1.6)
+                r = 9
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor("#f59e0b"))
+                painter.drawEllipse(QPointF(BX, BY), r, r)
+                painter.setPen(QColor("#ffffff"))
+                bold = QFont("sans-serif", 9)
+                bold.setBold(True)
+                painter.setFont(bold)
+                painter.drawText(QRectF(BX - r, BY - r, 2 * r, 2 * r), Qt.AlignCenter, "?")
+                painter.setFont(mono)
+                self._badge_hits.append((BX, BY, r + 4, mb.measure, "suspect"))
             elif getattr(mb.measure, "source_as_is", False):
                 # [v7.40] '원본 그대로' 표시 마디 — 회색 작은 글자(박자 검사에서 뺀 마디임을 알림)
                 sysL = sys_members[0]
@@ -2360,9 +2375,10 @@ class TopToolbar(QFrame):
         )
         outer.addWidget(self.stats_label, 0, Qt.AlignRight)
 
-    def set_stats(self, total: int, ok: int, error: int, src: int = 0):
+    def set_stats(self, total: int, ok: int, error: int, src: int = 0, sus: int = 0):
         self.stats_label.setText(f"마디 {total}개 중 정상 {ok}"
-                                 + (f" · 원본 그대로 {src}" if src else "") + f" · 오류 {error}")
+                                 + (f" · 원본 그대로 {src}" if src else "")
+                                 + (f" · 확인 {sus}" if sus else "") + f" · 오류 {error}")
 
 
 # ----------------------------------------------------------------------------
@@ -3025,9 +3041,9 @@ class ScoreEditorWindow(QMainWindow):
         self.score_panel = ScorePanel()
         self.score_panel.contextRequested.connect(self._score_context_menu)   # [v2.41] 오른쪽 버튼 메뉴
         self.score_panel.setMouseTracking(True)                               # [v7.00] ! 배지 설명
-        self.score_panel.badge_explainer = lambda meas, st: ed.explain_measure(self.score, meas, st)
+        self.score_panel.badge_explainer = self._explain_badge
         self.score_panel.badgeClicked.connect(
-            lambda meas, st: self._set_status("❗ " + ed.explain_measure(self.score, meas, st)))
+            lambda meas, st: self._set_status(("❓ " if st == "suspect" else "❗ ") + self._explain_badge(meas, st)))
         right_v.addWidget(self.score_panel, 1)
         self._right_card = right_card
         try:
@@ -5223,7 +5239,9 @@ class ScoreEditorWindow(QMainWindow):
 
     def _after_edit(self, keep):
         self._diff_dirty = True                # [v4.10] 악보가 바뀜 — 붓 후보 자리는 붓을 다시 켤 때 새로 찾는다
-        if getattr(self, "_extra_marks", None):   # [v6.50] 파란 점선이 있으면 편집 뒤 잠시 후 다시 비교
+        if getattr(self, "_extra_marks", None) or any(getattr(m_, "_suspect", False)
+                                                      for m_ in (self.score.measures if self.score else [])):
+            # [v6.50] 파란 점선이 있으면 · [v7.70] '?' 마디가 있으면 편집 뒤 잠시 후 다시 비교
             QTimer.singleShot(900, self._recompute_marks_if_dirty)
         self._auto_repair([keep])
         self._resync_synthetic_pos(keep)
@@ -5277,7 +5295,9 @@ class ScoreEditorWindow(QMainWindow):
         ok = sum(1 for s, _, _ in report.values() if s == "ok")
         n = len(report)
         n_src = sum(1 for m in self.score.measures if getattr(m, "source_as_is", False))
-        self.toolbar.set_stats(total=n, ok=ok - n_src, error=n - ok, src=n_src)
+        n_sus = sum(1 for m in self.score.measures if getattr(m, "_suspect", False)
+                    and not getattr(m, "source_as_is", False) and (report.get(m.number) or ("",))[0] == "ok")
+        self.toolbar.set_stats(total=n, ok=ok - n_src - n_sus, error=n - ok, src=n_src, sus=n_sus)
         self.bottom_bar.set_signatures(
             self.score.fifths, self.score.beats, self.score.beat_type,
             getattr(self.score, "time_sig_known", True),
@@ -5620,6 +5640,15 @@ class ScoreEditorWindow(QMainWindow):
             self._set_status(f"{meas.number}마디의 '원본 그대로' 표시를 지웠습니다")
 
     # ---------------------------------------------------------------- [v7.30] AI로 한 마디 읽기
+    SUSPECT_TEXT = ("{n}마디: 박자는 맞지만 원본에 있는 기호(음표·쉼표·임시표·붙임줄·점 등)가 편집 악보에 없습니다 · "
+                    "원본 쪽 주황 점선을 눌러 넣거나, 오른쪽 버튼 'AI로 이 마디 다시 읽기'를 써 보세요 · "
+                    "원본과 같다면 '원본 그대로'로 표시하면 사라집니다")
+
+    def _explain_badge(self, meas, st):
+        if st == "suspect":
+            return self.SUSPECT_TEXT.format(n=meas.number)
+        return ed.explain_measure(self.score, meas, st)
+
     def _measure_context_menu(self, gpos, _g, mb, wy):
         """[v7.43] 마디 빈 곳 오른쪽 버튼 — 음표를 먼저 고르지 않아도 마디 단위 동작을 쓴다."""
         meas = mb.measure
@@ -5969,11 +5998,17 @@ class ScoreEditorWindow(QMainWindow):
         try:
             from omr_bridge import verify as _vf
             self._diff_ok = False
-            self._diff_marks, self._extra_marks = _vf.diff_candidates(
+            self._diff_marks, self._extra_marks, sus_ = _vf.diff_candidates(
                 self.score, orig_, self.by_sys, self.sx, self.sy, self.barlines, self.staff_groups,
                 self.staff_left, getattr(self, "staff_clefs", None), getattr(self, "staff_parts", None),
-                self.header_items)
+                self.header_items, with_suspects=True)
             self._diff_ok = True
+            # [v7.70] 박자는 맞지만 원본에 있는 기호가 편집 악보에 없는 마디 — 주황 '?' 배지(편집 뒤 다시 비교하면 갱신)
+            sus_ = set(sus_)
+            for m_ in self.score.measures:
+                m_._suspect = m_.number in sus_
+            self._refresh_summary()
+            self.score_panel.update()
         except Exception:
             import traceback
             traceback.print_exc()

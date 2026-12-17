@@ -39,7 +39,7 @@ def _ccs(img, conn=8, *a, **k):
 
 
 EXTS = (".pdf", ".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff")
-VERIFY_VERSION = "4"                    # 비교 방법이 바뀌면 올린다(예전 items 결과를 다시 계산)
+VERIFY_VERSION = "5"                    # 비교 방법이 바뀌면 올린다(예전 items 결과를 다시 계산)
 GOOD = ("ok", "anacrusis", "time_change")
 
 # 유형(내부 키) → 보고서 문구
@@ -187,7 +187,7 @@ def brush_candidates(score, orig_bgr, by_sys, sx, sy, barlines, staff_groups, st
 
 
 def diff_candidates(score, orig_bgr, by_sys, sx, sy, barlines, staff_groups, staff_left, staff_clefs,
-                    staff_parts, header_items):
+                    staff_parts, header_items, with_suspects=False):
     """[v6.50] (원본에만 있는 잉크 자리, 편집 악보에만 있는 잉크 자리). 뒤쪽은 [(x0, y0, x1, y1, 유형)] —
     원본에 없는데 편집 악보에 그려진 기호(지울 후보). 둘 다 오선 위 5칸·아래 4.5칸 안(음악 기호 자리)만."""
     """[v4.10] 붓 후보 자리: 지금 악보를 원본 크기로 그려 원본과 겹쳐 보고, '원본에만 있는 잉크' 덩어리의 상자를
@@ -209,6 +209,7 @@ def diff_candidates(score, orig_bgr, by_sys, sx, sy, barlines, staff_groups, sta
     pd = PageData(1, _gray(orig_bgr), ren, staves, il, boxes,
                   _harmony_boxes(score, il, sx, sy, 0.0, oh, header_items))
     out, extra_out = [], []
+    suspects = set()
     res = diff_page(pd)
     miss_mask = res["_masks"][2]
     # [v6.60] '같은 기호가 조금 다른 자리·모양으로 그려진 것'은 표시하지 않는다(숲속을 걸어요의 mf·mp, 뭉게구름·
@@ -330,6 +331,10 @@ def diff_candidates(score, orig_bgr, by_sys, sx, sy, barlines, staff_groups, sta
             for s_, e_ in zip(np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]):
                 runs.append((int(x0 + s_), int(x0 + e_ - 1), int(y0 + r)))
         out.append((x0, y0, x1, y1, b["type"], runs))
+        if b.get("suspect"):
+            suspects.add(b["measure"])
+    if with_suspects:
+        return out, extra_out, sorted(suspects)        # [v7.70] 박자는 맞아도 원본 기호가 빠진 마디(편집기 '?' 배지)
     return out, extra_out
 
 
@@ -590,6 +595,38 @@ def diff_page(pd):
         blobs.append({"page": pd.page_no, "x": int(x), "y": int(y), "w": int(bw), "h": int(bh),
                       "miss": mp, "extra": ep, "type": _classify(bw2, bh2, mp, ep, il),
                       "measure": meas, "staff_dist": round(dist / il, 2)})
+    # [v7.70] '숨은 오류' 후보: 원본에만 있는 잉크(편집 악보 쪽이 절반도 안 됨)가 오선 위·가까이(1칸 안)에 있고,
+    # 둘레의 오선 뺀 잉크 양이 원본과 편집 악보에서 다르면(자리만 다른 같은 기호가 아니면) — 박자는 맞아도 음표·쉼표·
+    # 임시표·붙임줄·점이 빠진 마디를 찾는다(뭉게구름 6·12·13·17: Soundslice 비교로 드러남)
+    kl_ = max(5, int(3 * il))
+
+    def _nostaff(m_):
+        u_ = m_.astype(np.uint8)
+        return u_ - cv2.morphologyEx(u_, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (kl_, 1)))
+    a_ns, b_ns = _nostaff(a), _nostaff(b)
+    px_, py_ = int(round(1.0 * il)), int(round(1.6 * il))
+    first_meas = min((num for num, _s, _a, _b in pd.boxes), default=None) if pd.page_no == 1 else None
+    box_of = {num: (x0_, x1_) for num, _s, x0_, x1_ in pd.boxes}
+    for bb in blobs:
+        bb["suspect"] = False
+        if bb["measure"] is None or bb["type"] == "moved" or bb["staff_dist"] > 1.0:
+            continue
+        # 오선 밖의 가로선(셈여림 쐐기·셋잇단 괄호)은 그리는 각도·길이만 다르다(아 목동아 2·4·6·8)
+        if bb["type"] == "hline" and bb["staff_dist"] > 0:
+            continue
+        # 첫 마디 앞쪽(박자표 숫자 — 글꼴이 달라 모양이 다르다: 옹헤야·해주아리랑 1마디)
+        if bb["measure"] == first_meas and bb["measure"] in box_of:
+            x0_, x1_ = box_of[bb["measure"]]
+            if bb["x"] + bb["w"] / 2.0 < x0_ + 0.3 * (x1_ - x0_):
+                continue
+        if bb["miss"] < 0.12 * il * il or bb["miss"] < 2 * bb["extra"]:
+            continue
+        X0, Y0 = max(0, bb["x"] - px_), max(0, bb["y"] - py_)
+        X1, Y1 = bb["x"] + bb["w"] + px_, bb["y"] + bb["h"] + py_
+        ao, bo = int(a_ns[Y0:Y1, X0:X1].sum()), int(b_ns[Y0:Y1, X0:X1].sum())
+        if abs(ao - bo) < 0.5 * (bb["miss"] + bb["extra"]):
+            continue
+        bb["suspect"] = True
     ink_o, ink_r = int(a.sum()), int(b.sum())
     tpx = int((text & a).sum())                             # 글자 비율은 원본 잉크 기준
     return {"ink_orig": ink_o, "ink_ren": ink_r, "miss": int(miss_m.sum()), "extra": int(extra.sum()),
@@ -647,7 +684,7 @@ def verify_file(path, out_dir, rel_name, progress=None, crops_per_file=10, timeo
     from omr_bridge import audiveris_runner as _ar_
     _ar_.reset_events()
     item = {"id": fid, "file": rel_name, "status": "ok", "error": "", "verify_version": VERIFY_VERSION,
-            "pages": 0, "measures": 0, "measures_ok": 0, "bad_measures": [],
+            "pages": 0, "measures": 0, "measures_ok": 0, "bad_measures": [], "suspect_measures": [],
             "ink_orig": 0, "ink_ren": 0, "miss": 0, "extra": 0, "text": 0, "blobs": [], "notes": []}
     try:
         pages, score, notes = load_pages(path, progress=progress, timeout_sec=timeout_sec)
@@ -713,6 +750,10 @@ def verify_file(path, out_dir, rel_name, progress=None, crops_per_file=10, timeo
         except Exception:
             pass
         item["blobs"] = all_blobs
+        # [v7.70] 숨은 오류 마디: 박자는 맞지만 원본에 있는 기호가 편집 악보에 없는 마디
+        src_ = set(item.get("source_marks") or [])
+        item["suspect_measures"] = sorted({b_["measure"] for b_ in all_blobs if b_.get("suspect")}
+                                          - set(item["bad_measures"]) - src_)
     except Exception as ex:                                   # 인식 실패·시간 초과·알 수 없는 형식
         item["status"] = "fail"
         item["error"] = f"{type(ex).__name__}: {ex}"[:6000]        # Audiveris 기록 끝부분까지(원인 분석용)
@@ -898,6 +939,7 @@ def write_reports(out_dir, items, folder="", app_version="", total=None, timing=
                      "blobs": len(it["blobs"]), **{f"n_{t}": counts[t] for t in TYPE_ORDER},
                      "bad_measures": " ".join(str(m) for m in it["bad_measures"][:40]),
                      "source_marks": " ".join(str(m) for m in (it.get("source_marks") or [])),   # [v7.40]
+                     "suspect_measures": " ".join(str(m) for m in (it.get("suspect_measures") or [])[:60]),  # [v7.70]
                      "seconds": it.get("seconds"),
                      "carried_from": it.get("carried_from") or "",
                      "aud_events": " ".join(it.get("aud_events") or []),
@@ -921,7 +963,7 @@ def write_reports(out_dir, items, folder="", app_version="", total=None, timing=
                             "song_codes": " ".join(it.get("song_codes") or [])})
                 c0 = (d_.get("codes") or ["?"])[0]
                 cause_counts[c0] = cause_counts.get(c0, 0) + 1
-    bcols = ["file", "id", "page", "measure", "type", "codes", "x", "y", "w", "h", "miss", "extra", "staff_dist", "crop"]
+    bcols = ["file", "id", "page", "measure", "type", "codes", "x", "y", "w", "h", "miss", "extra", "staff_dist", "suspect", "crop"]
     with open(out_dir / "blobs.csv", "w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, fieldnames=bcols, extrasaction="ignore")
         w.writeheader()
@@ -942,6 +984,7 @@ def write_reports(out_dir, items, folder="", app_version="", total=None, timing=
                "cause_counts": dict(sorted(cause_counts.items(), key=lambda kv: -kv[1])),
                "seconds_total": round(sum((it.get("seconds") or 0) for it in items), 1),
                "measures_source": sum(len(it.get("source_marks") or []) for it in items),     # [v7.40] 원본 그대로
+               "measures_suspect": sum(len(it.get("suspect_measures") or []) for it in items),  # [v7.70] 숨은 오류 후보
                "env": _env_info()}
     if timing:
         # [v7.20] 실제로 걸린 시간(동시 검증이면 곡별 초의 합보다 훨씬 짧다)
@@ -1040,7 +1083,9 @@ def _write_html(out_dir, rows, items, summary):
         it = by_id[r["id"]]
         parts.append(f"<h2 id='f{r['id']}'>{_h.escape(r['file'])} — 원본에만 {r['miss_pct']}% · 편집에만 "
                      f"{r['extra_pct']}% · 검산 통과 {r['measures_ok_pct']}%"
-                     + (f" · 오류 마디 {_h.escape(r['bad_measures'])}" if r["bad_measures"] else "") + "</h2>")
+                     + (f" · 오류 마디 {_h.escape(r['bad_measures'])}" if r["bad_measures"] else "")
+                     + (f" · 확인할 마디 {_h.escape(r['suspect_measures'])}" if r.get("suspect_measures") else "")
+                     + "</h2>")
         crops = [b for b in it["blobs"] if b.get("crop")]
         if crops:
             parts.append("<div class='c'>" + "".join(

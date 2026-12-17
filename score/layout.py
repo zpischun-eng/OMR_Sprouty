@@ -951,6 +951,13 @@ def _assign_voice_stems(glyphs, by_staff_no, sy):
         for g in gs:
             v = g.element.voice_no
             if v not in mean_y:
+                # [v7.70] 음표 없이 쉼표만 있는 성부(다른 성부가 노래하는 동안 쉼 — 옹헤야): 원본 높이에
+                bb = g.element.src_bbox
+                if g.element.kind == "rest" and bb and bb[3] and not getattr(g.element, "synthetic", False):
+                    nat = {1: -0.75, 2: -0.25}.get(g.element.duration_base, 0.0)
+                    k = round(((bb[1] + bb[3] / 2.0) * sy - mid) / space - nat)
+                    g.rest_dy = max(-6, min(6, k)) * space
+                    g.y = mid + g.rest_dy
                 continue
             up = up_of[v]
             if g.element.kind == "note":
