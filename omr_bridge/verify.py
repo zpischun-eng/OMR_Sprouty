@@ -21,6 +21,7 @@ import csv
 import hashlib
 import json
 import os
+import threading
 import time
 import traceback
 import zipfile
@@ -119,8 +120,116 @@ def _staves_from_groups(groups, sy, dy=0.0, h=None):
     return out
 
 
-def load_pages(path, progress=None, timeout_sec=900):
-    """파일을 인식해 페이지별 비교 자료를 만든다. 반환 (pages, score, 메모들)."""
+# [v7.80] 일괄 검증 'AI로 다시 읽기' — 틀린·확인할 마디를 AI에 읽혀, 원본 잉크·박자로 확인될 때만 바꾼다.
+AI_BATCH = {"on": False, "limit": 30, "used": 0}
+_ai_lock = threading.Lock()
+
+
+def _ai_take():
+    """AI 요청 하나를 쓸 수 있으면 True(한도 안). 여러 곡이 함께 돌아도 한도를 넘지 않게."""
+    with _ai_lock:
+        if not AI_BATCH["on"] or AI_BATCH["used"] >= AI_BATCH["limit"]:
+            return False
+        AI_BATCH["used"] += 1
+        return True
+
+
+def _ai_give_back():
+    with _ai_lock:
+        AI_BATCH["used"] = max(0, AI_BATCH["used"] - 1)
+
+
+def _ai_apply(score, targets, lay, sx, gray_of, groups, log):
+    """targets: [(마디 번호, 보표 번호, 까닭)] — 차례로 AI에 묻고 확인되면 바꾼다. log에 마디마다 결과를 남긴다."""
+    from omr_bridge import ai_notes as _an, ai_text as _ait
+    from score import editing as ed
+    if not _ait.api_key():
+        log.append({"measure": 0, "staff": 0, "result": "no_key", "why": "AI 암호문이 풀려 있지 않음"})
+        return 0
+    byn = {m.number: m for m in score.measures}
+    boxes = {mb.measure.number: mb.bbox for mb in lay.measure_boxes}
+    changed = 0
+    for num, sn, why in targets:
+        m = byn.get(num)
+        grp = (groups or {}).get(m.system) if m else None
+        if m is None or not grp or sn - 1 >= len(grp) or num not in boxes:
+            continue
+        if not _ai_take():
+            log.append({"measure": num, "staff": sn, "result": "limit", "why": "AI 마디 수 한도"})
+            break
+        rec = {"measure": num, "staff": sn, "target": why}
+        try:
+            gray, dy = gray_of(m)
+            ys = [v - dy for v in grp[sn - 1]]
+            il = (ys[4] - ys[0]) / 4.0
+            bb = boxes[num]
+            x0, x1 = bb[0] / sx, bb[2] / sx
+            png, box, (xl, xr) = _an.crop_measure(gray, x0, x1, ys, il)
+            clef = _an.clef_at(score, m, sn, (x0 + x1) / 2.0)
+            cap = ed._capacity_of(score, m)
+            ts_text = f"{score.beats}/{score.beat_type}"
+            tsc = getattr(m, "time_sig_change", None)
+            if isinstance(tsc, (tuple, list)) and len(tsc) == 2:
+                ts_text = f"{tsc[0]}/{tsc[1]}"
+            data, cached = _an.request_cached(png, clef, score.key_at(num), ts_text, cap, xl, xr)
+            if cached:
+                _ai_give_back()                          # 저장분은 한도에 세지 않는다
+            rec["cached"] = cached
+            res = _an.build(score, m, sn, data, gray, ys, il, box, dy)
+            rec["confirmed"], rec["total"] = res.get("confirmed", 0), res.get("total", 0)
+            if not res["elements"]:
+                rec.update(result="empty", why="음표를 받지 못함")
+            elif _an.same_as_current(m, sn, res):
+                rec.update(result="same", why="AI도 지금과 같게 읽음")
+            elif not res["ok"]:
+                rec.update(result="rejected", why="AI가 읽은 박 합이 마디 길이와 다름")
+            elif res["total"] and res["confirmed"] < 0.8 * res["total"]:
+                rec.update(result="rejected", why=f"원본 잉크로 확인된 음이 적음({res['confirmed']}/{res['total']})")
+            else:
+                before = ed.measure_status(m, cap)
+                _an.apply(m, sn, res)
+                rec.update(result="changed", why=f"박 맞음·원본 확인 {res['confirmed']}/{res['total']}"
+                                                  + ("" if before == "ok" else f" (전: {before})"))
+                changed += 1
+        except Exception as ex:
+            rec.update(result="error", why=f"{type(ex).__name__}: {ex}"[:160])
+        log.append(rec)
+    return changed
+
+
+def _ai_targets(score, item, pages):
+    """AI에 물을 (마디, 보표, 까닭): 틀린 마디는 박이 안 맞는 보표, 확인할 마디는 빠진 기호가 있는 보표."""
+    from score import editing as ed
+    ctx = getattr(score, "_vctx", None) or {}
+    groups, sy, dys = ctx.get("groups") or {}, ctx.get("sy") or 1.0, ctx.get("dys") or [0.0]
+    byn = {m.number: m for m in score.measures}
+    out = []
+    for num in item["bad_measures"]:
+        m = byn.get(num)
+        if m is None:
+            continue
+        cap = ed._capacity_of(score, m)
+        sums = m.quarter_sum_by_voice(cap)
+        sns = sorted({sn for (sn, _v), q in sums.items() if abs(q - cap) > 1e-3}) or [1]
+        out += [(num, sn, "bad") for sn in sns]
+    for num in item["suspect_measures"]:
+        m = byn.get(num)
+        grp = groups.get(m.system) if m else None
+        if not grp:
+            continue
+        sns = set()
+        for b in item["blobs"]:
+            if b.get("suspect") and b["measure"] == num:
+                dy = dys[b["page"] - 1] if b["page"] - 1 < len(dys) else 0.0
+                cy = (b["y"] + b["h"] / 2.0 + dy) / sy
+                sns.add(1 + min(range(len(grp)), key=lambda k: abs((grp[k][0] + grp[k][4]) / 2.0 - cy)))
+        out += [(num, sn, "suspect") for sn in sorted(sns or {1})]
+    return out
+
+
+def load_pages(path, progress=None, timeout_sec=900, ai_targets=None, ai_log=None):
+    """파일을 인식해 페이지별 비교 자료를 만든다. 반환 (pages, score, 메모들).
+    [v7.80] ai_targets가 있으면 그리기 전에 그 마디들을 AI로 다시 읽어(_ai_apply) 확인된 것만 바꾼다."""
     from score import layout as sl, render as sr
     from omr_bridge.page_builder import build_page
     path = str(path)
@@ -141,6 +250,17 @@ def load_pages(path, progress=None, timeout_sec=900):
             lay = sl.layout_score_world(st.score, st.by_sys, 1.0, 1.0, st.barlines or None,
                                         staff_groups=st.staff_groups, staff_left_by_line=st.staff_left,
                                         staff_clefs=st.staff_clefs, staff_parts=st.staff_parts)
+            st.score._vctx = {"groups": st.staff_groups, "sy": 1.0, "dys": [p.dy_orig for p in st.pages]}
+            if ai_targets:
+                from omr_bridge import ink_check as _ik
+
+                def _g(m, _job=job, _st=st):
+                    pg = int(getattr(m, "page", 1) or 1)
+                    return _ik._gray(_job.page_image(pg), 1.0), _st.pages[pg - 1].dy_orig
+                if _ai_apply(st.score, ai_targets, lay, 1.0, _g, st.staff_groups, ai_log if ai_log is not None else []):
+                    lay = sl.layout_score_world(st.score, st.by_sys, 1.0, 1.0, st.barlines or None,
+                                                staff_groups=st.staff_groups, staff_left_by_line=st.staff_left,
+                                                staff_clefs=st.staff_clefs, staff_parts=st.staff_parts)
             lay.header_items = st.header_items
             pages = []
             for i, p in enumerate(st.pages):
@@ -166,6 +286,16 @@ def load_pages(path, progress=None, timeout_sec=900):
     lay = sl.layout_score_world(pm.score, staves_by_system=pm.by_sys, sx=pm.sx, sy=pm.sy, barlines=pm.barlines,
                                 staff_groups=pm.staff_groups, staff_left_by_line=pm.staff_left,
                                 staff_clefs=pm.staff_clefs, staff_parts=pm.staff_parts)
+    pm.score._vctx = {"groups": pm.staff_groups, "sy": pm.sy, "dys": [0.0]}
+    if ai_targets:
+        from omr_bridge import ink_check as _ik
+        g1 = _ik._gray(doc.stacked_bgr, 1.0 / (pm.sx or 1.0))
+        if _ai_apply(pm.score, ai_targets, lay, pm.sx or 1.0, lambda m: (g1, 0.0), pm.staff_groups,
+                     ai_log if ai_log is not None else []):
+            lay = sl.layout_score_world(pm.score, staves_by_system=pm.by_sys, sx=pm.sx, sy=pm.sy,
+                                        barlines=pm.barlines, staff_groups=pm.staff_groups,
+                                        staff_left_by_line=pm.staff_left, staff_clefs=pm.staff_clefs,
+                                        staff_parts=pm.staff_parts)
     lay.header_items = pm.header_items
     lay.no_measure_numbers = True
     oh, ow = doc.stacked_bgr.shape[:2]
@@ -686,8 +816,9 @@ def verify_file(path, out_dir, rel_name, progress=None, crops_per_file=10, timeo
     item = {"id": fid, "file": rel_name, "status": "ok", "error": "", "verify_version": VERIFY_VERSION,
             "pages": 0, "measures": 0, "measures_ok": 0, "bad_measures": [], "suspect_measures": [],
             "ink_orig": 0, "ink_ren": 0, "miss": 0, "extra": 0, "text": 0, "blobs": [], "notes": []}
-    try:
-        pages, score, notes = load_pages(path, progress=progress, timeout_sec=timeout_sec)
+    def _fill(pages, score, notes):
+        for k_ in ("ink_orig", "ink_ren", "miss", "extra", "text"):
+            item[k_] = 0
         item["notes"] = [str(n) for n in notes][:8]
         try:                                               # [v7.40] 편집기에서 '원본 그대로'로 표시한 마디
             from omr_bridge import source_marks as _sm
@@ -754,6 +885,23 @@ def verify_file(path, out_dir, rel_name, progress=None, crops_per_file=10, timeo
         src_ = set(item.get("source_marks") or [])
         item["suspect_measures"] = sorted({b_["measure"] for b_ in all_blobs if b_.get("suspect")}
                                           - set(item["bad_measures"]) - src_)
+        return score
+
+    try:
+        pages, score, notes = load_pages(path, progress=progress, timeout_sec=timeout_sec)
+        _fill(pages, score, notes)
+        # [v7.80] 'AI로 다시 읽기'(일괄 검증 선택): 틀린 마디·확인할 마디를 AI에 읽혀 확인되는 것만 바꾸고 다시 비교
+        if AI_BATCH["on"] and AI_BATCH["used"] < AI_BATCH["limit"] and (item["bad_measures"] or item["suspect_measures"]):
+            targets = _ai_targets(score, item, pages)
+            if targets:
+                ai_log = []
+                bad0, sus0 = list(item["bad_measures"]), list(item["suspect_measures"])
+                pages2, score2, notes2 = load_pages(path, timeout_sec=timeout_sec, ai_targets=targets, ai_log=ai_log)
+                item["ai"] = ai_log
+                if any(r.get("result") == "changed" for r in ai_log):
+                    item["blobs"] = []
+                    _fill(pages2, score2, notes2)
+                    item["ai_before"] = {"bad": bad0, "suspect": sus0}
     except Exception as ex:                                   # 인식 실패·시간 초과·알 수 없는 형식
         item["status"] = "fail"
         item["error"] = f"{type(ex).__name__}: {ex}"[:6000]        # Audiveris 기록 끝부분까지(원인 분석용)
@@ -833,7 +981,7 @@ def _fmt_secs(sec):
 
 
 def run_batch(folder, out_dir=None, limit=0, progress=None, cancelled=None, crops_per_file=10, app_version="",
-              jobs=0, skip_perfect=False, redo=False):
+              jobs=0, skip_perfect=False, redo=False, ai_reread=False, ai_limit=30):
     """폴더를 일괄 검증한다. progress(i, n, 파일 이름, 단계 글) / cancelled() → True면 멈춤.
     끝난 파일은 items/에 저장해 두고 다시 돌릴 때 건너뛴다. 반환: 결과 요약 dict.
     [v6.80] skip_perfect=True면 지난 검증(다른 버전이어도)에서 마디 검산 100%였던 곡은 다시 돌리지 않고 지난 결과를
@@ -844,6 +992,9 @@ def run_batch(folder, out_dir=None, limit=0, progress=None, cancelled=None, crop
     started = time.strftime("%Y-%m-%d %H:%M:%S")
     from omr_bridge import ai_text as _ai
     _ai.no_requests = True          # [v6.00] 일괄 검증은 AI에 새로 묻지 않는다(저장분만) — 수백 곡 비용 방지
+    # [v7.80] 단, 'AI로 다시 읽기'를 고르면 틀린·확인할 마디만 ai_limit 마디까지 묻는다(쓴 토큰·비용을 보고서에)
+    AI_BATCH.update(on=bool(ai_reread) and bool(_ai.api_key()), limit=max(0, int(ai_limit or 0)), used=0)
+    _ai.usage_reset()
     folder = Path(folder)
     out_dir = Path(out_dir) if out_dir else folder / "_sprouty_verify"
     (out_dir / "items").mkdir(parents=True, exist_ok=True)
@@ -919,6 +1070,19 @@ def run_batch(folder, out_dir=None, limit=0, progress=None, cancelled=None, crop
               "mode": "redo" if redo else ("skip_perfect" if skip_perfect else "all"),
               "cancelled": bool(cancelled and cancelled()),
               "seconds_per_song_median": round(float(np.median(run_secs)), 1) if run_secs else None}
+    if ai_reread:                                          # [v7.80] AI로 다시 읽기 결과·비용
+        u = _ai.usage_snapshot()
+        logs = [r for it in items for r in (it.get("ai") or [])
+                if not it.get("carried_from")]
+        timing.update(ai_on=AI_BATCH["on"], ai_limit=AI_BATCH["limit"], ai_model=_ai.model_id(),
+                      ai_requests=u["requests"], ai_input_tokens=u["input_tokens"],
+                      ai_output_tokens=u["output_tokens"], ai_cost_usd=round(u["cost_usd"], 4),
+                      ai_cached=sum(1 for r in logs if r.get("cached")),
+                      ai_changed=sum(1 for r in logs if r.get("result") == "changed"),
+                      ai_same=sum(1 for r in logs if r.get("result") == "same"),
+                      ai_rejected=sum(1 for r in logs if r.get("result") in ("rejected", "empty")),
+                      ai_errors=sum(1 for r in logs if r.get("result") == "error"))
+    AI_BATCH["on"] = False
     if progress:
         progress(len(items), len(files), "", "보고서 만드는 중")
     return write_reports(out_dir, items, folder, app_version, total=len(files), timing=timing)
@@ -940,6 +1104,8 @@ def write_reports(out_dir, items, folder="", app_version="", total=None, timing=
                      "bad_measures": " ".join(str(m) for m in it["bad_measures"][:40]),
                      "source_marks": " ".join(str(m) for m in (it.get("source_marks") or [])),   # [v7.40]
                      "suspect_measures": " ".join(str(m) for m in (it.get("suspect_measures") or [])[:60]),  # [v7.70]
+                     "ai_changed": " ".join(str(r["measure"]) for r in (it.get("ai") or [])
+                                            if r.get("result") == "changed"),                  # [v7.80]
                      "seconds": it.get("seconds"),
                      "carried_from": it.get("carried_from") or "",
                      "aud_events": " ".join(it.get("aud_events") or []),
@@ -986,6 +1152,16 @@ def write_reports(out_dir, items, folder="", app_version="", total=None, timing=
                "measures_source": sum(len(it.get("source_marks") or []) for it in items),     # [v7.40] 원본 그대로
                "measures_suspect": sum(len(it.get("suspect_measures") or []) for it in items),  # [v7.70] 숨은 오류 후보
                "env": _env_info()}
+    try:                                                       # [v7.80] AI로 다시 읽은 마디마다 결과
+        ai_rows = [dict(r, file=it["file"]) for it in items if not it.get("carried_from") for r in (it.get("ai") or [])]
+        if ai_rows:
+            with open(out_dir / "ai_log.csv", "w", encoding="utf-8-sig", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=["file", "measure", "staff", "target", "result", "why", "cached",
+                                                  "confirmed", "total"], extrasaction="ignore")
+                w.writeheader()
+                w.writerows(ai_rows)
+    except OSError:
+        pass
     if timing:
         # [v7.20] 실제로 걸린 시간(동시 검증이면 곡별 초의 합보다 훨씬 짧다)
         summary.update(timing)
@@ -1003,7 +1179,8 @@ def _append_run_log(out_dir, s):
     """[v7.20] 이 폴더에서 돌린 일괄 검증 기록(한 줄씩 쌓임) — 버전·걸린 시간 비교용."""
     cols = ["started", "finished", "app_version", "mode", "jobs", "files_total", "files_run", "files_resumed",
             "files_carried", "files_fail", "wall_seconds", "wall_text", "seconds_per_song_median",
-            "avg_measures_ok_pct", "cancelled"]
+            "avg_measures_ok_pct", "cancelled", "ai_model", "ai_limit", "ai_requests", "ai_cached", "ai_changed",
+            "ai_same", "ai_rejected", "ai_errors", "ai_input_tokens", "ai_output_tokens", "ai_cost_usd"]
     p = Path(out_dir) / "runs.csv"
     new = not p.exists()
     try:
@@ -1121,7 +1298,7 @@ def make_send_zip(out_dir, items, summary, per_type=70, per_file=2, max_mb=14):
     zp = out_dir / f"sprouty_verify_send_{time.strftime('%Y%m%d_%H%M')}.zip"
     budget = max_mb * 1024 * 1024
     with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
-        for name in ("summary.csv", "blobs.csv", "summary.json", "causes.csv", "runs.csv"):
+        for name in ("summary.csv", "blobs.csv", "summary.json", "causes.csv", "runs.csv", "ai_log.csv"):
             if (out_dir / name).exists():
                 z.write(out_dir / name, name)
         fails = [{"file": it["file"], "error": it.get("error"), "trace": it.get("trace")}

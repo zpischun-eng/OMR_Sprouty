@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "7.72"
+APP_VERSION = "7.80"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -4711,6 +4711,26 @@ class ScoreEditorWindow(QMainWindow):
             if box.clickedButton() not in (b_cont, b_redo):
                 return
             redo = box.clickedButton() is b_redo
+        # [v7.80] 틀린·확인할 마디를 AI로 다시 읽기(선택) — 몇 마디까지 물을지 정한다(0 = 쓰지 않음)
+        ai_limit = 0
+        try:
+            from omr_bridge import ai_text as _ait
+            if _ait.api_key():
+                mdl = _ait.model_id()
+                pin, pout = next((v for k, v in _ait.PRICE_PER_MTOK.items() if mdl.startswith(k)), (2.0, 10.0))
+                per = 2000 / 1e6 * pin + 500 / 1e6 * pout
+                ai_limit, ok2 = QInputDialog.getInt(
+                    self, "폴더 일괄 검증 — AI로 다시 읽기",
+                    f"틀린 마디·확인할 마디(?)를 AI에 다시 읽혀, 원본 잉크와 박자로 확인되는 것만 바꿀까요?\n"
+                    f"몇 마디까지 물을지 적어 주세요(0 = AI를 쓰지 않음).\n\n"
+                    f"모델 {mdl} · 마디 하나에 약 {per * 1450:.0f}원(약 ${per:.4f}) 예상 — "
+                    f"끝나면 실제로 쓴 토큰·비용을 보고서에 적습니다.\n"
+                    f"한 번 읽은 마디는 PC에 저장해 두어 다시 검증해도 요청하지 않습니다.",
+                    0, 0, 2000)
+                if not ok2:
+                    return
+        except Exception:
+            ai_limit = 0
         dlg = QProgressDialog("준비 중…", "멈추기", 0, max(1, limit or len(files)), self)
         dlg.setWindowTitle("폴더 일괄 검증")
         dlg.setWindowModality(Qt.WindowModal)
@@ -4731,6 +4751,7 @@ class ScoreEditorWindow(QMainWindow):
         def work():
             try:
                 res = vf.run_batch(folder, limit=limit, app_version=APP_VERSION, skip_perfect=skip_perfect, redo=redo,
+                                   ai_reread=ai_limit > 0, ai_limit=ai_limit,
                                    progress=lambda i, n, name, stage: self._verifyProgress.emit(i, n, name, stage),
                                    cancelled=lambda: self._verify_cancel)
             except Exception as ex:
@@ -4771,8 +4792,14 @@ class ScoreEditorWindow(QMainWindow):
             + (f"(그중 {res['files_carried']}곡은 지난 검증에서 완벽 — 다시 돌리지 않고 지난 결과를 넣음)\n"
                if res.get("files_carried") else "")
             + f"원본에만 있는 잉크 평균 {res['avg_miss_pct']}% · 편집 악보에만 평균 {res['avg_extra_pct']}%\n"
-            f"마디 검산 통과 평균 {res['avg_measures_ok_pct']}%\n\n"
-            f"결과 폴더: {res['out_dir']}\n"
+            f"마디 검산 통과 평균 {res['avg_measures_ok_pct']}%\n"
+            + (f"\nAI로 다시 읽기({res.get('ai_model')}): 요청 {res.get('ai_requests', 0)}번"
+               f"(저장분 {res.get('ai_cached', 0)}) · 바꿈 {res.get('ai_changed', 0)} · 같음 {res.get('ai_same', 0)}"
+               f" · 안 바꿈 {res.get('ai_rejected', 0)} · 오류 {res.get('ai_errors', 0)}\n"
+               f"토큰 입력 {res.get('ai_input_tokens', 0):,} · 출력 {res.get('ai_output_tokens', 0):,} · "
+               f"비용 약 ${res.get('ai_cost_usd', 0):.3f} (약 {res.get('ai_cost_usd', 0) * 1450:.0f}원) — ai_log.csv\n"
+               if res.get("ai_on") else "")
+            + f"\n결과 폴더: {res['out_dir']}\n"
             f"· index.html — 차이가 큰 순서 보고서\n· summary.csv — 점수표\n"
             f"· {os.path.basename(res['zip'])} — 보내기용(점수표 + 유형별 조각 그림)")
         b_open = box.addButton("결과 폴더 열기", QMessageBox.AcceptRole)
@@ -7136,7 +7163,9 @@ def main():
                 except Exception:
                     pass                        # 창 프로그램(콘솔 없음)에서는 출력할 곳이 없다
             res = vf.run_batch(args[0], out, limit=limit, progress=prog, app_version=APP_VERSION,
-                               skip_perfect="--skip-perfect" in args, redo="--redo" in args)          # [v6.80] [v7.20]
+                               skip_perfect="--skip-perfect" in args, redo="--redo" in args,          # [v6.80] [v7.20]
+                               ai_reread="--ai" in args,                                               # [v7.80]
+                               ai_limit=int(args[args.index("--ai") + 1]) if "--ai" in args else 0)
             try:
                 print("보내기용 zip:", res["zip"])
             except Exception:

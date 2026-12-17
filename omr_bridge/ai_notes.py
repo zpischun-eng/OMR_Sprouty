@@ -142,6 +142,29 @@ def request(png, clef, fifths, ts_text, cap, xl, xr, hint=""):
                          check=lambda d: isinstance(d.get("events"), list))
 
 
+def request_cached(png, clef, fifths, ts_text, cap, xl, xr, hint=""):
+    """[v7.80] 같은 마디 그림·조건이면 PC에 저장해 둔 답을 쓴다(일괄 검증을 다시 돌려도 AI 요청이 늘지 않게).
+    반환 (data, cached)."""
+    import hashlib
+    import json
+    key = hashlib.sha1(png + repr((clef, fifths, ts_text, cap, round(xl, 3), round(xr, 3), hint,
+                                   ai_text.model_id(), PROMPT)).encode("utf-8")).hexdigest()
+    d = ai_text._root() / "ai_measures"
+    p = d / f"{key}.json"
+    try:
+        if p.exists():
+            return json.loads(p.read_text(encoding="utf-8")), True
+    except (OSError, ValueError):
+        pass
+    data = request(png, clef, fifths, ts_text, cap, xl, xr, hint)
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+    return data, False
+
+
 def _y_of(clef, step, octave, top, il):
     dia = octave * 7 + ik._STEP.index(step)
     steps = ik._DIA_TOP.get(clef, 38) - dia

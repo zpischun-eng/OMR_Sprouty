@@ -396,6 +396,36 @@ def _note_error(msg):
         pass
 
 
+# [v7.80] 쓴 토큰 세기(일괄 검증의 AI 비용 보고) — 응답의 usage를 더한다. 가격은 100만 토큰당 달러(입력, 출력);
+# 모델 이름 앞부분으로 찾는다. 가격이 바뀌면 여기만 고친다(2026-12 Claude API 표준 가격).
+PRICE_PER_MTOK = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.0, 10.0), "claude-opus-5-5": (4.0, 20.0)}
+_usage_lock = threading.Lock()
+USAGE = {"requests": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+
+
+def usage_reset():
+    with _usage_lock:
+        USAGE.update(requests=0, input_tokens=0, output_tokens=0, cost_usd=0.0)
+
+
+def usage_snapshot():
+    with _usage_lock:
+        return dict(USAGE)
+
+
+def _add_usage(model, u):
+    if not isinstance(u, dict):
+        return
+    it, ot = int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0)
+    it += int(u.get("cache_creation_input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0)
+    pin, pout = next((v for k, v in PRICE_PER_MTOK.items() if str(model).startswith(k)), (2.0, 10.0))
+    with _usage_lock:
+        USAGE["requests"] += 1
+        USAGE["input_tokens"] += it
+        USAGE["output_tokens"] += ot
+        USAGE["cost_usd"] += it / 1e6 * pin + ot / 1e6 * pout
+
+
 def _call(content, max_tokens=8000, timeout=300, tool=None, check=None):
     """tool/check: [v7.30] 다른 도구(마디 음표 읽기 등)로 같은 요청 길을 쓴다. check(data) → bool(응답 모양 확인)."""
     tool = tool or TOOL
@@ -439,6 +469,7 @@ def _call(content, max_tokens=8000, timeout=300, tool=None, check=None):
         _note_error("요청 모양을 바꿔 가며 다시 보냈지만 받아들여지지 않았습니다")
         raise AiError("failed", _last_error)
     _set(availability=AV_READY)
+    _add_usage(body["model"], res.get("usage"))
     save_settings(requests=int(settings().get("requests") or 0) + 1)
     for blk in res.get("content") or []:
         if blk.get("type") == "tool_use" and blk.get("name") == tool["name"]:
