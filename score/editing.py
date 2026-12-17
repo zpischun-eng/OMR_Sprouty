@@ -1538,6 +1538,33 @@ def remove_ghost_rests(score, interline: float, staff_groups: dict = None) -> in
                 continue
             if any(o.kind == "note" and o.staff_no == e.staff_no and o.voice_no != e.voice_no
                    and abs(o.src_x - e.src_x) < interline * 1.2 for o in m.elements):
+                # [v7.72] 2분·온쉼표는 쉬는 성부의 진짜 쉼표일 수 있다(옹헤야: 메기는 소리가 쉬는 동안의 2분쉼표) —
+                # 그 쉼표를 넣으면 마디 길이가 딱 맞는 다른 성부가 있으면 그 성부로 옮기고 남긴다
+                ends_ = (min(q.number for q in score.measures), max(q.number for q in score.measures))
+                if e.duration_base <= 2 and staff_groups and m.number not in ends_:   # 첫·끝 마디는 못갖춘마디 짝
+                    cap_ = _capacity_of(score, m)
+                    sums_ = m.quarter_sum_by_voice(cap_)
+                    grp_ = staff_groups.get(m.system) or []
+                    side = None
+                    if e.src_bbox and e.staff_no - 1 < len(grp_):
+                        ly_ = grp_[e.staff_no - 1]
+                        cy_ = e.src_bbox[1] + e.src_bbox[3] / 2.0
+                        side = "up" if cy_ < ly_[2] else "down"
+                    cands = [v for (sn_, v), q in sums_.items() if sn_ == e.staff_no and v != e.voice_no
+                             and abs(q + e.quarter_length() - cap_) < 1e-3]
+                    if len(cands) > 1 and side:
+                        # 위쪽 쉼표는 기둥이 위로 선 성부에, 아래쪽은 아래로 선 성부에
+                        def _ups(v):
+                            return sum(1 if getattr(o, "stem_dir_img", None) == "up" or
+                                       (getattr(o, "src_stem", None) and o.src_bbox and
+                                        o.src_stem[1] < o.src_bbox[1] - interline * 0.5) else -1
+                                       for o in m.elements if o.voice_no == v and o.kind == "note"
+                                       and o.staff_no == e.staff_no)
+                        cands.sort(key=lambda v: -_ups(v) if side == "up" else _ups(v))
+                    if cands:
+                        e.voice_no = cands[0]
+                        counts[(e.staff_no, cands[0])] = counts.get((e.staff_no, cands[0]), 0) + 1
+                        continue
                 ghosts.append(e)
         # [꼬리 오인 쉼표 — 실사용 검증] Audiveris가 아래로 뻗은 8분음표의 꼬리를 8분쉼표로
         # 읽는 경우("봄이 오면" 19마디). 진짜 쉼표는 오선 안쪽에 오는데, 이런 쉼표는 오선
