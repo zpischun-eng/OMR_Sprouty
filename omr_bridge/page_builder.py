@@ -389,6 +389,10 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         if _rmv:
             notes += ik.recover_accidentals(score, ik._gray(img, up), groups)      # 되살린 음의 임시표(♮ 등)
         _mv = sorted(set(_mv) | set(_rmv))
+        _hok = ik.recover_heads_in_ok_measures(score, blobs, ik._gray(img, up), groups)   # [v7.71] 맞음 마디의 버린 머리
+        if _hok:
+            notes.append("박자는 맞았지만 버려진 음이 있던 마디에 그 음을 넣고 길이를 꼬리 수로 고쳤습니다: "
+                         + ", ".join(f"{n}마디" for n in _hok))
         if _mv:
             notes.append("두 성부 마디의 음표 길이를 꼬리 수로 고쳤습니다: " + ", ".join(f"{n}마디" for n in _mv))
         _col_all = sorted(set(ik.finish_collapse(score, _col)) | set(getattr(score, "_collapsed_ok", []) or []))

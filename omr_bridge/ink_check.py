@@ -4393,6 +4393,116 @@ def recover_multivoice_heads(score, blobs, gray, staff_groups):
     return sorted(set(fixed))
 
 
+def recover_heads_in_ok_measures(score, blobs, gray, staff_groups):
+    """[v7.71] 박자가 '맞음'인 한 성부 마디에 Audiveris가 읽고도 버린 머리가 있으면(숨은 오류 — 실수 23마디: 8분음표
+    여덟 개 중 마지막을 버리고 셋째를 4분으로 읽어 박이 맞아 버림), 그 머리를 꼬리 수 길이로 넣고, 빔 없는 음들의 길이를
+    꼬리 수대로 고쳐 마디가 다시 '맞음'이 될 때만 둔다(지금 길이와 다른 음이 적어도 하나 고쳐져야 한다).
+    반환: 고친 마디 번호들."""
+    from score import editing as ed
+    from score.model import Element, _alter_map
+    import itertools
+    staff_clefs = getattr(score, "staff_clefs", None) or {}
+    fixed = []
+    for m in score.measures:
+        if getattr(m, "source_as_is", False):
+            continue
+        grp = (staff_groups or {}).get(m.system)
+        if not grp:
+            continue
+        cap = ed._capacity_of(score, m)
+        if ed.measure_status(m, cap) != "ok":
+            continue
+        for sn in range(1, len(grp) + 1):
+            mine = [e for e in m.elements if e.staff_no == sn and not e.is_grace]
+            if not mine or len({e.voice_no for e in mine}) != 1 or any(getattr(e, "in_triplet", False) for e in mine):
+                continue
+            if any(e.chord_group not in (-1, None) for e in mine):
+                continue
+            vo = mine[0].voice_no
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            xs_have = [(e.src_bbox[0] + e.src_bbox[2] / 2.0, e.src_bbox[1] + e.src_bbox[3] / 2.0)
+                       for e in mine if e.src_bbox]
+            heads = [b for b in blobs if b.get("kind") == "head" and b.get("measure") == m.number
+                     and b.get("staff_no") == sn and b.get("from_omr") and not b.get("hollow")
+                     and (b["box"][3] - b["box"][1]) >= 0.72 * il
+                     and all(abs((b["box"][0] + b["box"][2]) / 2.0 - x) > 0.6 * il
+                             or abs((b["box"][1] + b["box"][3]) / 2.0 - y) > 0.4 * il for x, y in xs_have)]
+            if not heads or len(heads) > 2:
+                continue
+            cl = staff_clefs.get(m.system) or []
+            clef = cl[sn - 1] if sn - 1 < len(cl) else ("F" if sn >= 2 else "G")
+            for mm in sorted(score.measures, key=lambda q: q.number):
+                if mm.system != m.system or mm.number > m.number:
+                    continue
+                for e in sorted(mm.elements, key=lambda e: e.src_x):
+                    if e.staff_no == sn and e.clef_change:
+                        clef = e.clef_change
+            kmap = _alter_map(score.key_at(m.number))
+            new_els = []
+            for b in sorted(heads, key=lambda b: b["box"][0]):
+                dirn = _stem_dir(gray, b["box"], il)
+                ns = _blob_flag_strokes(gray, b["box"], dirn, il) if dirn else None
+                if ns is None:
+                    new_els = []
+                    break
+                x0, y0, x1, y1 = b["box"]
+                dia = _DIA_TOP.get(clef, 38) - int(round(((y0 + y1) / 2.0 - ys[0]) / (il / 2.0)))
+                step, octave = _STEP[dia % 7], dia // 7
+                alt_ = kmap.get(step, 0)
+                for q in sorted(mine, key=lambda q: q.src_x):
+                    if q.kind == "note" and q.src_x < x0 and (q.step, q.octave) == (step, octave) and q.accidental:
+                        alt_ = q.alter
+                el = Element(kind="note", duration_base={0: 4, 1: 8, 2: 16}.get(ns, 16),
+                             dotted=_ink_dot_right(gray, b["box"], il), step=step, octave=octave, alter=alt_,
+                             src_bbox=(x0, y0, x1 - x0, y1 - y0), src_x=x0, staff_no=sn, voice_no=vo, synthetic=True)
+                el.stem_dir_img = dirn
+                el.auto_added = True
+                new_els.append((el, b))
+            if not new_els:
+                continue
+            durs = []
+            for e in mine:
+                if e.kind != "note" or e.duration_base < 4 or getattr(e, "beam_group", -1) != -1 \
+                        or not getattr(e, "src_stem", None):
+                    continue
+                fb = _flag_base(gray, e, il)
+                if fb and fb != e.duration_base:
+                    durs.append((e, fb))
+            if not durs or len(durs) > 4:
+                continue
+            m.elements.extend(el for el, _b in new_els)
+            uh0 = getattr(m, "unexplained_heads", None)
+            if uh0 and len(new_els) >= len(heads):
+                m.unexplained_heads = {k_: v_ for k_, v_ in uh0.items() if k_ != sn}
+            best = None
+            for k in range(len(durs), 0, -1):
+                for combo in itertools.combinations(durs, k):
+                    old = [(e, e.duration_base) for e, _fb in combo]
+                    for e, fb in combo:
+                        e.duration_base = fb
+                    good = ed.measure_status(m, cap) == "ok" and not ed._same_stem_lone_conflict(m, cap)
+                    for e, b0 in old:
+                        e.duration_base = b0
+                    if good:
+                        best = combo
+                        break
+                if best is not None:
+                    break
+            if best is None:
+                m.unexplained_heads = uh0
+                for el, _b in new_els:
+                    m.elements.remove(el)
+                continue
+            for e, fb in best:
+                e.duration_base = fb
+            for _el, b in new_els:
+                b["kind"] = "done"
+            m.elements.sort(key=lambda e: (e.src_x, e.staff_no))
+            fixed.append(m.number)
+    return sorted(set(fixed))
+
+
 def recount_flags_ok(score, gray, staff_groups):
     """[v7.00] 검산은 맞지만 꼬리 수가 원본과 다른 마디(Sorry Sorry 7마디: 8분음표 여덟 개 가운데 하나를 4분으로, 둘을
     16분으로 읽어 합이 우연히 4박). 빔 없는 음표의 꼬리를 원본에서 다시 세어 둘 이상이 다르고, 센 대로 바꿔도
