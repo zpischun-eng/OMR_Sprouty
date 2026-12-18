@@ -154,9 +154,6 @@ def _ai_apply(score, targets, lay, sx, gray_of, groups, log):
         grp = (groups or {}).get(m.system) if m else None
         if m is None or not grp or sn - 1 >= len(grp) or num not in boxes:
             continue
-        if not _ai_take():
-            log.append({"measure": num, "staff": sn, "result": "limit", "why": "AI 마디 수 한도"})
-            break
         rec = {"measure": num, "staff": sn, "target": why}
         try:
             gray, dy = gray_of(m)
@@ -171,9 +168,13 @@ def _ai_apply(score, targets, lay, sx, gray_of, groups, log):
             tsc = getattr(m, "time_sig_change", None)
             if isinstance(tsc, (tuple, list)) and len(tsc) == 2:
                 ts_text = f"{tsc[0]}/{tsc[1]}"
-            data, cached = _an.request_cached(png, clef, score.key_at(num), ts_text, cap, xl, xr)
-            if cached:
-                _ai_give_back()                          # 저장분은 한도에 세지 않는다
+            # 저장분은 한도에 세지 않는다 — 먼저 저장분을 보고, 없을 때만 한도를 쓴다
+            data, cached = _an.request_cached(png, clef, score.key_at(num), ts_text, cap, xl, xr, cache_only=True)
+            if data is None:
+                if not _ai_take():
+                    log.append({"measure": num, "staff": sn, "result": "limit", "why": "AI 마디 수 한도"})
+                    break
+                data, cached = _an.request_cached(png, clef, score.key_at(num), ts_text, cap, xl, xr)
             rec["cached"] = cached
             res = _an.build(score, m, sn, data, gray, ys, il, box, dy)
             rec["confirmed"], rec["total"] = res.get("confirmed", 0), res.get("total", 0)
@@ -187,7 +188,7 @@ def _ai_apply(score, targets, lay, sx, gray_of, groups, log):
                 rec.update(result="rejected", why=f"원본 잉크로 확인된 음이 적음({res['confirmed']}/{res['total']})")
             else:
                 before = ed.measure_status(m, cap)
-                _an.apply(m, sn, res)
+                _an.apply(m, sn, res, score)
                 rec.update(result="changed", why=f"박 맞음·원본 확인 {res['confirmed']}/{res['total']}"
                                                   + ("" if before == "ok" else f" (전: {before})"))
                 changed += 1
@@ -195,6 +196,26 @@ def _ai_apply(score, targets, lay, sx, gray_of, groups, log):
             rec.update(result="error", why=f"{type(ex).__name__}: {ex}"[:160])
         log.append(rec)
     return changed
+
+
+def _ai_worse(blobs0, blobs1, bad0, bad1, changed):
+    """[v7.91] AI로 바꾼 마디 가운데 원본과의 차이가 늘어난 마디(되돌릴 마디). 차이 = 그 마디 덩어리의 miss+extra 합.
+    틀린 마디가 새로 생겼거나, 차이가 5% 넘게 늘었으면 더 나빠진 것으로 본다(틀린 마디가 고쳐졌으면 차이가 조금 늘어도 둔다)."""
+    def amt(bl):
+        d = {}
+        for b in bl:
+            d[b["measure"]] = d.get(b["measure"], 0) + int(b.get("miss", 0) or 0) + int(b.get("extra", 0) or 0)
+        return d
+    a0, a1 = amt(blobs0), amt(blobs1)
+    out = set()
+    for n in changed:
+        if n in bad1 and n not in bad0:
+            out.add(n)
+        elif n in bad0 and n not in bad1:
+            continue
+        elif a1.get(n, 0) > a0.get(n, 0) * 1.05 + 20:
+            out.add(n)
+    return out
 
 
 def source_beat_measures(score, bad, blob_measures):
@@ -950,8 +971,24 @@ def verify_file(path, out_dir, rel_name, progress=None, crops_per_file=10, timeo
                 pages2, score2, notes2 = load_pages(path, timeout_sec=timeout_sec, ai_targets=targets, ai_log=ai_log)
                 item["ai"] = ai_log
                 if any(r.get("result") == "changed" for r in ai_log):
+                    blobs0 = list(item["blobs"])
                     item["blobs"] = []
                     _fill(pages2, score2, notes2)
+                    # [v7.91] 바꾼 마디가 원본과 더 달라졌으면(잉크 차이 증가) 그 마디는 되돌린다 — 저장된 답을 다시 쓰므로 비용 없음
+                    worse = _ai_worse(blobs0, item["blobs"], bad0, item["bad_measures"],
+                                      {r["measure"] for r in ai_log if r.get("result") == "changed"})
+                    if worse:
+                        keep_t = [t for t in targets if t[0] not in worse]
+                        for r in ai_log:
+                            if r.get("result") == "changed" and r["measure"] in worse:
+                                r["result"], r["why"] = "reverted", "바꾸면 원본과 더 달라져 되돌림 · " + r.get("why", "")
+                        if any(r.get("result") == "changed" for r in ai_log):
+                            pages2, score2, notes2 = load_pages(path, timeout_sec=timeout_sec, ai_targets=keep_t,
+                                                                ai_log=[])
+                        else:
+                            pages2, score2, notes2 = pages, score, notes
+                        item["blobs"] = []
+                        _fill(pages2, score2, notes2)
                     item["ai_before"] = {"bad": bad0, "suspect": sus0}
     except Exception as ex:                                   # 인식 실패·시간 초과·알 수 없는 형식
         item["status"] = "fail"
@@ -1132,6 +1169,7 @@ def run_batch(folder, out_dir=None, limit=0, progress=None, cancelled=None, crop
                       ai_changed=sum(1 for r in logs if r.get("result") == "changed"),
                       ai_same=sum(1 for r in logs if r.get("result") == "same"),
                       ai_rejected=sum(1 for r in logs if r.get("result") in ("rejected", "empty")),
+                      ai_reverted=sum(1 for r in logs if r.get("result") == "reverted"),
                       ai_errors=sum(1 for r in logs if r.get("result") == "error"))
     AI_BATCH["on"] = False
     if progress:
@@ -1233,7 +1271,7 @@ def _append_run_log(out_dir, s):
     cols = ["started", "finished", "app_version", "mode", "jobs", "files_total", "files_run", "files_resumed",
             "files_carried", "files_fail", "wall_seconds", "wall_text", "seconds_per_song_median",
             "avg_measures_ok_pct", "cancelled", "ai_model", "ai_limit", "ai_requests", "ai_cached", "ai_changed",
-            "ai_same", "ai_rejected", "ai_errors", "ai_input_tokens", "ai_output_tokens", "ai_cost_usd"]
+            "ai_same", "ai_rejected", "ai_errors", "ai_input_tokens", "ai_output_tokens", "ai_cost_usd", "ai_reverted"]
     p = Path(out_dir) / "runs.csv"
     new = not p.exists()
     try:

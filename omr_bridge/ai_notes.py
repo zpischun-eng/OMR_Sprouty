@@ -142,7 +142,7 @@ def request(png, clef, fifths, ts_text, cap, xl, xr, hint=""):
                          check=lambda d: isinstance(d.get("events"), list))
 
 
-def request_cached(png, clef, fifths, ts_text, cap, xl, xr, hint=""):
+def request_cached(png, clef, fifths, ts_text, cap, xl, xr, hint="", cache_only=False):
     """[v7.80] 같은 마디 그림·조건이면 PC에 저장해 둔 답을 쓴다(일괄 검증을 다시 돌려도 AI 요청이 늘지 않게).
     반환 (data, cached)."""
     import hashlib
@@ -156,6 +156,8 @@ def request_cached(png, clef, fifths, ts_text, cap, xl, xr, hint=""):
             return json.loads(p.read_text(encoding="utf-8")), True
     except (OSError, ValueError):
         pass
+    if cache_only:                       # [v7.91] 저장분만 볼 때(없으면 None — 한도를 쓰기 전에 확인)
+        return None, False
     data = request(png, clef, fifths, ts_text, cap, xl, xr, hint)
     try:
         d.mkdir(parents=True, exist_ok=True)
@@ -401,17 +403,83 @@ def same_as_current(m, sn, result):
     return cur == new
 
 
-def apply(m, sn, result):
-    """마디 m의 보표 sn 1성부를 결과로 바꾼다(되돌리기 기록은 부르는 쪽에서)."""
+def _carry_beams(old, new):
+    """[v7.91] 원래 빔 묶음을 새 음표로 옮긴다: 원래 빔 묶음의 가로 범위 안에 있는 8분음표 이하 새 음표는 그 묶음으로.
+    (AI 답에는 빔 정보가 없어, 새 음표가 모두 꼬리로 그려지던 문제 — 그리스도 왕국 16마디·성모송 3마디)"""
+    hs = sorted(e.src_bbox[3] for e in old + new if e.kind == "note" and e.src_bbox and e.src_bbox[3] > 0)
+    il = hs[len(hs) // 2] if hs else 20.0
+
+    def cx(e):
+        return (e.src_bbox[0] + e.src_bbox[2] / 2.0) if e.src_bbox else float(e.src_x or 0)
+    rng = {}
+    for e in old:
+        if e.kind == "note" and isinstance(e.beam_group, int) and e.beam_group != -1:
+            r = rng.setdefault(e.beam_group, [cx(e), cx(e)])
+            r[0], r[1] = min(r[0], cx(e)), max(r[1], cx(e))
+    for e in new:
+        if e.kind != "note":
+            continue
+        g = -1
+        if e.duration_base >= 8 and not getattr(e, "is_grace", False):
+            for k, (a, b) in rng.items():
+                if a - 0.8 * il <= cx(e) <= b + 0.8 * il:
+                    g = k
+                    break
+        e.beam_group = g
+    # 묶음에 박 자리가 하나뿐이면(화음 한 개) 빔이 아니다
+    onsets = {}
+    for e in new:
+        if e.kind == "note" and e.beam_group != -1:
+            onsets.setdefault(e.beam_group, set()).add(e.chord_group if e.chord_group != -1 else id(e))
+    for e in new:
+        if e.kind == "note" and e.beam_group != -1 and len(onsets.get(e.beam_group, ())) < 2:
+            e.beam_group = -1
+
+
+def _carry_links(score, old_to_new):
+    """[v7.91] 바뀐 음을 가리키던 이음줄·붙임줄·셈여림 쐐기를 새 음으로 옮긴다(잃어버리던 이음줄)."""
+    if score is None or not old_to_new:
+        return
+    for a in list(getattr(score, "arcs", []) or []):
+        s_, t_ = old_to_new.get(id(a.start), a.start), old_to_new.get(id(a.stop), a.stop)
+        if s_ is a.start and t_ is a.stop:
+            continue
+        if s_ is t_:
+            score.arcs.remove(a)
+            continue
+        a.start, a.stop = s_, t_
+        if s_.kind == "note" and t_.kind == "note":
+            same = (s_.step, s_.octave, s_.alter) == (t_.step, t_.octave, t_.alter)
+            if a.kind == "tie" and not same:
+                a.kind = "slur"
+            s_.tie_start, s_.slur_start = (a.kind == "tie"), (a.kind != "tie")
+    for h in list(getattr(score, "hairpins", []) or []):
+        h.start = old_to_new.get(id(h.start), h.start)
+        h.stop = old_to_new.get(id(h.stop), h.stop)
+
+
+def apply(m, sn, result, score=None):
+    """마디 m의 보표 sn 1성부를 결과로 바꾼다(되돌리기 기록은 부르는 쪽에서).
+    score를 주면 이음줄·붙임줄·쐐기도 새 음으로 옮긴다."""
     voices = {1, 2, 3, 4} if result.get("two_voices") else {1}
     keep = [e for e in m.elements if e.staff_no != sn or e.voice_no not in voices]
+    old = [e for e in m.elements if e.staff_no == sn and e.voice_no in voices]
     srcs = [getattr(q, "_ai_src", None) for q in result["elements"]]
     gone = [e for e in m.elements if e.staff_no == sn and e.voice_no in voices
             and not any(e is q for q in result["elements"]) and not any(e is q for q in srcs)]
+    old_to_new = {}
     for q in result["elements"]:
         if hasattr(q, "_ai_src"):
+            old_to_new[id(q._ai_src)] = q
             del q._ai_src
     new_notes = [e for e in result["elements"] if e.kind == "note"]
+    for o in gone:
+        if o.kind == "note" and new_notes:
+            ox = (o.src_bbox[0] + o.src_bbox[2] / 2.0) if o.src_bbox else float(o.src_x or 0)
+            old_to_new[id(o)] = min(new_notes, key=lambda e: abs(((e.src_bbox[0] + e.src_bbox[2] / 2.0)
+                                                                   if e.src_bbox else float(e.src_x or 0)) - ox))
+    _carry_beams(old, list(result["elements"]))
+    _carry_links(score, old_to_new)
     # 사라지는 음에 붙어 있던 가사는 가장 가까운(그 절 가사가 없는) 새 음으로 옮긴다
     for o in gone:
         for verse, ly in (o.lyrics or {}).items():

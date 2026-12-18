@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "7.90"
+APP_VERSION = "7.91"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -4813,7 +4813,7 @@ class ScoreEditorWindow(QMainWindow):
                if res.get("measures_source_beat") else "")
             + (f"\nAI로 다시 읽기({res.get('ai_model')}): 요청 {res.get('ai_requests', 0)}번"
                f"(저장분 {res.get('ai_cached', 0)}) · 바꿈 {res.get('ai_changed', 0)} · 같음 {res.get('ai_same', 0)}"
-               f" · 안 바꿈 {res.get('ai_rejected', 0)} · 오류 {res.get('ai_errors', 0)}\n"
+               f" · 안 바꿈 {res.get('ai_rejected', 0)} · 되돌림 {res.get('ai_reverted', 0)} · 오류 {res.get('ai_errors', 0)}\n"
                f"토큰 입력 {res.get('ai_input_tokens', 0):,} · 출력 {res.get('ai_output_tokens', 0):,} · "
                f"비용 약 ${res.get('ai_cost_usd', 0):.3f} (약 {res.get('ai_cost_usd', 0) * 1450:.0f}원) — ai_log.csv\n"
                if res.get("ai_on") else "")
@@ -5859,7 +5859,7 @@ class ScoreEditorWindow(QMainWindow):
             self._set_status("AI로 마디 읽기: 바꾸지 않았습니다")
             return
         self._snapshot()
-        _an.apply(meas, sn, res)
+        _an.apply(meas, sn, res, self.score)
         self._dirty = True
         self._rerender()
         self._set_status(f"AI가 읽은 대로 {meas.number}마디를 바꿨습니다"
