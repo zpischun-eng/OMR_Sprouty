@@ -2207,6 +2207,61 @@ def fix_durations_by_ink(score, gray, staff_groups, blobs=None):
             m.target_capacity = None
 
 
+def _missing_triplet(score, m, gray, staff_groups, il_of, W, H, fixed):
+    """[v7.92] 놓친 셋잇단: 한 보표의 음 셋에 셋잇단 표시(숫자 3)가 원본에 있는데 Audiveris가 셋잇단으로 묶지 못해
+    마디 박이 안 맞고, 박을 맞추려 음마다 성부를 쪼갠 경우(데모곡 11마디 — 위 보표의 3이 오선 아래에 있어 놓침).
+    한 줄로 이어진(같은 x에 겹친 음이 없는) 보표에서 같은 길이 음 셋 + 그 근처 원본의 숫자 3을 찾아, 셋잇단으로 묶고
+    한 성부로 모았을 때 마디가 정확히 맞으면 받아들인다."""
+    from omr_bridge import brush as _br
+    from score import editing as ed
+    grp = (staff_groups or {}).get(m.system) or []
+    staffs = sorted({e.staff_no for e in m.elements if e.kind in ("note", "rest")})
+    for sn in staffs:
+        els = [e for e in m.elements if e.staff_no == sn and e.kind in ("note", "rest") and not e.is_grace]
+        if not els or any(e.in_triplet for e in els) or sn - 1 >= len(grp) or any(not e.src_bbox for e in els):
+            continue
+        il = il_of(m, sn)
+        slots = {}
+        for e in els:
+            k = e.chord_group if (e.kind == "note" and e.chord_group != -1) else id(e)
+            slots.setdefault(k, []).append(e)
+        seq = sorted(slots.values(), key=lambda g: g[0].src_bbox[0])
+        xs = [g[0].src_bbox[0] for g in seq]
+        if any(b - a < 0.8 * il for a, b in zip(xs, xs[1:])):
+            continue                                    # 같은 자리에 다른 성부가 있는 진짜 다성부 — 건드리지 않음
+        ys = grp[sn - 1]
+        for i in range(len(seq) - 2):
+            win = seq[i:i + 3]
+            heads = [g[0] for g in win]
+            if len({(h.duration_base, h.dotted, h.kind) for h in heads}) != 1 or heads[0].dotted:
+                continue
+            xa = int(max(0, win[0][0].src_bbox[0] - il))
+            xb = int(min(W, max(e.src_bbox[0] + e.src_bbox[2] for e in win[-1]) + il))
+            has3 = False
+            for ya, yb in ((ys[0] - 4.5 * il, ys[0] - 0.4 * il), (ys[4] + 0.4 * il, ys[4] + 4.5 * il)):
+                ya, yb = int(max(0, ya)), int(min(H, yb))
+                if yb - ya > il and xb - xa > il:
+                    tp = _br.find_tuplet3(gray[ya:yb, xa:xb] < 140, il)
+                    if tp is not None and tp[0] >= 0.85 and xa + 0.15 * (xb - xa) <= xa + tp[1] <= xb - 0.15 * (xb - xa):
+                        has3 = True
+            if not has3:
+                continue
+            saved = [(e, e.voice_no, e.in_triplet, e.tup_actual, e.tup_normal) for e in els]
+            v0 = min(e.voice_no for e in els)
+            for e in els:
+                e.voice_no = v0
+            for g in win:
+                for e in g:
+                    e.in_triplet, e.tup_actual, e.tup_normal = True, 3, 2
+            st2 = ed.validate(score).get(m.number)
+            if st2 and st2[0] in ("ok", "anacrusis", "time_change"):
+                fixed.append(f"{m.number}마디 {sn}번째 보표 셋잇단 복원(원본의 3)")
+                return True
+            for e, v, t, a_, n_ in saved:
+                e.voice_no, e.in_triplet, e.tup_actual, e.tup_normal = v, t, a_, n_
+    return False
+
+
 def _fix_durations_by_ink_core(score, gray, staff_groups, blobs=None):
     """[v3.62] 길이를 잘못 읽어 마디가 '넘침'인 곳을 원본 잉크로 확인해 고친다. 고친 뒤 그 마디가 정확히 맞을
     때만 바꾼다(일괄 검증 — 가톨릭 성가 20곡에서 나온 Audiveris 오인식 유형).
@@ -2298,6 +2353,8 @@ def _fix_durations_by_ink_core(score, gray, staff_groups, blobs=None):
             else:
                 for e in tri:
                     e.in_triplet = True
+            continue
+        if st and st[0] in ("under", "over") and _missing_triplet(score, m, gray, staff_groups, il_of, W, H, fixed):
             continue
         if st and st[0] in ("under", "over"):
             # [v4.20] 오선 밖의 가짜 쉼표 + 그 때문에 갈라진 성부: 가사·글자를 쉼표로 읽어(오선 아래 1칸 넘게 벗어난
@@ -2670,21 +2727,26 @@ def _fix_durations_by_ink_core(score, gray, staff_groups, blobs=None):
     return [f"원본 잉크로 확인해 길이를 바로잡았습니다: {', '.join(fixed)}"] if fixed else []
 
 
-def detect_time_signature(score, gray, staff_groups):
+def detect_time_signature(score, gray, staff_groups, line=None, staff_no=1, min_score=0.78, _sc=None):
     """[v3.80] Audiveris가 박자표를 읽지 못했을 때 원본 그림에서 직접 찾는다(붓의 박자표 비교와 같은 방법).
     첫 줄 첫 보표에서 첫 음표 바로 왼쪽의 잉크 덩어리를 오선을 지우고 박자표 모양(C·₵·숫자 12가지)과 비교한다.
-    실사용: 교과서 '아름다운 나라'의 12/8을 놓쳐 박자표 없이 그렸다. 반환 (beats, beat_type, symbol) 또는 None."""
+    실사용: 교과서 '아름다운 나라'의 12/8을 놓쳐 박자표 없이 그렸다. 반환 (beats, beat_type, symbol) 또는 None.
+    [v7.92] line·staff_no: 다른 줄·보표 머리도 본다(detect_system_time_signatures). _sc: 닮은 정도를 돌려받을 리스트."""
     from omr_bridge import brush
     ms = sorted(score.measures, key=lambda m: m.number)
     if not ms:
         return None
-    line = ms[0].system
+    if line is None:
+        line = ms[0].system
     grp = staff_groups.get(line) or []
-    if not grp:
+    if not grp or staff_no - 1 >= len(grp):
         return None
-    ys = grp[0]
+    ys = grp[staff_no - 1]
     il = (ys[4] - ys[0]) / 4.0
-    firsts = [e.src_bbox[0] for m in ms if m.system == line for e in m.elements if e.src_bbox and e.staff_no == 1]
+    first_m = min((m for m in ms if m.system == line), key=lambda m: m.number, default=None)
+    if first_m is None:
+        return None
+    firsts = [e.src_bbox[0] for e in first_m.elements if e.src_bbox and e.staff_no == staff_no]
     if not firsts:
         return None
     H, W = gray.shape[:2]
@@ -2724,19 +2786,106 @@ def detect_time_signature(score, gray, staff_groups):
         if not sc:
             continue
         k, v = max(sc.items(), key=lambda kv: kv[1])
-        if v >= 0.78 and (best is None or v > best[1]):
+        if v >= min_score and (best is None or v > best[1]):
             best = (k, v)
         if best:
             break
     if best is None:
         return None
     k = best[0]
+    if _sc is not None:
+        _sc.append(best[1])
     if k == "ts:common":
         return 4, 4, "common"
     if k == "ts:cut":
         return 2, 2, "cut"
     b, bt = brush.TIMESIGS[k]
     return b, bt, None
+
+
+def detect_system_time_signatures(score, gray, staff_groups):
+    """[v7.92] 줄마다 머리(조표 오른쪽·첫 음 왼쪽)에 찍힌 박자표를 원본에서 읽는다 — Audiveris가 '12'를 숫자로 읽지 못해
+    곡 머리·곡 가운데의 12/8을 통째로 놓친 경우(통일비빔밥: 1·17마디의 12/8을 놓쳐 17마디부터 6/8로 읽고, 넘치는
+    쉼표·점을 내보내지 않음). 여러 보표 줄은 모든 보표가 같은 박자표로 읽혀야(0.80 이상), 한 보표 줄은 0.82 이상이고
+    그 줄 마디 길이가 대부분 그 박자와 맞아야 받아들인다. 반환 {줄 번호: (beats, beat_type, symbol)}."""
+    out = {}
+    for line in sorted({m.system for m in score.measures}):
+        grp = (staff_groups or {}).get(line) or []
+        if not grp:
+            continue
+        if len(grp) > 1:
+            dets = [detect_time_signature(score, gray, staff_groups, line=line, staff_no=sn, min_score=0.80)
+                    for sn in range(1, len(grp) + 1)]
+            if all(d is not None for d in dets) and len({(d[0], d[1]) for d in dets}) == 1:
+                out[line] = dets[0]
+            continue
+        d = detect_time_signature(score, gray, staff_groups, line=line, staff_no=1, min_score=0.82)
+        if d is None:
+            continue
+        cap = d[0] * 4.0 / d[1]
+        ms_ = [m for m in score.measures if m.system == line]
+        fit = sum(1 for m in ms_ if abs((m.target_capacity or 0) - cap) < 0.01
+                  or abs(max(list(m.quarter_sum_by_voice(cap).values()) or [0]) - cap) < 0.01)
+        if ms_ and fit >= max(2, 0.6 * len(ms_)):
+            out[line] = d
+    return out
+
+
+def apply_system_time_signatures(score, dets, printed=None):
+    """[v7.92] 줄 머리에서 읽은 박자표(detect_system_time_signatures)를 박자 흐름에 넣는다.
+    Audiveris가 찍힌 것으로 내보낸 박자표(printed)가 있는 마디는 그것을 따르고, 나머지 줄 머리는 읽은 값을 쓴다.
+    곡 머리가 바뀌면 score.beats를, 줄 머리에서 앞과 달라지면 그 줄 첫 마디에 박자 바뀜을 넣는다. 반환: 알림 문구 목록."""
+    if not dets or not score.measures:
+        return []
+    ms = sorted(score.measures, key=lambda m: m.number)
+    first_of = {}
+    for m in ms:
+        first_of.setdefault(m.system, m.number)
+    timeline = {}
+    for line, d in dets.items():
+        if line in first_of:
+            timeline[first_of[line]] = (int(d[0]), int(d[1]), d[2])
+    for n, v in (printed or {}).items():
+        timeline[n] = (int(v[0]), int(v[1]), timeline.get(n, (0, 0, None))[2])
+    cur, flow = (score.beats, score.beat_type), {}
+    for m in ms:
+        if m.time_sig_change:
+            cur = tuple(m.time_sig_change)
+        flow[m.number] = cur
+    if all(flow.get(n) == (t[0], t[1]) for n, t in timeline.items()):
+        return []
+    done = []
+    running = None
+    changed_lines = set()
+    for m in ms:
+        t = timeline.get(m.number)
+        if t is None:
+            continue
+        tv = (t[0], t[1])
+        if running is None and m is ms[0]:
+            if tv != (score.beats, score.beat_type):
+                score.beats, score.beat_type = tv
+                score.time_sig_known = True
+                changed_lines.add(m.system)
+                done.append(f"{m.number}마디 {tv[0]}/{tv[1]}(곡 머리)")
+            m.time_sig_change = None
+        elif tv != (running or (score.beats, score.beat_type)):
+            if tuple(m.time_sig_change or ()) != tv:
+                done.append(f"{m.number}마디 {tv[0]}/{tv[1]}")
+                changed_lines.add(m.system)
+            m.time_sig_change = tv
+        else:
+            m.time_sig_change = None
+        m.ts_printed = (tv[0], tv[1], t[2])
+        running = tv
+    cur = (score.beats, score.beat_type)
+    for m in ms:
+        if m.time_sig_change:
+            cur = tuple(m.time_sig_change)
+        cap = cur[0] * 4.0 / cur[1]
+        if m.target_capacity is not None and abs(m.target_capacity - cap) > 0.01 and m.system in changed_lines:
+            m.target_capacity = None
+    return done
 
 
 def recover_accidentals(score, gray, staff_groups, _dbg=None):
@@ -4658,6 +4807,127 @@ def recover_rests(score, gray, staff_groups, _dbg=None, only=None):
             for el in added:
                 m.elements.remove(el)
     return [f"원본에 그려져 있는데 읽히지 않은 쉼표를 넣었습니다: " + ", ".join(done)] if done else []
+
+
+def merge_sequential_voices(score, staff_groups):
+    """[v7.92] '부족' 마디에서 한 보표의 성부들이 같은 자리에 겹치지 않고 앞뒤로만 이어지면(Audiveris가 박을 못 맞춰
+    성부를 쪼갠 것) 한 성부로 모은다 — 빠진 머리 되살리기(recover_dropped_notes)가 한 성부 보표만 다루기 때문
+    (통일비빔밥 19마디). 반환: [(요소, 원래 성부)] — 되돌릴 때 쓴다."""
+    from score import editing as ed
+    saved = []
+    rep = ed.validate(score)
+    for m in score.measures:
+        st = rep.get(m.number)
+        if not st or st[0] != "under" or getattr(m, "free_meter", False):
+            continue
+        grp = (staff_groups or {}).get(m.system) or []
+        for sn in sorted({e.staff_no for e in m.elements}):
+            els = [e for e in m.elements if e.staff_no == sn and e.kind in ("note", "rest") and not e.is_grace]
+            if len({e.voice_no for e in els}) < 2 or any(not e.src_bbox for e in els) or sn - 1 >= len(grp):
+                continue
+            il = (grp[sn - 1][4] - grp[sn - 1][0]) / 4.0
+            slots = {}
+            for e in els:
+                k = e.chord_group if (e.kind == "note" and e.chord_group != -1) else id(e)
+                slots.setdefault(k, []).append(e)
+            xs = sorted(g[0].src_bbox[0] for g in slots.values())
+            if any(b - a < 0.8 * il for a, b in zip(xs, xs[1:])):
+                continue
+            v0 = min(e.voice_no for e in els)
+            for e in els:
+                if e.voice_no != v0:
+                    saved.append((e, e.voice_no))
+                    e.voice_no = v0
+    return saved
+
+
+_OMR_REST_BASE = {"WHOLE_REST": 1, "HALF_REST": 2, "QUARTER_REST": 4, "EIGHTH_REST": 8, "ONE_16TH_REST": 16,
+                  "ONE_32ND_REST": 32}
+
+
+def recover_omr_rests(score, omr_path, staff_groups):
+    """[v7.92] Audiveris가 찾아 놓고(.omr에 쉼표·셈점이 있음) 박자에 넘친다며 내보내지 않은 쉼표를 넣는다.
+    (통일비빔밥 17·18·21·22마디 윗보표: 12/8을 6/8로 읽어 점4분쉼표 둘을 버림 — 박자표를 바로잡은 뒤 되살림)
+    보표가 한 성부이고 모자란 길이가 그 마디 그 보표의 '쓰이지 않은 쉼표' 길이 합과 정확히 같을 때만 넣는다."""
+    from score.model import Element
+    from score import editing as ed
+    if not omr_path:
+        return []
+    try:
+        root = _sheet_root(omr_path, getattr(score, "_omr_sheet", 1))
+    except Exception:
+        return []
+    rests, dots = [], []
+    for el in root.iter():
+        if el.tag not in ("rest", "augmentation-dot"):
+            continue
+        b = el.find("bounds")
+        if b is None:
+            continue
+        try:
+            box = tuple(float(b.get(k)) for k in ("x", "y", "w", "h"))
+        except (TypeError, ValueError):
+            continue
+        if el.tag == "rest":
+            base = _OMR_REST_BASE.get(el.get("shape") or "")
+            if base:
+                rests.append((box, base))
+        else:
+            dots.append(box)
+    if not rests:
+        return []
+    done = []
+    for m in sorted(score.measures, key=lambda q: q.number):
+        if getattr(m, "free_meter", False):
+            continue
+        grp = (staff_groups or {}).get(m.system) or []
+        bd = getattr(m, "_src_bounds", None)
+        if not grp or not bd or bd[1] > 1e8:
+            continue
+        cap = ed._capacity_of(score, m)
+        for sn in sorted({e.staff_no for e in m.elements}):
+            if sn - 1 >= len(grp):
+                continue
+            mine = [e for e in m.elements if e.staff_no == sn and not e.is_grace]
+            if not mine or len({e.voice_no for e in mine}) != 1:
+                continue
+            v = mine[0].voice_no
+            have = m.quarter_sum_by_voice(cap).get((sn, v), 0.0)
+            need = cap - have
+            if need < 0.24:
+                continue
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            occ = [(e.src_bbox[0] - 0.2 * il, e.src_bbox[0] + e.src_bbox[2] + 0.2 * il) for e in mine if e.src_bbox]
+            cand = []
+            for (x, y, w, h), base in rests:
+                cx, cy = x + w / 2.0, y + h / 2.0
+                if not (bd[0] < cx < bd[1] and ys[0] - 0.5 * il <= cy <= ys[4] + 0.5 * il):
+                    continue
+                if any(x + w > a and x < b_ for a, b_ in occ):
+                    continue
+                dotted = any(x + w <= dx <= x + w + 1.4 * il and y - 0.3 * il <= dy_ + dh / 2.0 <= y + h + 0.3 * il
+                             for dx, dy_, dw, dh in dots)
+                cand.append((x, y, w, h, base, dotted))
+            if not cand:
+                continue
+            tot = sum(4.0 / c[4] * (1.5 if c[5] else 1.0) for c in cand)
+            if abs(tot - need) > 1e-6:
+                continue
+            added = []
+            for x, y, w, h, base, dotted in cand:
+                el = Element(kind="rest", duration_base=base, dotted=dotted, src_bbox=(int(x), int(y), int(w), int(h)),
+                             src_x=int(x), staff_no=sn, voice_no=v)
+                el.auto_added = True
+                m.elements.append(el)
+                added.append(el)
+            if abs(m.quarter_sum_by_voice(cap).get((sn, v), 0.0) - cap) < 1e-6:
+                m.elements.sort(key=lambda e: (e.src_x if e.src_x is not None else 0))
+                done.append(f"{m.number}마디")
+            else:
+                for el in added:
+                    m.elements.remove(el)
+    return [f"Audiveris가 찾고도 내보내지 않은 쉼표를 넣었습니다: " + ", ".join(done)] if done else []
 
 
 def detect_tail_final(score, gray, staff_groups, barlines):

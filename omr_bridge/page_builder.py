@@ -167,6 +167,22 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             first_ = min(score.measures, key=lambda m: m.number)
             first_.ts_printed = det
             notes.append(f"인식되지 않은 박자표를 원본 그림에서 찾았습니다: {det[0]}/{det[1]}")
+    # [v7.92] 이어지는 페이지에 박자표가 하나도 없으면 앞 페이지 끝 박자를 잇는다(통일비빔밥 2쪽 — 12/8 구간)
+    if not getattr(score, "time_sig_known", True) and carry_time and carry_time[0] and carry_time[1] \
+            and not (rec_.get("time_printed") or {}):
+        score.beats, score.beat_type, score.time_sig_known = int(carry_time[0]), int(carry_time[1]), True
+        score.ts_header_inferred = True
+    # [v7.92] 줄 머리마다 찍힌 박자표를 원본에서 읽어, Audiveris가 놓친 곡 머리·곡 가운데 박자표(12/8 등)를 넣는다
+    try:
+        from omr_bridge import ink_check as _ik
+        _dets = _ik.detect_system_time_signatures(score, _ik._gray(img, ctx.get("_upscale_factor") or 1.0),
+                                                  ctx.get("staff_groups") or {})
+        _tsd = _ik.apply_system_time_signatures(score, _dets, rec_.get("time_printed") or {})
+        if _tsd:
+            score.time_sig_known = True
+            notes.append("Audiveris가 놓친 박자표를 줄 머리에서 읽어 넣었습니다: " + ", ".join(_tsd))
+    except Exception:
+        pass
     if not getattr(score, "time_sig_known", True):
         imp = ed.infer_implied_meter(score)            # [v3.63] 박자표 없음: 숨은 박자 또는 자유 리듬
         notes.append(f"원본에 박자표가 없습니다 — 마디 길이가 대부분 {imp:g}박이라 그 길이로 검사합니다" if imp else
@@ -406,9 +422,23 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         if any("코드 글자" in t for t in _fud):        # 가짜 머리를 지운 자리의 늘임표(231번 30마디)
             notes += ik.recover_fermatas(score, ik._gray(img, up), groups)
         notes += ik.recover_rests(score, ik._gray(img, up), groups)           # [v4.00] 읽히지 않은 쉼표
+        try:
+            notes += ik.recover_omr_rests(score, omr, groups)                   # [v7.92] 찾고도 버린 쉼표(.omr)
+        except Exception:
+            import traceback
+            traceback.print_exc()
         try:                                   # [v7.14] 길이 고치기가 끝난 뒤 아직 '부족'한 마디에 남은 머리를 한 번 더
             # (성가 002 12마디: 빠진 2분음표를 처음 넣어 볼 때는 앞 8분음표가 아직 4분으로 읽혀 있어 모자란 양이 맞지 않았다)
             notes += ik.recover_dropped_notes(score, blobs, ik._gray(img, up), groups)
+            # [v7.92] 성부를 앞뒤로 쪼갠 '부족' 마디는 한 성부로 모아 한 번 더(되살리지 못하면 성부를 되돌린다)
+            _msv = ik.merge_sequential_voices(score, groups)
+            if _msv:
+                notes += ik.recover_dropped_notes(score, blobs, ik._gray(img, up), groups)
+                _rv = ed.validate(score)
+                for _e, _v in _msv:
+                    _mm = next((q for q in score.measures if _e in q.elements), None)
+                    if _mm is None or (_rv.get(_mm.number) or ("",))[0] not in ("ok", "anacrusis", "time_change"):
+                        _e.voice_no = _v
             notes += ik.fill_triplet_gaps(score, blobs, groups, ik._gray(img, up))  # [v7.32] 셋잇단 빠진 음·쉼표
             if ik.promote_heads_under_lyrics(score, blobs, ik._gray(img, up), groups):   # [v7.22] 가사와 겹친 머리
                 notes += ik.recover_dropped_notes(score, blobs, ik._gray(img, up), groups)

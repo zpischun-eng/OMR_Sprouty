@@ -441,7 +441,9 @@ class SyncedViewport(QWidget):
         self._pan_start = QPointF()
         self._suppress_emit = False
         self.setMouseTracking(True)
-        self.setMinimumHeight(360)
+        # [v7.92] 360이면 상하 보기(패널 둘을 세로로)에서 창이 화면보다 길어져, 좌우 보기로 돌아와도 패널 아래가 잘려
+        # '화면 맞춤'이 아래로 치우쳐 보였다(작은 노트북 화면). 150으로 낮춰 두 패널이 화면 안에 들어가게 한다.
+        self.setMinimumHeight(150)
 
     # ---- 동기화 ----
     def set_view(self, zoom: float, pan: QPointF):
@@ -3128,6 +3130,14 @@ class ScoreEditorWindow(QMainWindow):
         text, tip = self._VIEW_LABELS[self._view_mode]
         self.view_btn.setText(text)
         self.view_btn.setToolTip(tip)
+        # [v7.92] 보기를 바꿔 창이 화면보다 커졌으면 화면 안으로 되돌린다(최대화 상태는 그대로)
+        try:
+            if not (self.isMaximized() or self.isFullScreen()) and self.screen() is not None:
+                av = self.screen().availableGeometry()
+                if self.height() > av.height() or self.width() > av.width():
+                    self.resize(min(self.width(), av.width()), min(self.height(), av.height()))
+        except Exception:
+            pass
         if fit:
             from PySide6.QtCore import QTimer
             QTimer.singleShot(0, self.fit_both)          # 크기가 정해진 뒤 화면 맞춤

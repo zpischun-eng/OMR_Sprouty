@@ -462,9 +462,11 @@ def apply(m, sn, result, score=None):
     """마디 m의 보표 sn 1성부를 결과로 바꾼다(되돌리기 기록은 부르는 쪽에서).
     score를 주면 이음줄·붙임줄·쐐기도 새 음으로 옮긴다."""
     voices = {1, 2, 3, 4} if result.get("two_voices") else {1}
-    keep = [e for e in m.elements if e.staff_no != sn or e.voice_no not in voices]
-    old = [e for e in m.elements if e.staff_no == sn and e.voice_no in voices]
     srcs = [getattr(q, "_ai_src", None) for q in result["elements"]]
+    # [v7.92] AI 음과 짝이 된 원래 음은 성부 번호가 달라도(Audiveris가 박을 못 맞춰 음마다 성부를 쪼갠 경우) 바꿔 넣는다.
+    # 전에는 1성부만 지워 2·3·4성부로 남은 원래 음이 새 음과 겹쳐 남아, 셋잇단을 붙여도 '!'가 그대로였다(데모곡 11마디).
+    keep = [e for e in m.elements if (e.staff_no != sn or e.voice_no not in voices) and not any(e is q for q in srcs)]
+    old = [e for e in m.elements if e.staff_no == sn and (e.voice_no in voices or any(e is q for q in srcs))]
     gone = [e for e in m.elements if e.staff_no == sn and e.voice_no in voices
             and not any(e is q for q in result["elements"]) and not any(e is q for q in srcs)]
     old_to_new = {}
