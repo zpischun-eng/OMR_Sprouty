@@ -4853,7 +4853,7 @@ _OMR_REST_BASE = {"WHOLE_REST": 1, "HALF_REST": 2, "QUARTER_REST": 4, "EIGHTH_RE
                   "ONE_32ND_REST": 32}
 
 
-def recover_omr_rests(score, omr_path, staff_groups):
+def recover_omr_rests(score, omr_path, staff_groups, sheet=None):
     """[v7.92] Audiveris가 찾아 놓고(.omr에 쉼표·셈점이 있음) 박자에 넘친다며 내보내지 않은 쉼표를 넣는다.
     (통일비빔밥 17·18·21·22마디 윗보표: 12/8을 6/8로 읽어 점4분쉼표 둘을 버림 — 박자표를 바로잡은 뒤 되살림)
     보표가 한 성부이고 모자란 길이가 그 마디 그 보표의 '쓰이지 않은 쉼표' 길이 합과 정확히 같을 때만 넣는다."""
@@ -4862,7 +4862,7 @@ def recover_omr_rests(score, omr_path, staff_groups):
     if not omr_path:
         return []
     try:
-        root = _sheet_root(omr_path, getattr(score, "_omr_sheet", 1))
+        root = _sheet_root(omr_path, sheet or getattr(score, "_omr_sheet", 1))
     except Exception:
         return []
     rests, dots = [], []
@@ -4936,6 +4936,210 @@ def recover_omr_rests(score, omr_path, staff_groups):
                 for el in added:
                     m.elements.remove(el)
     return [f"Audiveris가 찾고도 내보내지 않은 쉼표를 넣었습니다: " + ", ".join(done)] if done else []
+
+
+_OMR_FLAG_BASE = {"FLAG_1": 8, "FLAG_2": 16, "FLAG_3": 32, "FLAG_1_UP": 8, "FLAG_2_UP": 16, "FLAG_3_UP": 32}
+_OMR_ARTIC = {"ACCENT": "accent", "TENUTO": "tenuto", "STACCATO": "staccato", "STRONG_ACCENT": "marcato",
+              "STACCATISSIMO": "staccatissimo"}
+
+
+def recover_omr_events(score, omr_path, staff_groups, sheet=None):
+    """[v7.93] Audiveris가 찾아 놓고(.omr에 머리·기둥·꼬리·쉼표·셈점이 있음) 내보내지 않은 음표와 쉼표를 함께 넣는다.
+    박자를 잘못 알고 넘친다며 버린 경우(통일비빔밥 19·23·25마디 — 23마디는 점4분쉼표+4분+8분, 25마디는 악센트 4분 셋).
+    길이: 검은 머리+기둥=4분, 꼬리 1·2개=8·16분, 빔 줄 수, 빈 머리+기둥=2분, 빈 머리=온, 오른쪽 셈점은 점.
+    한 보표가 한 성부(또는 앞뒤로만 이어진 성부들)이고, 모자란 길이가 '쓰이지 않은 음·쉼표' 길이 합과 정확히 같을 때만
+    (음+쉼표, 음만, 쉼표만 차례로 맞춰 봄) 넣는다. 머리 근처의 악센트·테누토·스타카토도 붙인다."""
+    from score.model import Element, _alter_map
+    from score import editing as ed
+    if not omr_path:
+        return []
+    try:
+        root = _sheet_root(omr_path, sheet or getattr(score, "_omr_sheet", 1))
+    except Exception:
+        return []
+    items = {"head": [], "rest": [], "augmentation-dot": [], "stem": [], "flag": [], "beam": [], "articulation": []}
+    for el in root.iter():
+        if el.tag not in items:
+            continue
+        b = el.find("bounds")
+        if b is None:
+            continue
+        try:
+            box = tuple(float(b.get(k)) for k in ("x", "y", "w", "h"))
+        except (TypeError, ValueError):
+            continue
+        items[el.tag].append((box, el.get("shape") or ""))
+    if not items["head"] and not items["rest"]:
+        return []
+    staff_clefs = getattr(score, "staff_clefs", None) or {}
+    done = []
+    rep = ed.validate(score)
+    for m in sorted(score.measures, key=lambda q: q.number):
+        if getattr(m, "free_meter", False) or (rep.get(m.number) or ("",))[0] != "under":
+            continue
+        grp = (staff_groups or {}).get(m.system) or []
+        bd = getattr(m, "_src_bounds", None)
+        if not grp or not bd or bd[1] > 1e8:
+            continue
+        cap = ed._capacity_of(score, m)
+        for sn in sorted({e.staff_no for e in m.elements}):
+            if sn - 1 >= len(grp):
+                continue
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            mine = [e for e in m.elements if e.staff_no == sn and not e.is_grace]
+            if not mine or any(not e.src_bbox for e in mine):
+                continue
+            xs = sorted({e.src_bbox[0] for e in mine})
+            if len({e.voice_no for e in mine}) > 1:
+                slots = {}
+                for e in mine:
+                    slots.setdefault(e.chord_group if (e.kind == "note" and e.chord_group != -1) else id(e), e)
+                sx = sorted(q.src_bbox[0] for q in slots.values())
+                if any(b_ - a_ < 0.8 * il for a_, b_ in zip(sx, sx[1:])):
+                    continue                       # 진짜 여러 성부 — 건드리지 않음
+            v = min(e.voice_no for e in mine)
+            have = 0.0
+            seen = set()
+            for e in mine:
+                if e.kind == "note" and e.chord_group != -1:
+                    if e.chord_group in seen:
+                        continue
+                    seen.add(e.chord_group)
+                have += e.quarter_length()
+            need = cap - have
+            if need < 0.24:
+                continue
+            occ = [(e.src_bbox[0] - 0.3 * il, e.src_bbox[0] + e.src_bbox[2] + 0.3 * il) for e in mine]
+
+            def free_x(x, w):
+                return not any(x + w > a_ and x < b_ for a_, b_ in occ)
+
+            def in_m(x, w, y, h):
+                cx, cy = x + w / 2.0, y + h / 2.0
+                return bd[0] < cx < bd[1] and ys[0] - 3.5 * il <= cy <= ys[4] + 3.5 * il
+
+            def dotted_at(x, w, y, h):
+                return any(x + w <= dx <= x + w + 1.4 * il and y - 0.4 * il <= dy_ + dh / 2.0 <= y + h + 0.4 * il
+                           for (dx, dy_, dw, dh), _s in items["augmentation-dot"])
+            # 쉼표
+            rest_c = []
+            for (x, y, w, h), shp in items["rest"]:
+                base = _OMR_REST_BASE.get(shp)
+                if base and in_m(x, w, y, h) and ys[0] - 0.5 * il <= y + h / 2.0 <= ys[4] + 0.5 * il and free_x(x, w):
+                    rest_c.append({"kind": "rest", "x": x, "box": (x, y, w, h), "base": base,
+                                   "dot": dotted_at(x, w, y, h)})
+            # 머리 → 화음(같은 x) → 길이
+            heads = [(x, y, w, h, shp) for (x, y, w, h), shp in items["head"]
+                     if in_m(x, w, y, h) and free_x(x, w) and ys[0] - 3.0 * il <= y + h / 2.0 <= ys[4] + 3.0 * il]
+            heads.sort()
+            chords = []
+            for hd in heads:
+                if chords and abs(hd[0] - chords[-1][0][0]) < 0.6 * il:
+                    chords[-1].append(hd)
+                else:
+                    chords.append([hd])
+            head_c, bad_head = [], False
+            for ch in chords:
+                x0 = min(h_[0] for h_ in ch)
+                x1 = max(h_[0] + h_[2] for h_ in ch)
+                y0 = min(h_[1] for h_ in ch)
+                y1 = max(h_[1] + h_[3] for h_ in ch)
+                void = any("VOID" in h_[4] for h_ in ch)
+                whole = any("WHOLE" in h_[4] or "BREVE" in h_[4] for h_ in ch)
+                stem = None
+                for (sx_, sy_, sw_, sh_), _s in items["stem"]:
+                    if x0 - 0.4 * il <= sx_ <= x1 + 0.4 * il and sy_ - 0.9 * il <= (y0 + y1) / 2.0 <= sy_ + sh_ + 0.9 * il:
+                        stem = (sx_, sy_, sw_, sh_)
+                        break
+                if whole:
+                    base = 1
+                elif void:
+                    base = 2 if stem else 1
+                elif stem is None:
+                    bad_head = True             # 기둥 없는 검은 머리 — 길이를 모름
+                    break
+                else:
+                    base = 4
+                    sx_, sy_, sw_, sh_ = stem
+                    for (fx, fy, fw, fh), shp in items["flag"]:
+                        if abs(fx - sx_) <= 0.6 * il and fy < sy_ + sh_ + 0.3 * il and fy + fh > sy_ - 0.3 * il:
+                            base = max(base, _OMR_FLAG_BASE.get(shp, 8))
+                    nb = sum(1 for (bx_, by_, bw_, bh_), _s in items["beam"]
+                             if bx_ - 0.2 * il <= sx_ <= bx_ + bw_ + 0.2 * il and by_ < sy_ + sh_ + 0.3 * il
+                             and by_ + bh_ > sy_ - 0.3 * il)
+                    if nb:
+                        base = max(base, {1: 8, 2: 16}.get(nb, 32))
+                dot = any(dotted_at(h_[0], h_[2], h_[1], h_[3]) for h_ in ch)
+                head_c.append({"kind": "note", "x": x0, "heads": ch, "base": base, "dot": dot, "stem": stem})
+            if bad_head:
+                head_c = []
+
+            def ql(c):
+                return 4.0 / c["base"] * (1.5 if c["dot"] else 1.0)
+            pick = None
+            for cand in (head_c + rest_c, head_c, rest_c):
+                if cand and abs(sum(ql(c) for c in cand) - need) < 1e-6:
+                    pick = cand
+                    break
+            if pick is None:
+                continue
+            cl = staff_clefs.get(m.system) or []
+            clef0 = cl[sn - 1] if sn - 1 < len(cl) else ("F" if sn >= 2 else "G")
+            saved_v = [(e, e.voice_no) for e in mine]
+            for e in mine:
+                e.voice_no = v
+            added = []
+            for c in sorted(pick, key=lambda c: c["x"]):
+                if c["kind"] == "rest":
+                    x, y, w, h = c["box"]
+                    el = Element(kind="rest", duration_base=c["base"], dotted=c["dot"],
+                                 src_bbox=(int(x), int(y), int(w), int(h)), src_x=int(x), staff_no=sn, voice_no=v)
+                    el.auto_added = True
+                    m.elements.append(el)
+                    added.append(el)
+                    continue
+                clef = clef0
+                for mm in sorted(score.measures, key=lambda q: q.number):
+                    if mm.system != m.system or mm.number > m.number:
+                        continue
+                    for e in sorted(mm.elements, key=lambda e: e.src_x or 0):
+                        if e.staff_no == sn and e.clef_change and (mm.number < m.number or (e.src_x or 0) <= c["x"]):
+                            clef = e.clef_change
+                cg = -1
+                if len(c["heads"]) > 1:
+                    cg = max([q.chord_group for mm in score.measures for q in mm.elements] + [0]) + 1
+                for (x, y, w, h, _shp) in c["heads"]:
+                    dia = _DIA_TOP.get(clef, 38) - int(round((y + h / 2.0 - ys[0]) / (il / 2.0)))
+                    step, octave = _STEP[dia % 7], dia // 7
+                    el = Element(kind="note", duration_base=c["base"], dotted=c["dot"], step=step, octave=octave,
+                                 alter=_alter_map(score.key_at(m.number)).get(step, 0),
+                                 src_bbox=(int(x), int(y), int(w), int(h)), src_x=int(c["x"]), staff_no=sn,
+                                 voice_no=v, synthetic=True)
+                    el.chord_group = cg
+                    el.auto_added = True
+                    if c["stem"]:
+                        el.stem_dir_img = "up" if c["stem"][1] + c["stem"][3] / 2.0 < y + h / 2.0 else "down"
+                    for (ax, ay, aw, ah), shp in items["articulation"]:
+                        kind = _OMR_ARTIC.get(shp)
+                        if kind and abs((ax + aw / 2.0) - (x + w / 2.0)) <= 0.8 * il \
+                                and abs((ay + ah / 2.0) - (y + h / 2.0)) <= 4.5 * il and not el.articulations:
+                            above = ay + ah / 2.0 < y + h / 2.0
+                            el.articulations.append({"kind": kind, "above": above, "dx": (ax + aw / 2.0) - (x + w / 2.0),
+                                                     "dy": (ay + ah / 2.0) - (y + h / 2.0)})
+                    m.elements.append(el)
+                    added.append(el)
+            st2 = ed.measure_status(m, cap)
+            sum2 = m.quarter_sum_by_voice(cap).get((sn, v), 0.0)
+            if abs(sum2 - cap) < 1e-6:
+                m.elements.sort(key=lambda e: (e.src_x if e.src_x is not None else 0))
+                done.append(f"{m.number}마디 {sn}번째 보표")
+            else:
+                for el in added:
+                    m.elements.remove(el)
+                for e, vv in saved_v:
+                    e.voice_no = vv
+    return ["Audiveris가 찾고도 내보내지 않은 음표·쉼표를 넣었습니다: " + ", ".join(done)] if done else []
 
 
 def detect_tail_final(score, gray, staff_groups, barlines):

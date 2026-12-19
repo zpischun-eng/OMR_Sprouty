@@ -693,6 +693,41 @@ def build_ctx(omr_path: str, mxl_path: str, original_w: int, original_h: int,
     if dropped_fermatas[0]:
         warnings.append(f"신뢰도가 낮은 늘임표 {dropped_fermatas[0]}개(가사 글자를 늘임표로 오인 등)는 "
                         f"표시하지 않았습니다(필요하면 U 키로 직접 추가)")
+    # [v7.93] Audiveris가 높은 신뢰도(0.7 이상)로 찾아 놓고 악보에 내보내지 않은 셈여림을 가장 가까운 음에 붙인다
+    # (통일비빔밥 9마디 mp 0.758 — 대신 가사·글자를 오인한 p·mf·mp가 내보내졌다가 신뢰도로 걸러졌다)
+    try:
+        used_xy = [(d["x"], d["y"]) for d in dynamics if d.get("x") is not None]
+        for g in geo.dynamics:
+            if g["grade"] < 0.7 or g["key"] not in ("pp", "p", "mp", "mf", "f", "ff", "fp", "sf", "sfz", "ppp", "fff"):
+                continue
+            gx, gy = g["x"] + g["w"] / 2.0, g["y"] + g["h"] / 2.0
+            if any(abs(ux - gx) < 1.5 * il and abs(uy - gy) < 1.5 * il for ux, uy in used_xy):
+                continue
+            best_e, best_d = None, None
+            for eid, pinfo in elem_pos.items():
+                if len(pinfo) < 5:
+                    continue
+                ex, ey = pinfo[0], pinfo[1]
+                if abs(ey - gy) > 6 * il or ex < gx - 3 * il:
+                    continue
+                d_ = abs(ex - gx) + 0.2 * abs(ey - gy)
+                if best_d is None or d_ < best_d:
+                    best_e, best_d = eid, d_
+            if best_e is None or best_d > 4 * il:
+                continue
+            pinfo = elem_pos[best_e]
+            ln_, sn_ = pinfo[2], pinfo[4]
+            parts_ln = staff_parts.get(ln_) or []
+            pidx = parts_ln[sn_ - 1] if 0 < sn_ <= len(parts_ln) else None
+            pname = (music.part_names[pidx] if pidx is not None and pidx < len(music.part_names) else "")
+            grp_ = staff_groups.get(ln_) or []
+            if _is_vocal(pname) and 0 < sn_ <= len(grp_) and gy > grp_[sn_ - 1][4] + 0.5 * il:
+                continue                                         # 노래 보표 아래 = 가사 자리
+            dynamics.append({"elem_id": best_e, "key": g["key"], "x": gx, "y": gy, "w": g["w"], "h": g["h"],
+                             "grade": g["grade"]})
+            used_xy.append((gx, gy))
+    except Exception:
+        pass
     if dropped_dyn:
         warnings.append(f"신뢰도가 낮은 셈여림 {dropped_dyn}개는 표시하지 않았습니다"
                         f"(필요하면 '셈여림' 메뉴로 직접 추가)")

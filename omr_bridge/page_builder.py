@@ -423,7 +423,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             notes += ik.recover_fermatas(score, ik._gray(img, up), groups)
         notes += ik.recover_rests(score, ik._gray(img, up), groups)           # [v4.00] 읽히지 않은 쉼표
         try:
-            notes += ik.recover_omr_rests(score, omr, groups)                   # [v7.92] 찾고도 버린 쉼표(.omr)
+            notes += ik.recover_omr_rests(score, omr, groups, sheet)                   # [v7.92] 찾고도 버린 쉼표(.omr)
+            notes += ik.recover_omr_events(score, omr, groups, sheet)                  # [v7.93] 찾고도 버린 음표·쉼표
         except Exception:
             import traceback
             traceback.print_exc()
