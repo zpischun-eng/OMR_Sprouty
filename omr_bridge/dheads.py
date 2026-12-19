@@ -202,8 +202,13 @@ def mark_score(score, gray):
                 if e.chord_group not in (None, -1):
                     hit_groups.add((m.number, e.chord_group))
     for m in score.measures:
+        hits = [e for e in m.elements if e.kind == "note" and getattr(e, "head", "") == "diamond"]
         for e in m.elements:
             if e.kind == "note" and getattr(e, "head", "") != "diamond" and (m.number, e.chord_group) in hit_groups:
-                e.head = "diamond"
-                n += 1
+                # [v8.22] 같은 화음 번호라도 길이·빈 머리 여부가 다른 음(마름모 반주 위의 보통 타원 선율 — 점2분·2분음표)은
+                # 마름모가 아니다(노래로 배우는 음악사 116·125·152~155마디: 타원 머리가 마름모로 바뀌어 그려짐)
+                same = [h for h in hits if h.chord_group == e.chord_group]
+                if any(h.duration_base == e.duration_base and bool(h.dotted) == bool(e.dotted) for h in same):
+                    e.head = "diamond"
+                    n += 1
     return n

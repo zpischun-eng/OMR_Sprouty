@@ -429,6 +429,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         notes += ik.flatten_sequential_voices(score, ik._gray(img, up), groups, blobs)  # [v4.50] 앞뒤로 이어지는 두 성부
         notes += ik.move_trailing_to_lower_voice(score)                                # [v4.61] 아래 성부 뒷음
         notes += ik.recover_triplets(score, ik._gray(img, up), groups)                 # [v5.00] 놓친 셋잇단 3
+        notes += ik.recover_triplets_multi(score, ik._gray(img, up), groups)           # [v8.22] 여러 묶음·아래 3
         _fud = ik.fix_under_dots(score, ik._gray(img, up), groups, ctx.get("text_items"))    # [v6.15] 셈점 놓침
         notes += _fud
         if any("코드 글자" in t for t in _fud):        # 가짜 머리를 지운 자리의 늘임표(231번 30마디)
@@ -448,6 +449,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             _nrt = ik.drop_rests_on_text(score, list(ctx.get("text_items") or []), groups)
             if _nrt:
                 notes.append(f"글자(절 수 등)를 쉼표로 읽은 {_nrt}곳을 지웠습니다")
+            ik.refine_diamond_heads(score, ik._gray(img, up), groups)                 # [v8.22] 마름모/타원 다시 보기
             ik.fill_required_accidentals(score, ik._gray(img, up), groups)                                       # [v8.20] 마디 안 되돌림 임시표
             _ndw = ik.drop_dynamics_in_words(score, list(ctx.get("text_items") or []) + list(ctx.get("header_items") or []))
             _ndw += ik.drop_dynamics_in_ink_words(score, ik._gray(img, up), groups)

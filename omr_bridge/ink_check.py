@@ -8146,8 +8146,19 @@ def split_far_chord_groups(score, staff_groups):
             il = ((grp[sn - 1][4] - grp[sn - 1][0]) / 4.0) if sn - 1 < len(grp) else 20.0
             mem.sort(key=lambda e: e.src_bbox[0])
             clusters = [[mem[0]]]
+
+            def dia_(q):
+                return (_STEP.index(q.step) + 7 * (q.octave or 0)) if q.step in _STEP else None
             for e in mem[1:]:
-                if e.src_bbox[0] - clusters[-1][-1].src_bbox[0] > 1.8 * il:   # 2도 화음은 머리가 옆으로 비껴 있다
+                dx = e.src_bbox[0] - clusters[-1][-1].src_bbox[0]
+                # 2도 화음은 머리가 옆으로 비껴 있다(1.8칸까지). [v8.22] 2도가 없는 화음에서 1.2칸 넘게 비껴 있으면 화음이 아니다
+                # (노래로 배우는 음악사 118마디: 셋잇단 A3·D4를 한 화음으로 묶어 셋잇단이 통째로 사라짐)
+                second = any(dia_(a) is not None and dia_(b) is not None and abs(dia_(a) - dia_(b)) == 1
+                             for a in mem for b in mem)
+                # (머리 폭이 작은 음 — 임시표 등을 Audiveris가 음으로 잘못 읽은 것 — 은 이 규칙으로 떼지 않는다)
+                wmax = max(q.src_bbox[2] for q in mem)
+                full = e.src_bbox[2] >= 0.85 * wmax and clusters[-1][-1].src_bbox[2] >= 0.85 * wmax
+                if dx > 1.8 * il or (dx > 1.2 * il and not second and full):
                     clusters.append([e])
                 else:
                     clusters[-1].append(e)
@@ -9447,3 +9458,176 @@ def complete_chord_ties(score, gray, staff_groups):
                     tied.add((id(e), id(tgt)))
                     n += 1
     return n
+
+
+def recover_triplets_multi(score, gray, staff_groups):
+    """[v8.22] 한 마디에 셋잇단 묶음이 여럿이고 숫자 3이 오선 아래(또는 위)에 있는데 Audiveris가 하나도 읽지 못해
+    박이 넘치는 마디(노래로 배우는 음악사 118마디: 아래 성부 8분 셋잇단 셋). 성부마다 같은 길이로 이어진 세 음 묶음
+    아래·위에서 숫자 3을 찾아 찾은 묶음을 모두 셋잇단으로 하고, 마디가 맞을 때만 둔다. 반환: 알림 문구 목록."""
+    from . import brush
+    from score import editing as ed
+    if gray is None:
+        return []
+    H, W = gray.shape[:2]
+    out = []
+    for m in score.measures:
+        cap = ed._capacity_of(score, m)
+        if ed.measure_status(m, cap) != "over":
+            continue
+        grp = (staff_groups or {}).get(m.system) or []
+        changed = []
+        for sn in sorted({e.staff_no for e in m.elements}):
+            if sn - 1 >= len(grp):
+                continue
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            for v in sorted({e.voice_no for e in m.elements if e.staff_no == sn}):
+                slots = {}
+                for e in m.elements:
+                    if e.staff_no == sn and e.voice_no == v and not e.is_grace and e.src_bbox:
+                        k = e.chord_group if (e.kind == "note" and e.chord_group not in (-1, None)) else id(e)
+                        slots.setdefault(k, []).append(e)
+                seq = sorted(slots.values(), key=lambda g: min(q.src_bbox[0] for q in g))
+                i = 0
+                while i + 3 <= len(seq):
+                    run = seq[i:i + 3]
+                    heads = [g[0] for g in run]
+                    if any(q.in_triplet or q.kind != "note" for q in heads) or len({(q.duration_base, q.dotted) for q in heads}) != 1:
+                        i += 1
+                        continue
+                    xa = int(max(0, min(q.src_bbox[0] for g in run for q in g) - 0.5 * il))
+                    xb = int(min(W, max(q.src_bbox[0] + q.src_bbox[2] for g in run for q in g) + 0.5 * il))
+                    lo = max(q.src_bbox[1] + q.src_bbox[3] for g in run for q in g)
+                    hi = min(q.src_bbox[1] for g in run for q in g)
+                    hit = None
+                    for ya, yb in ((max(ys[4], lo) + 0.1 * il, max(ys[4], lo) + 4.5 * il),
+                                   (min(ys[0], hi) - 4.5 * il, min(ys[0], hi) - 0.1 * il)):
+                        ya, yb = int(max(0, ya)), int(min(H, yb))
+                        if yb - ya < il:
+                            continue
+                        h_ = brush.find_tuplet3(gray[ya:yb, xa:xb] < 140, il)
+                        if h_ and h_[0] >= 0.6 and (hit is None or h_[0] > hit[0]):
+                            hit = h_
+                    if hit is None:
+                        i += 1
+                        continue
+                    for g in run:
+                        for q in g:
+                            q.in_triplet, q.tup_actual, q.tup_normal = True, 3, 2
+                            changed.append(q)
+                    i += 3
+        if not changed:
+            continue
+        if ed.measure_status(m, cap) == "ok":
+            out.append(f"{m.number}마디")
+        else:
+            for q in changed:
+                q.in_triplet = False
+    # 둘째: 같은 성부에 셋잇단 묶음이 있고 바로 앞·뒤에 같은 길이 세 음이 셋잇단이 아니면(숫자 3이 빔·덧줄에 묻혀
+    # 못 찾음) 그것도 셋잇단으로 — 마디가 맞을 때만(118마디 첫 묶음)
+    # (먼저 이미 음표로 읽힌 머리 자리의 '읽지 못한 머리' 표시를 지운다 — 화음 나누기로 따로 선 음이 그대로 세어져
+    #  짧은 성부를 '생략 쉼표'가 아니라 '누락'으로 봤다)
+    for b in getattr(score, "ink_blobs", None) or []:
+        if b.get("kind") != "head" or b.get("measure") is None:
+            continue
+        x0, y0, x1, y1 = b["box"]
+        il_ = b.get("il") or 20.0
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        mm = next((q for q in score.measures if q.number == b["measure"]), None)
+        if mm is not None and any(e.kind == "note" and e.src_bbox and abs(e.src_bbox[0] + e.src_bbox[2] / 2.0 - cx) < 0.6 * il_
+                                  and abs(e.src_bbox[1] + e.src_bbox[3] / 2.0 - cy) < 0.6 * il_ for e in mm.elements):
+            b["kind"] = "used"
+    refresh_unexplained(score)
+    for m in score.measures:
+        cap = ed._capacity_of(score, m)
+        if ed.measure_status(m, cap) == "ok":
+            continue
+        for key in sorted({(e.staff_no, e.voice_no) for e in m.elements}):
+            slots = {}
+            for e in m.elements:
+                if (e.staff_no, e.voice_no) == key and not e.is_grace and e.src_bbox:
+                    k = e.chord_group if (e.kind == "note" and e.chord_group not in (-1, None)) else id(e)
+                    slots.setdefault(k, []).append(e)
+            seq = sorted(slots.values(), key=lambda g: min(q.src_bbox[0] for q in g))
+            trip = [i for i, g in enumerate(seq) if g[0].in_triplet]
+            if not trip:
+                base = None
+            else:
+                base = (seq[trip[0]][0].duration_base, seq[trip[0]][0].dotted)
+            if base is None:
+                continue
+            for start in (trip[0] - 3, trip[-1] + 1):
+                run = seq[start:start + 3] if start >= 0 else []
+                if len(run) != 3 or any(g[0].in_triplet or g[0].kind != "note"
+                                        or (g[0].duration_base, g[0].dotted) != base for g in run):
+                    continue
+                for g in run:
+                    for q in g:
+                        q.in_triplet, q.tup_actual, q.tup_normal = True, 3, 2
+                if ed.measure_status(m, cap) == "ok":
+                    out.append(f"{m.number}마디(이어진 묶음)")
+                    break
+                for g in run:
+                    for q in g:
+                        q.in_triplet = False
+    return ["오선 아래·위의 숫자 3으로 셋잇단 묶음을 찾아 넣었습니다: " + ", ".join(out)] if out else []
+
+
+def _corner_fill(gray, box, il):
+    """[v8.22] 머리 상자에서 마름모 바깥(네 귀퉁이 삼각형) 잉크 비율 — 마름모 ≈ 0, 타원 ≈ 0.5 이상(빈 타원도 테두리가 걸림).
+    오선·기둥은 빼고 잰다. 잴 수 없으면 None."""
+    H, W = gray.shape[:2]
+    x, y, w, h = (int(round(v)) for v in box)
+    if w < 6 or h < 6 or x < 0 or y < 0 or x + w > W or y + h > H:
+        return None
+    reg = gray[y:y + h, x:x + w] < 140
+    wide = gray[y:y + h, max(0, x - int(il)):min(W, x + w + int(il))] < 140
+    lines = wide.mean(axis=1) > 0.85                  # 오선·덧줄 행
+    reg = reg.copy()
+    reg[lines, :] = False
+    cols = reg.mean(axis=0) > 0.9                     # 기둥 열
+    reg[:, cols] = False
+    yy, xx = np.mgrid[0:h, 0:w]
+    cx, cy = (w - 1) / 2.0, (h - 1) / 2.0
+    outside = (np.abs(xx - cx) / (w / 2.0) + np.abs(yy - cy) / (h / 2.0)) > 1.15
+    outside &= ~lines[:, None]
+    outside &= ~cols[None, :]
+    if outside.sum() < 8:
+        return None
+    return float(reg[outside].mean())
+
+
+def refine_diamond_heads(score, gray, staff_groups):
+    """[v8.22] 마름모 머리 표시를 원본 모양으로 다시 확인한다.
+    ① 마름모로 표시된 음인데 원본 머리 네 귀퉁이에 잉크가 있으면(타원) 마름모를 뗀다 — 화음·묶음 번호로 번져 보통 타원
+       음까지 마름모로 그려졌다(노래로 배우는 음악사).
+    ② 같은 성부에서 바로 앞뒤 음(2.5칸 안)이 마름모인데 이 음만 아니고 귀퉁이가 비어 있으면 마름모를 붙인다
+       (118마디 셋잇단 가운데 음 — 빔에 걸려 마름모 찾기에서 빠짐). 반환 (뗀 수, 붙인 수)."""
+    if gray is None:
+        return 0, 0
+    off = on = 0
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        notes = sorted((e for e in m.elements if e.kind == "note" and e.src_bbox and not e.is_grace),
+                       key=lambda e: e.src_bbox[0])
+        if not any(getattr(e, "head", "") == "diamond" for e in notes):
+            continue
+        for e in notes:
+            if e.staff_no - 1 >= len(grp):
+                continue
+            ys = grp[e.staff_no - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            cf = _corner_fill(gray, e.src_bbox, il)
+            if cf is None:
+                continue
+            if getattr(e, "head", "") == "diamond":
+                if cf > 0.35:
+                    e.head = ""
+                    off += 1
+            elif getattr(e, "head", "") == "" and cf < 0.15:
+                nb = [q for q in notes if q is not e and q.voice_no == e.voice_no and q.staff_no == e.staff_no
+                      and abs(q.src_bbox[0] - e.src_bbox[0]) < 2.5 * il]
+                if nb and all(getattr(q, "head", "") == "diamond" for q in nb):
+                    e.head = "diamond"
+                    on += 1
+    return off, on
