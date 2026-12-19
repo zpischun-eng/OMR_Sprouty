@@ -759,6 +759,12 @@ def _tail_suggestion(score, m, b, gray, sn, il, step, octave, alter, cap):
     mine = [e for e in m.elements if e.staff_no == sn and not e.is_grace and e.src_bbox]
     if not mine:
         return None
+    # [v8.20] 그 자리에 이미 음표 머리가 있으면(어느 보표 것이든) 제안하지 않는다 — 있는 음을 '빠진 음'으로 다시
+    # 제안해 주황 원이 겹쳐 떴다(첫눈 오는 날 만나자 25마디 끝 E♭)
+    cxb, cyb = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    if any(e.kind == "note" and e.src_bbox and abs(e.src_bbox[0] + e.src_bbox[2] / 2.0 - cxb) < 0.6 * il
+           and abs(e.src_bbox[1] + e.src_bbox[3] / 2.0 - cyb) < 0.6 * il for e in m.elements):
+        return None
     last_r = max(e.src_bbox[0] + e.src_bbox[2] for e in mine)
     if x0 <= last_r:
         return None
@@ -2728,7 +2734,7 @@ def _fix_durations_by_ink_core(score, gray, staff_groups, blobs=None):
     return [f"원본 잉크로 확인해 길이를 바로잡았습니다: {', '.join(fixed)}"] if fixed else []
 
 
-def detect_time_signature(score, gray, staff_groups, line=None, staff_no=1, min_score=0.78, _sc=None):
+def detect_time_signature(score, gray, staff_groups, line=None, staff_no=1, min_score=0.78, _sc=None, xrange=None):
     """[v3.80] Audiveris가 박자표를 읽지 못했을 때 원본 그림에서 직접 찾는다(붓의 박자표 비교와 같은 방법).
     첫 줄 첫 보표에서 첫 음표 바로 왼쪽의 잉크 덩어리를 오선을 지우고 박자표 모양(C·₵·숫자 12가지)과 비교한다.
     실사용: 교과서 '아름다운 나라'의 12/8을 놓쳐 박자표 없이 그렸다. 반환 (beats, beat_type, symbol) 또는 None.
@@ -2747,14 +2753,19 @@ def detect_time_signature(score, gray, staff_groups, line=None, staff_no=1, min_
     first_m = min((m for m in ms if m.system == line), key=lambda m: m.number, default=None)
     if first_m is None:
         return None
-    firsts = [e.src_bbox[0] for e in first_m.elements if e.src_bbox and e.staff_no == staff_no]
-    if not firsts:
-        return None
     H, W = gray.shape[:2]
-    xb = int(max(0, min(firsts) - 0.4 * il))
-    xa = int(max(0, xb - 7.0 * il))
+    if xrange is not None:                         # [v8.20] 줄 가운데(마디 앞) 박자표: 마디선 오른쪽~첫 음 왼쪽
+        xa, xb = int(max(0, xrange[0])), int(min(W, xrange[1]))
+        if xb - xa < 1.0 * il:
+            return None
+    else:
+        firsts = [e.src_bbox[0] for e in first_m.elements if e.src_bbox and e.staff_no == staff_no]
+        if not firsts:
+            return None
+        xb = int(max(0, min(firsts) - 0.4 * il))
+        xa = int(max(0, xb - 7.0 * il))
     ya, yb = int(max(0, ys[0] - 0.3 * il)), int(min(H, ys[4] + 0.3 * il))
-    if xb - xa < 2 * il:
+    if xb - xa < (1.0 if xrange is not None else 2.0) * il:
         return None
     ink = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
     hw = max(1, int(round(il * 0.12)))
@@ -2778,6 +2789,8 @@ def detect_time_signature(score, gray, staff_groups, line=None, staff_no=1, min_
             x -= 1
     best = None
     for x0, x1 in runs[:3]:                                # 음표에 가까운 것부터 세 덩어리까지
+        if xrange is not None and x1 - x0 < 0.5 * il:
+            continue                                       # 마디선·겹세로줄(가는 세로 막대)
         sub = ink[:, x0:x1] > 0
         yy, xx = np.nonzero(sub)
         if len(xx) < 10:
@@ -2837,6 +2850,45 @@ def detect_system_time_signatures(score, gray, staff_groups):
     return out
 
 
+def detect_midline_time_signatures(score, gray, staff_groups):
+    """[v8.20] 줄 가운데 마디 앞(마디선 바로 오른쪽 ~ 그 마디 첫 기호 왼쪽)에 찍힌 박자표를 원본에서 읽는다 —
+    Audiveris가 줄 가운데 박자 바뀜(첫눈 오는 날 만나자 4마디 겹세로줄 뒤 6/4)을 놓치면 그 마디를 앞 박자로 보고
+    넘치는 음(2분음표 둘)을 버려 '박이 맞는데 원본과 다른' 마디가 된다.
+    여러 보표 줄은 모든 보표가 같은 박자로(0.80 이상), 한 보표 줄은 0.84 이상. 반환 {마디 번호: (beats, beat_type, symbol, 가운데 x)}."""
+    out = {}
+    ms = sorted(score.measures, key=lambda m: m.number)
+    first_of = {}
+    for m in ms:
+        first_of.setdefault(m.system, m.number)
+    for m in ms:
+        if first_of.get(m.system) == m.number:
+            continue                                   # 줄 머리는 detect_system_time_signatures가 본다
+        grp = (staff_groups or {}).get(m.system) or []
+        bd = getattr(m, "_src_bounds", None)
+        if not grp or not bd or bd[1] > 1e8:
+            continue
+        dets, xs = [], []
+        for sn in range(1, len(grp) + 1):
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            firsts = [e.src_bbox[0] for e in m.elements if e.src_bbox and e.staff_no == sn]
+            # 마디 첫 기호(조표 바뀜·임시표 덩어리가 앞에 있으면 그 왼쪽까지)
+            x_end = (min(firsts) - 0.3 * il) if firsts else (bd[0] + 6.0 * il)
+            # Audiveris가 박자표 숫자를 머리로 읽어 둔 경우(첫눈 4마디: '6'을 2분음표로) 그 '음'이 첫 기호가 되므로
+            # 마디선에서 3칸까지는 늘 본다 — 진짜 음 덩어리는 박자표 모양과 닮지 않아 걸리지 않는다
+            x_end = min(max(x_end, bd[0] + 3.0 * il), bd[0] + 8.0 * il)
+            sc_ = []
+            d = detect_time_signature(score, gray, staff_groups, line=m.system, staff_no=sn,
+                                      min_score=0.80 if len(grp) > 1 else 0.84, _sc=sc_,
+                                      xrange=(bd[0] + 0.15 * il, x_end))
+            dets.append(d)
+            if len(sc_) > 1:
+                xs.append(sc_[1])
+        if dets and all(d is not None for d in dets) and len({(d[0], d[1]) for d in dets}) == 1:
+            out[m.number] = (dets[0][0], dets[0][1], dets[0][2], (sum(xs) / len(xs)) if xs else None)
+    return out
+
+
 def _ts_head_x(score, line, xs):
     """[v7.96] 줄 머리 박자표의 원본 가운데 x를 기록(score.header_x[줄][보표]["time"]) — 그 자리에 그린다.
     Audiveris가 박자표를 읽었으면 이미 있으니 덮지 않는다."""
@@ -2852,12 +2904,12 @@ def _ts_head_x(score, line, xs):
             d["time"] = float(x)
 
 
-def apply_system_time_signatures(score, dets, printed=None):
+def apply_system_time_signatures(score, dets, printed=None, mids=None):
     """[v7.92] 줄 머리에서 읽은 박자표(detect_system_time_signatures)를 박자 흐름에 넣는다.
     Audiveris가 찍힌 것으로 내보낸 박자표(printed)가 있는 마디는 손대지 않고 그것을 따른다(기호 C·₵ 등도 그대로).
     읽은 값이 지금 흐름과 다른 줄이 하나라도 있을 때만 움직인다 — 곡 머리가 다르면 score.beats를, 줄 머리에서
     앞과 달라지면 그 줄 첫 마디에 박자 바뀜을 넣는다. 반환: 알림 문구 목록."""
-    if not dets or not score.measures:
+    if not (dets or mids) or not score.measures:
         return []
     printed = {int(n): (int(v[0]), int(v[1])) for n, v in (printed or {}).items()}
     ms = sorted(score.measures, key=lambda m: m.number)
@@ -2865,10 +2917,17 @@ def apply_system_time_signatures(score, dets, printed=None):
     for m in ms:
         first_of.setdefault(m.system, m.number)
     mine = {}
-    for line, d in dets.items():
+    for line, d in (dets or {}).items():
         n = first_of.get(line)
         if n is not None and n not in printed:
             mine[n] = (int(d[0]), int(d[1]), d[2])
+    # [v8.20] 줄 가운데 마디 앞 박자표
+    for n, d in (mids or {}).items():
+        if n not in printed and n not in mine:
+            mine[n] = (int(d[0]), int(d[1]), d[2])
+            mm = next((q for q in ms if q.number == n), None)
+            if mm is not None and d[3] is not None:
+                mm.ts_src_x = float(d[3])
     cur, flow = (score.beats, score.beat_type), {}
     for m in ms:
         if m.time_sig_change:
@@ -2994,10 +3053,16 @@ def recover_accidentals(score, gray, staff_groups, _dbg=None):
                 continue
             kind = sc3[0][1]
             if e.alter == ALT[kind]:
-                # 음높이는 이미 맞다 — 표시만 빠진 경우(앞의 같은 음에서 이어진 것일 수도 있어 그대로 둔다)
+                # 음높이는 이미 맞다 — 표시만 빠진 경우. [v8.20] 제1원칙: 원본에 또렷이 찍힌(0.85 이상) 친절 임시표
+                # (조표 바로 뒤 ♮ 등 — 첫눈 오는 날 만나자 35마디)는 표시로 넣는다. 음높이·뒤 음은 건드리지 않는다.
+                if sc3[0][0] >= 0.85 and sc3[0][0] - sc3[1][0] >= 0.15:
+                    e.accidental = kind
+                    e.acc_dx = float((xa + (bx0 + bx1) / 2.0) - (x0 + w / 2.0))
+                    done.append(f"{m.number}마디 {e.step}{ {1: '♯', -1: '♭', 0: '♮'}[ALT[kind]] }(표시)")
                 continue
             old = e.alter
             e.alter, e.accidental = ALT[kind], kind
+            e.acc_recovered = True                      # [v8.20] Audiveris가 모르는 임시표(뒤 음의 alter는 Audiveris 값 그대로)
             e.acc_dx = float((xa + (bx0 + bx1) / 2.0) - (x0 + w / 2.0))
             for o in els:
                 if (o.src_x > e.src_x and o.staff_no == e.staff_no and o.step == e.step and o.octave == e.octave
@@ -8727,3 +8792,472 @@ def recover_side_rests(score, omr_path, staff_groups, sheet=None):
                 else:
                     m.elements.remove(el)
     return ["다른 성부의 쉼표(음표 위·아래)를 넣었습니다: " + ", ".join(done2)] if done2 else []
+
+
+def fix_staff_key_disagreement(score, omr_path, staff_groups, sheet=None):
+    """[v8.20] 한 줄(같은 시스템)의 보표들이 서로 다른 조표로 읽혔으면 하나로 맞춘다 — Audiveris가 조표 바로 뒤
+    첫 음의 제자리표(♮)를 세 번째 플랫으로 읽어 그 보표만 ♭3개가 되고(신뢰도 0.60 — 다른 보표 0.73), 줄 전체가
+    E♭장조로 바뀌어 A가 A♭으로 나왔다(첫눈 오는 날 만나자 35마디). 신뢰도가 가장 높은 보표의 조표를 쓰되,
+    앞 조표와 같은 값이 후보에 있으면 그것을 먼저 본다. 바뀐 마디들의 음높이는 새 조표로 다시 매긴다(임시표 있는 음은 그대로).
+    반환: 알림 문구 목록."""
+    if not omr_path:
+        return []
+    try:
+        root = _sheet_root(omr_path, sheet or getattr(score, "_omr_sheet", 1))
+    except Exception:
+        return []
+    keys = []                                       # (가운데 y, fifths, grade)
+    for el in root.iter("key"):
+        b = el.find("bounds")
+        if b is None or el.get("fifths") is None:
+            continue
+        try:
+            keys.append((float(b.get("y")) + float(b.get("h")) / 2.0, int(el.get("fifths")), float(el.get("grade") or 0)))
+        except (TypeError, ValueError):
+            continue
+    if not keys:
+        return []
+    from score.model import _alter_map
+    ms = sorted(score.measures, key=lambda m: m.number)
+    first_of = {}
+    for m in ms:
+        first_of.setdefault(m.system, m)
+    done = []
+    prev_key = score.fifths
+    for line in sorted(first_of):
+        grp = (staff_groups or {}).get(line) or []
+        fm = first_of[line]
+        cur = score.key_at(fm.number)
+        per = []
+        for ys in grp:
+            il = (ys[4] - ys[0]) / 4.0
+            ks = [(f, g) for cy, f, g in keys if ys[0] - 2.0 * il <= cy <= ys[4] + 2.0 * il]
+            if ks:
+                per.append(max(ks, key=lambda t: t[1]))
+        if len(per) < 2 or len({f for f, _g in per}) < 2:
+            prev_key = cur
+            continue
+        cand = {f for f, _g in per}
+        best = prev_key if prev_key in cand else max(per, key=lambda t: t[1])[0]
+        if best == cur:
+            prev_key = cur
+            continue
+        # 이 줄 첫 마디부터 다음 조표 바뀜 전까지 새 조표로(앞 조표와 같으면 바뀜 표시는 없앤다)
+        before = score.key_at(fm.number - 1) if fm is not ms[0] else None
+        fm.key_change = None if (before is not None and best == before) else best
+        if fm is ms[0]:
+            score.fifths = best
+            fm.key_change = None
+        amap = _alter_map(best)
+        for m in ms:
+            if m.number < fm.number:
+                continue
+            if m.number > fm.number and m.key_change is not None:
+                break
+            carried = {}
+            for e in sorted(m.elements, key=lambda q: q.src_x or 0):
+                if e.kind != "note" or not e.step:
+                    continue
+                if e.accidental:
+                    carried[(e.staff_no, e.step, e.octave)] = {"sharp": 1, "flat": -1, "natural": 0}.get(e.accidental, e.alter)
+                    continue
+                e.alter = carried.get((e.staff_no, e.step, e.octave), amap.get(e.step, 0))
+        done.append(f"{fm.number}마디({cur}→{best})")
+        prev_key = best
+    return ["보표마다 다르게 읽힌 조표를 하나로 맞췄습니다(제자리표를 플랫으로 읽음 등): " + ", ".join(done)] if done else []
+
+
+def tidy_hairpins(score, gray, staff_groups):
+    """[v8.20] 쐐기(크레센도·디크레센도) 정리.
+    ① 원본 자리가 없는 자동 쐐기(MusicXML에만 있고 .omr 모양을 못 짝지음)가 같은 음 구간의 같은 종류 쐐기와
+       겹치면 지운다 — 기본 높이(보표 아래)에 한 번 더 그려졌다(하얀 겨울로 간다 17마디).
+    ② 원본 좌표 쐐기의 두 끝을 원본 잉크를 따라 늘린다 — Audiveris 상자가 끝(뾰족한 쪽·벌어진 쪽)을 조금 덜 담아
+       원본에만 남은 꼬리가 붉은 덩어리로 떴다(첫눈 오는 날 만나자·하얀 겨울로 간다 여러 곳). 반환 (지운 수, 늘린 수)."""
+    hps = list(getattr(score, "hairpins", None) or [])
+    if not hps:
+        return 0, 0
+    xs = {}
+    for m in score.measures:
+        for e in m.elements:
+            if e.src_bbox:
+                xs[id(e)] = (e.src_bbox[0], m.system)
+    removed = 0
+    keep = []
+    for hp in hps:
+        if hp.x1 is None and getattr(hp, "auto", False) and not getattr(hp, "text", None):
+            a, b = xs.get(id(hp.start)), xs.get(id(hp.stop))
+            if a and b:
+                lo, hi = sorted((a[0], b[0]))
+                dup = any(o is not hp and o.kind == hp.kind and o.x1 is not None and a[1] == b[1]
+                          and min(hi, o.x2) - max(lo, o.x1) > -20 for o in hps
+                          if xs.get(id(o.start), (0, None))[1] == a[1])
+                if dup:
+                    removed += 1
+                    continue
+        keep.append(hp)
+    score.hairpins = keep
+    extended = 0
+    if gray is None:
+        return removed, 0
+    H, W = gray.shape[:2]
+    ils = [(g[4] - g[0]) / 4.0 for gs in (staff_groups or {}).values() for g in gs]
+    il = float(np.median(ils)) if ils else 20.0
+    ink = gray < 140
+    for hp in keep:
+        if hp.x1 is None or hp.y is None or not hp.h:
+            continue
+        half = hp.h / 2.0
+        narrow_left = hp.kind == "cresc"
+
+        def has(x, y):
+            x, y0, y1 = int(round(x)), int(round(y - 0.18 * il)), int(round(y + 0.18 * il))
+            return 0 <= x < W and ink[max(0, y0):min(H, y1 + 1), x].any()
+        slope = half / max(1.0, hp.x2 - hp.x1)          # 위 선이 가운데에서 벌어지는 기울기
+        for side in (-1, 1):
+            x = hp.x1 if side < 0 else hp.x2
+            at_narrow = (side < 0) == narrow_left
+            if not at_narrow:
+                # 벌어진 쪽의 실제 벌어짐(상자 높이엔 선 두께·여유가 섞여 있다): 그 끝 열의 위·아래 잉크
+                cx_ = int(round(x - side * 2))
+                if 0 <= cx_ < W:
+                    y_base = int(max(0, hp.y - half - 0.3 * il))
+                    col_ = np.nonzero(ink[y_base:int(min(H, hp.y + half + 0.3 * il)), cx_])[0]
+                    # 위·아래 선 토막(가운데 잉크) — 두 토막일 때만
+                    runs_c = []
+                    for v_ in col_:
+                        if runs_c and v_ - runs_c[-1][1] <= 1:
+                            runs_c[-1][1] = v_
+                        else:
+                            runs_c.append([v_, v_])
+                    if len(runs_c) >= 2:
+                        top_c = y_base + (runs_c[0][0] + runs_c[0][1]) / 2.0
+                        bot_c = y_base + (runs_c[-1][0] + runs_c[-1][1]) / 2.0
+                        if 0.3 * il <= bot_c - top_c <= 3.0 * il:
+                            # 제1원칙: 벌어짐·높이를 원본 선 가운데에 맞춘다(Audiveris 상자 높이는 선 두께·여유가 섞여
+                            # 위아래로 4~6px씩 더 벌어져 원본 선이 붉게 남았다)
+                            half = (bot_c - top_c) / 2.0
+                            hp.y = float((top_c + bot_c) / 2.0)
+                            hp.h = float(bot_c - top_c)
+                            slope = half / max(1.0, hp.x2 - hp.x1)
+                            extended += 1
+            miss, step, last = 0, 0, x
+            while step < 4.0 * il:
+                step += 1
+                xx = x + side * step
+                if at_narrow:
+                    spread = max(0.0, half - slope * (step + (hp.x2 - hp.x1)))  # 뾰족한 쪽은 거의 한 점
+                    ok = has(xx, hp.y - spread) or has(xx, hp.y + spread)
+                else:
+                    spread = half + slope * step
+                    ok = has(xx, hp.y - spread) and has(xx, hp.y + spread)
+                if ok:
+                    last, miss = xx, 0
+                else:
+                    miss += 1
+                    if miss > 2:
+                        break
+            if abs(last - x) >= 2:
+                if side < 0:
+                    hp.x1 = float(last)
+                else:
+                    hp.x2 = float(last)
+                extended += 1
+    return removed, extended
+
+
+def _printed_accidental(gray, m, e, il):
+    """[v8.20] 머리 바로 왼쪽에 찍힌 임시표 종류("sharp"/"flat"/"natural")와 닮은 정도, 없으면 (None, 0)."""
+    from . import brush
+    H, W = gray.shape[:2]
+    x0, y0, w, h = e.src_bbox
+    cy = y0 + h / 2.0
+    xa, xb = int(max(0, x0 - 1.55 * il)), int(x0 - 0.08 * il)
+    ya, yb = int(max(0, cy - 2.0 * il)), int(min(H, cy + 1.7 * il))
+    if xb - xa < 0.8 * il or yb - ya < 2 * il:
+        return None, 0.0
+    near_ = [o for o in m.elements if o is not e and o.src_bbox and o.src_bbox[0] + o.src_bbox[2] > xa
+             and o.src_bbox[0] < xb and abs((o.src_bbox[1] + o.src_bbox[3] / 2.0) - cy) < 3.5 * il]
+    if near_:                                   # 앞 음의 머리·기둥 오른쪽부터만 본다
+        xa = int(max(o.src_bbox[0] + o.src_bbox[2] for o in near_) + 0.12 * il)
+        if xb - xa < 0.5 * il:
+            return None, 0.0
+    reg = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
+    hk = cv2.getStructuringElement(cv2.MORPH_RECT, (max(3, int(1.2 * il)), 1))
+    wide = cv2.morphologyEx(reg, cv2.MORPH_OPEN, hk)
+    vk = cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(2, int(0.28 * il))))
+    thick = cv2.morphologyEx(reg, cv2.MORPH_OPEN, vk)
+    clean = reg & ~(wide & ~thick & 1)
+    yy, xx = np.nonzero(clean)
+    if len(xx) < 0.25 * il * il:
+        return "none", 1.0                       # 머리 왼쪽이 비어 있다 — 찍힌 임시표 없음
+    # 창을 가로지르는 빔·이음줄(창 양 끝에 닿는 덩어리)은 뺀다
+    n_, lab_, st_, _c = _ccs(clean, 8)
+    keep_ = np.zeros_like(clean)
+    for j_ in range(1, n_):
+        cx_, cy_, cw_, ch_, ca_ = st_[j_]
+        if cw_ >= clean.shape[1] - 2 and ch_ < 1.0 * il:
+            continue
+        keep_[lab_ == j_] = 1
+    yy, xx = np.nonzero(keep_)
+    if len(xx) < 0.25 * il * il:
+        return "none", 1.0
+    clean = keep_
+    bx0, bx1, by0, by1 = xx.min(), xx.max(), yy.min(), yy.max()
+    if not (1.4 * il <= by1 - by0 + 1 <= 3.4 * il and 0.4 * il <= bx1 - bx0 + 1 <= 1.4 * il):
+        return None, 0.0
+    sc = brush.match_templates(reg[by0:by1 + 1, bx0:bx1 + 1].astype(bool), il)
+    best = max(((sc.get(k, 0.0), k) for k in ("sharp", "flat", "natural")), default=(0.0, None))
+    return (best[1], best[0]) if best[0] >= 0.75 else (None, best[0])
+
+
+def fill_required_accidentals(score, gray=None, staff_groups=None):
+    """[v8.20] 마디 안에서 같은 음(보표·음이름·옥타브)이 앞에서 다른 반음으로 바뀐 뒤 표시 없이 다시 나오면:
+    원본 머리 왼쪽에 임시표가 찍혀 있으면 그 표시를 넣고(E♮ 뒤의 E♭ — 첫눈 오는 날 만나자 25마디), 찍혀 있지
+    않으면 음악 규칙대로 앞 임시표가 이어지는 것이니 음높이를 고친다(G♯ 뒤의 G → G♯ — 성가 194번 12·17마디).
+    붙임줄로 이어 온 음은 건너뛴다. 반환: 고친 개수."""
+    from score.model import _alter_map
+    n = 0
+    names = {1: "sharp", -1: "flat", 0: "natural"}
+    for m in score.measures:
+        amap = _alter_map(score.key_at(m.number))
+        grp = (staff_groups or {}).get(m.system) or []
+        cur, ours = {}, {}
+        for e in sorted(m.elements, key=lambda q: (q.staff_no, q.src_x if q.src_x is not None else 0)):
+            if e.kind != "note" or not e.step:
+                continue
+            k = (e.staff_no, e.step, e.octave)
+            want = cur.get(k, amap.get(e.step, 0))
+            if e.accidental:
+                cur[k] = {"sharp": 1, "flat": -1, "natural": 0}.get(e.accidental, e.alter)
+                ours[k] = bool(getattr(e, "acc_recovered", False))
+                continue
+            if e.alter != want and not getattr(e, "tie_stop", False) and e.alter in names:
+                kind, sc = (None, 0.0)
+                if gray is not None and e.src_bbox and e.staff_no - 1 < len(grp):
+                    ys = grp[e.staff_no - 1]
+                    kind, sc = _printed_accidental(gray, m, e, (ys[4] - ys[0]) / 4.0)
+                if kind == names[e.alter]:
+                    e.accidental = kind
+                    n += 1
+                elif kind == "none" and k in cur:
+                    e.alter = want                 # 머리 왼쪽이 비어 있으면 앞 임시표가 이어진다
+                    n += 1
+                elif kind is None and k in cur and ours.get(k):
+                    # 앞 임시표를 우리가 원본에서 찾아 넣은 것이면 Audiveris는 몰랐으니 이 음의 alter는 앞 표시를
+                    # 모르고 매긴 값 — 앞 임시표가 이어진다(성가 194번 12·17마디 G♯ 뒤의 G)
+                    e.alter = want
+                    n += 1
+                elif kind is None and k in cur:
+                    # 앞 임시표도 Audiveris가 읽은 것이면 이 음의 다른 alter도 Audiveris가 찍힌 임시표를 보고 매긴
+                    # 값이다 — 표시를 넣는다(첫눈 오는 날 만나자 25마디 E♮ 뒤 E♭)
+                    e.accidental = names[e.alter]
+                    n += 1
+            cur[k] = e.alter
+    return n
+
+
+def _find_rect_rests(gray, ys, il, x0, x1):
+    """[v8.20] (x0~x1) 구간에서 네모 쉼표(온·2분) 잉크를 찾는다. 반환 [(x, y, w, h, base)].
+    꽉 찬 네모(0.35~0.75칸 높이, 0.9~1.7칸 너비)만 남기고(빔은 길고 기울어 걸러짐), 위 변이 줄(오선·덧줄)에
+    붙어 매달리면 온쉼표, 아래 변이 줄 위에 앉으면 2분쉼표."""
+    H, W = gray.shape[:2]
+    ya, yb = int(max(0, ys[0] - 3.0 * il)), int(min(H, ys[4] + 3.0 * il))
+    xa, xb = int(max(0, x0)), int(min(W, x1))
+    if xb - xa < il:
+        return []
+    ink = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
+    k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(3, int(0.8 * il)), max(3, int(0.33 * il))))
+    blk = cv2.morphologyEx(ink, cv2.MORPH_OPEN, k)
+    n, lab, st, _c = cv2.connectedComponentsWithStats(blk, 8)
+    out = []
+    for j in range(1, n):
+        bx, by, bw, bh, area = st[j]
+        if not (0.9 * il <= bw <= 1.7 * il and 0.33 * il <= bh <= 0.8 * il):
+            continue
+        if area < 0.85 * bw * bh:
+            continue
+        # 위·아래에 이어진 기둥이 있으면 빔·머리 덩어리(쉼표 아님)
+        # (빔은 양 끝에 기둥 둘 — 다른 성부 기둥 하나가 쉼표에 닿는 것은 괜찮다: 옹헤야 위 2분쉼표)
+        def n_stems(blk_):
+            if blk_.size == 0:
+                return 0
+            c_ = blk_.mean(axis=0) > 0.9
+            return sum(1 for i_ in range(len(c_)) if c_[i_] and (i_ == 0 or not c_[i_ - 1]))
+        col_up = ink[max(0, by - int(0.8 * il)):by, bx:bx + bw]
+        col_dn = ink[by + bh:by + bh + int(0.8 * il), bx:bx + bw]
+        if n_stems(col_up) + n_stems(col_dn) >= 2:
+            continue
+        # 줄(가로로 길게 이어진 잉크)이 위 변 또는 아래 변에 붙어 있는가
+        def line_at(r):
+            # 줄은 쉼표 밖 양옆으로도 이어진다(쉼표 몸통 행은 안쪽만 차 있음)
+            if r < 0 or r >= ink.shape[0]:
+                return False
+            m_ = max(2, int(0.12 * il))
+            lft = ink[r, max(0, bx - m_):bx]
+            rgt = ink[r, bx + bw:min(ink.shape[1], bx + bw + m_)]
+            return lft.size > 0 and rgt.size > 0 and lft.mean() >= 0.5 and rgt.mean() >= 0.5
+        top_line = any(line_at(by + d) for d in (-1, 0, 1, 2))
+        bot_line = any(line_at(by + bh - 1 + d) for d in (-2, -1, 0, 1))
+        if top_line and not bot_line:
+            base = 1
+        elif bot_line and not top_line:
+            base = 2
+        else:
+            continue
+        out.append((xa + bx, ya + by, int(bw), int(bh), base))
+    return out
+
+
+def split_two_voices_by_stems(score, gray, staff_groups):
+    """[v8.20] 한 보표에 두 성부가 기둥 방향으로 나뉘어 있는데(위 성부 기둥 위·아래 성부 기둥 아래) Audiveris가 한 성부로
+    읽고, 각 성부의 네모 쉼표(2분·온)는 아예 못 찾은 마디 — 박 합이 우연히 맞아 '맞음'으로 보였다(옹헤야 2·3·6·7…마디:
+    위 성부 음표 뒤 2분쉼표, 아래 성부 처음 2분쉼표). 원본에서 네모 쉼표를 찾아, 기둥 방향대로 음을 두 성부로 나누고
+    쉼표는 오선 가운데보다 위면 위 성부·아래면 아래 성부에 넣었을 때 두 성부가 모두 마디를 정확히 채우면 받아들인다.
+    MusicXML에서도 두 성부로 나뉘어 적힌다. 반환: 알림 문구 목록."""
+    from score.model import Element
+    from score import editing as ed
+    if gray is None:
+        return []
+    done = []
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        bd = getattr(m, "_src_bounds", None)
+        if not grp or not bd or bd[1] > 1e8:
+            continue
+        cap = ed._capacity_of(score, m)
+        for sn in sorted({e.staff_no for e in m.elements}):
+            if sn - 1 >= len(grp):
+                continue
+            mine = [e for e in m.elements if e.staff_no == sn and not e.is_grace]
+            if not mine or len({e.voice_no for e in mine}) != 1:
+                continue
+            notes_ = [e for e in mine if e.kind == "note"]
+            dirs = {getattr(e, "stem_dir_img", None) for e in notes_}
+            if not ({"up", "down"} <= dirs) or any(getattr(e, "stem_dir_img", None) is None and e.duration_base >= 2
+                                                   for e in notes_):
+                continue
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            rests = _find_rect_rests(gray, ys, il, bd[0] + 0.3 * il, bd[1] - 0.3 * il)
+            rests = [r for r in rests if not any(
+                e.src_bbox and abs(e.src_bbox[0] + e.src_bbox[2] / 2.0 - (r[0] + r[2] / 2.0)) < 0.6 * il
+                and abs(e.src_bbox[1] + e.src_bbox[3] / 2.0 - (r[1] + r[3] / 2.0)) < 0.6 * il for e in mine)]
+            if not rests:
+                continue
+            mid = ys[2]
+            v_up, v_dn = 1, 2
+
+            def qsum(es):
+                t, seen = 0.0, set()
+                for e in es:
+                    if e.kind == "note" and e.chord_group not in (-1, None):
+                        if e.chord_group in seen:
+                            continue
+                        seen.add(e.chord_group)
+                    t += e.quarter_length()
+                return t
+            up_e = [e for e in mine if (e.kind == "note" and e.stem_dir_img == "up")
+                    or (e.kind == "rest" and e.src_bbox and e.src_bbox[1] + e.src_bbox[3] / 2.0 < mid)]
+            dn_e = [e for e in mine if e not in up_e]
+            up_r = [r for r in rests if r[1] + r[3] / 2.0 < mid]
+            dn_r = [r for r in rests if r[1] + r[3] / 2.0 >= mid]
+            s_up = qsum(up_e) + sum(4.0 / r[4] for r in up_r)
+            s_dn = qsum(dn_e) + sum(4.0 / r[4] for r in dn_r)
+            if abs(s_up - cap) > 1e-6 or abs(s_dn - cap) > 1e-6:
+                continue
+            saved = [(e, e.voice_no) for e in mine]
+            for e in up_e:
+                e.voice_no = v_up
+            for e in dn_e:
+                e.voice_no = v_dn
+            added = []
+            for (x, y, w, h, base), v in [(r, v_up) for r in up_r] + [(r, v_dn) for r in dn_r]:
+                el = Element(kind="rest", duration_base=base, dotted=False, src_bbox=(int(x), int(y), int(w), int(h)),
+                             src_x=int(x), staff_no=sn, voice_no=v)
+                el.auto_added = True
+                m.elements.append(el)
+                added.append(el)
+            if ed.measure_status(m, cap) == "ok":
+                m.elements.sort(key=lambda e: (e.src_x if e.src_x is not None else 0))
+                done.append(m.number)
+            else:
+                for el in added:
+                    m.elements.remove(el)
+                for e, v in saved:
+                    e.voice_no = v
+    return ["기둥 방향으로 두 성부를 나누고 각 성부의 2분·온쉼표를 원본에서 찾아 넣었습니다: "
+            + ", ".join(f"{n}마디" for n in sorted(set(done)))] if done else []
+
+
+def complete_triplets_from_suggestions(score, gray, staff_groups):
+    """[v8.20] 셋잇단 셋 중 한 음(주로 오선 아래·가사 쪽 낮은 음)을 Audiveris가 못 읽어 8분 둘만 남고 박 합이 우연히
+    맞은 마디(하얀 겨울로 간다 2·6·26마디): 그 음은 '제안 음표'로만 떠 있었다. 같은 보표에서 이웃한 8분 두 음 바로
+    뒤(또는 앞)에 제안 음표가 있고, 그 세 음 위(또는 아래)에 셋잇단 숫자 3이 원본에 있으면 제안 음을 넣고 셋을
+    셋잇단으로 묶는다(합은 그대로 1박). 반환: 알림 문구 목록."""
+    from . import brush
+    from score import editing as ed
+    sugs = list(getattr(score, "suggestions", None) or [])
+    if not sugs or gray is None:
+        return []
+    H, W = gray.shape[:2]
+    done = []
+    for q in sugs:
+        if q.get("kind") == "grace" or q.get("chord_with") is not None:
+            continue
+        el = q.get("element")
+        if el is None or not el.src_bbox:
+            continue
+        m = next((mm for mm in score.measures if mm.number == q.get("measure")), None)
+        if m is None:
+            continue
+        grp = (staff_groups or {}).get(m.system) or []
+        if el.staff_no - 1 >= len(grp):
+            continue
+        ys = grp[el.staff_no - 1]
+        il = (ys[4] - ys[0]) / 4.0
+        cap = ed._capacity_of(score, m)
+        if ed.measure_status(m, cap) != "ok":
+            continue
+        es = sorted((e for e in m.elements if e.staff_no == el.staff_no and not e.is_grace and e.src_bbox
+                     and e.voice_no == el.voice_no), key=lambda e: e.src_bbox[0])
+        sx = el.src_bbox[0]
+        before = [e for e in es if e.src_bbox[0] < sx]
+        after = [e for e in es if e.src_bbox[0] > sx]
+        for run in (before[-2:], after[:2], before[-1:] + after[:1]):
+            if len(run) != 2 or any(e.kind != "note" or e.duration_base != 8 or e.dotted or e.in_triplet
+                                    or e.chord_group not in (-1, None) for e in run):
+                continue
+            trio = sorted(run + [el], key=lambda e: e.src_bbox[0])
+            gaps = [b.src_bbox[0] - a.src_bbox[0] for a, b in zip(trio, trio[1:])]
+            if max(gaps) > 3.5 * il or min(gaps) < 0.8 * il:
+                continue
+            xa = int(max(0, trio[0].src_bbox[0] - 0.8 * il))
+            xb = int(min(W, trio[-1].src_bbox[0] + trio[-1].src_bbox[2] + 0.8 * il))
+            hit = None
+            for ya, yb in ((ys[0] - 5.0 * il, ys[0] - 0.1 * il), (ys[4] + 0.1 * il, ys[4] + 5.0 * il)):
+                ya, yb = int(max(0, ya)), int(min(H, yb))
+                if yb - ya < il:
+                    continue
+                h_ = brush.find_tuplet3(gray[ya:yb, xa:xb] < 140, il)
+                if h_ and h_[0] >= 0.6 and (hit is None or h_[0] > hit[0]):
+                    hit = h_
+            if hit is None:
+                # 숫자 3이 코드 글자(B7 등)와 겹쳐 안 보이면 괄호 양 끝 꺾쇠로(성가 239번과 같은 방법)
+                ya, yb = int(max(0, ys[0] - 4.5 * il)), int(ys[0] - 0.15 * il)
+                if yb - ya >= il and _tuplet_bracket_hooks(gray[ya:yb, xa:xb] < 140, xa, ya, trio, il):
+                    hit = (0.6, 0, 0, True)
+            if hit is None:
+                continue
+            new = accept_suggestion(score, q)
+            new.duration_base, new.dotted = 8, False
+            for e in [x for x in trio if x is not el] + [new]:
+                e.in_triplet, e.tup_actual, e.tup_normal = True, 3, 2
+            if ed.measure_status(m, cap) == "ok":
+                m.elements.sort(key=lambda e: (e.src_x if e.src_x is not None else 0))
+                done.append(f"{m.number}마디")
+            else:
+                for e in [x for x in trio if x is not el] + [new]:
+                    e.in_triplet = False
+                m.elements.remove(new)
+            break
+    return ["셋잇단 셋 중 못 읽은 음(제안 음표)을 원본의 숫자 3을 보고 넣었습니다: " + ", ".join(done)] if done else []

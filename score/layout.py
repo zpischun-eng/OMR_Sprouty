@@ -44,6 +44,7 @@ class Glyph:
     stem_up: object = None     # [v1.10 다성부] None=음높이로 정함, True/False=성부 규칙으로 정해진 기둥 방향
     rest_dy: float = 0.0       # [v1.10 다성부] 쉼표를 기본 자리에서 위(-)/아래(+)로 옮길 양(world)
     clef: str = None           # [v1.10] 이 요소에 적용되는 음자리표("G"/"F"/"C")
+    rest_exact: bool = False   # [v8.20] 쉼표를 원본 잉크 가운데 높이 그대로 그린다
 
 
 @dataclass
@@ -849,6 +850,32 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
         if getattr(hp, "text", None):
             layout.marks.append({"kind": "text", "text": hp.text, "x": hp.tx * sx, "y": hp.ty * sy})
     _attach_gugak(layout, score, sx, sy)
+    # [v8.20] 제1원칙 — 원본 자리를 아는 쉼표는 잉크 가운데를 원본 높이 그대로(칸 반올림·관례 자리 없이).
+    # 옹헤야 줄 끝 4분쉼표(관례보다 낮게 찍힘)·덧줄 위 2분쉼표가 원본과 어긋났다. 그리기는 _draw_rest가
+    # 잉크 상자 가운데 맞춤으로 한다(rest_exact).
+    by_staff = {}
+    for s_ in layout.systems:
+        by_staff[(s_.index, s_.staff_no)] = s_
+    for g in layout.glyphs:
+        e = g.element
+        bb = getattr(e, "src_bbox", None)
+        if e.kind != "rest" or not bb or not bb[3] or getattr(e, "synthetic", False) or getattr(e, "is_grace", False):
+            continue
+        # 네모 쉼표는 늘, 다른 쉼표는 두 성부 마디에서만(높이가 성부를 가린다 — 한 성부 마디의 4분·8분쉼표는
+        # 원본 글꼴과 모양이 달라 관례 자리가 오히려 더 잘 겹친다)
+        if e.duration_base not in (1, 2) and len({q.voice_no for q in g.measure.elements
+                                                  if q.staff_no == e.staff_no}) < 2:
+            continue
+        s_ = by_staff.get((g.measure.system, getattr(e, "staff_no", 1) or 1))
+        if s_ is None or not s_.lines_y:
+            continue
+        mid = s_.lines_y[2]
+        cy = (bb[1] + bb[3] / 2.0) * sy
+        if abs(cy - mid) > 7.0 * s_.staff_space:
+            continue
+        g.rest_dy = cy - mid
+        g.y = cy
+        g.rest_exact = True
     return layout
 
 
@@ -922,7 +949,7 @@ def _assign_voice_stems(glyphs, by_staff_no, sy):
                     k = round(((bb[1] + bb[3] / 2.0) * sy - mid) / space - nat)
                     # [v8.10] 제1원칙 — 네모 쉼표(온·2분)는 원본에서 한 칸이라도 옮겨 있으면 그 자리에(오 내 사랑 5마디 아래 2분쉼표)
                     if abs(k) >= (1 if g.element.duration_base in (1, 2) else 2):
-                        g.rest_dy = max(-6, min(6, k)) * space
+                        g.rest_dy = _rest_exact_dy(g, bb, sy, mid, space, nat, k)
                         g.y = mid + g.rest_dy
             continue
         mean_y = {}
@@ -957,7 +984,7 @@ def _assign_voice_stems(glyphs, by_staff_no, sy):
                 if g.element.kind == "rest" and bb and bb[3] and not getattr(g.element, "synthetic", False):
                     nat = {1: -0.75, 2: -0.25}.get(g.element.duration_base, 0.0)
                     k = round(((bb[1] + bb[3] / 2.0) * sy - mid) / space - nat)
-                    g.rest_dy = max(-6, min(6, k)) * space
+                    g.rest_dy = _rest_exact_dy(g, bb, sy, mid, space, nat, k)
                     g.y = mid + g.rest_dy
                 continue
             up = up_of[v]
@@ -975,8 +1002,18 @@ def _assign_voice_stems(glyphs, by_staff_no, sy):
                     k = round((cy - mid) / space - nat)
                 else:
                     k = -2 if up else 2
-                g.rest_dy = max(-5, min(5, k)) * space
+                g.rest_dy = _rest_exact_dy(g, bb, sy, mid, space, nat, k) if (bb and bb[3] and not getattr(
+                    g.element, "synthetic", False)) else max(-5, min(5, k)) * space
                 g.y = mid + g.rest_dy
+
+
+def _rest_exact_dy(g, bb, sy, mid, space, nat, k):
+    """[v8.20] 제1원칙 — 네모 쉼표(온·2분)는 원본 잉크 가운데 높이 그대로(칸 단위로 반올림하지 않는다: 덧줄 위에
+    앉은 쉼표가 반 칸 어긋났다 — 옹헤야). 다른 쉼표는 예전처럼 칸 단위."""
+    if g.element.duration_base in (1, 2) and bb and bb[3]:
+        dy = (bb[1] + bb[3] / 2.0) * sy - mid - nat * space
+        return max(-6.5 * space, min(6.5 * space, dy))
+    return max(-6, min(6, k)) * space
 
 
 def ed_status(measure, capacity):

@@ -514,3 +514,43 @@ def summary_text(result):
             + f" · 원본 확인 {result['confirmed']}/{result['total']}음")
     tail = f"\nAI 메모: {result['uncertain']}" if result.get("uncertain") else ""
     return head + "\n\n" + "\n".join(rows) + tail
+
+
+def after_apply(score, meas, sn, il, mb_box=None, sx=1.0):
+    """[v8.20] AI로 마디를 바꾼 뒤 뒷정리.
+    ① 그 줄(같은 보표)의 가사를 다시 음표에 붙인다 — 처음 인식 때 이 마디 음이 없어서 가사가 옆 마디 음에 붙어
+       있었고, 음이 생긴 뒤에도 그대로라 가사 자리가 틀린 채 남았다(싫어도 싫어도 7마디).
+    ② 이 마디 보표 안의 '원본에만 있는 잉크'(붉은 표시·주황 점선) 기록을 지운다 — 이제 음이 있으니 설명된다.
+    반환: 다시 붙인 가사 수."""
+    from score.model import attach_lyrics
+    line = meas.system
+    notes = [e for m in score.measures if m.system == line for e in m.elements
+             if e.kind == "note" and getattr(e, "staff_no", 1) == sn]
+    toks = []
+    for e in notes:
+        for row, ly in list((e.lyrics or {}).items()):
+            tk = ly.get("_tk") if isinstance(ly, dict) else None
+            if tk is None and isinstance(ly, dict) and ly.get("x") is not None:
+                tk = {"text": ly.get("text", ""), "x": ly["x"], "y": ly.get("y"), "h": ly.get("h") or il,
+                      "line": line, "staff": sn, "row": row}
+                if ly.get("hdy") is not None:
+                    tk.update(hdy=ly["hdy"], hw=ly.get("hw"))
+            if tk is not None:
+                tk = dict(tk, line=line, staff=sn, row=row)
+                toks.append(tk)
+        e.lyrics = {}
+    n = 0
+    if toks:
+        n, _miss = attach_lyrics(score, toks, il)
+    bd = getattr(meas, "_src_bounds", None)
+    blobs = getattr(score, "ink_blobs", None)
+    if blobs and bd:
+        keep = []
+        for b in blobs:
+            bx = b.get("box") if isinstance(b, dict) else None
+            if bx and b.get("line") in (None, line) and b.get("staff_no") in (None, sn) \
+                    and bd[0] <= (bx[0] + bx[2]) / 2.0 <= bd[1]:
+                continue
+            keep.append(b)
+        score.ink_blobs = keep
+    return n

@@ -598,7 +598,16 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                     x0 = X(glyphs_in_group[0].x)
                     x1 = X(glyphs_in_group[-1].x)
                     bw = max(1, int(round(ss * _ENG.get("stem", 0.1) * 0.8)))
-                    gap = ss * 0.9  # 숫자 좌우로 선을 끊어줄 여백
+                    # 숫자 좌우로 선을 끊어줄 여백 — [v8.20] 실제 숫자 너비 + 양쪽 0.3칸(예전 0.9칸 고정이라 큰 글꼴의
+                    # '3'과 괄호 선이 붙어 한 덩어리로 보였다 — 첫눈 오는 날 만나자 3마디)
+                    _tf0 = smufl.get_font(int(round(ss * 2.9))) if smufl.font_available() else tri_font
+                    try:
+                        _txt0 = "".join(chr(0xE880 + int(c_)) for c_ in str(group_els[0].tup_actual)) \
+                            if smufl.font_available() else str(group_els[0].tup_actual)
+                        _bb0 = _tf0.getbbox(_txt0)
+                        gap = (_bb0[2] - _bb0[0]) + ss * 0.6
+                    except Exception:
+                        gap = ss * 1.6
                     tick = ss * 0.35 * (1 if above else -1)   # 양 끝 눈금은 음표 쪽으로 꺾인다
                     if len(glyphs_in_group) >= 2 and not beamed:
                         if x1 - x0 > gap * 1.1:
@@ -1931,6 +1940,19 @@ def _draw_rest(d, g, layout, F, ss, xoff=0):
         # 단, 온쉼표(넷째 줄 아래 매달림)·2분쉼표(가운뎃줄 위)는 세로 위치가
         # 달라 기준 y를 글리프별로 지정한다.
         glyph = smufl.GLYPHS[_REST_GLYPHS.get(base, "restQuarter")]
+        if getattr(g, "rest_exact", False):
+            # [v8.20] 원본 잉크 가운데 높이(L은 rest_dy만큼 옮겨져 L[2] = 원본 가운데)에 잉크 상자 가운데를 맞춘다
+            _smufl_center(d, glyph, x, L[2], ss)
+            if e.dotted or getattr(e, "double_dot", False):
+                # 점은 원래 오선의 칸 가운데(쉼표 가운데보다 조금 위의 가장 가까운 칸)
+                L0 = _sysline(sysL, F)
+                cands_ = [L0[0] - ss * 0.5] + [(a + b) / 2.0 for a, b in zip(L0, L0[1:])] + [L0[-1] + ss * 0.5]
+                ydot = min(cands_, key=lambda v: abs(v - (L[2] - ss * 0.3)))
+                if e.dotted:
+                    _dot(d, x + w + ss * 0.4, ydot, ss)
+                if getattr(e, "double_dot", False):
+                    _dot(d, x + w + ss * 0.9, ydot, ss)
+            return
         if base == 1:
             ry = L[1]            # 온쉼표: 넷째 줄(위에서 둘째)에 매달림
         elif base == 2:

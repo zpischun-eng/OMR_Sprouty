@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "8.10"
+APP_VERSION = "8.20"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -513,7 +513,9 @@ class SyncedViewport(QWidget):
         ww, _wh = self.world_size
         cw, ch = max(1, self.width()), max(1, self.height())
         margin = 16
-        min_zoom = max(0.02, min((cw - margin) / ww, (ch - margin) / ph))
+        # [v8.20] 화면 맞춤 크기보다 더 줄여 볼 수 있게(1쪽처럼) — 그리기는 지금 페이지 안으로 잘라 그리므로
+        # 다른 페이지가 비치지 않는다. 맞춤의 1/5까지.
+        min_zoom = max(0.02, 0.2 * min((cw - margin) / ww, (ch - margin) / ph))
         if self.zoom < min_zoom:
             self.zoom = min_zoom
         z = self.zoom
@@ -1113,7 +1115,19 @@ class ScorePanel(SyncedViewport):
             wx, wy = self.widget_to_world(event.position())
             ctrl = bool(event.modifiers() & Qt.ControlModifier)
             g_ = self.layout_obj.hit_test(wx, wy)
-            ex_ = self._extra_at(event.position()) if g_ is None else None
+            ex_ = self._extra_at(event.position())
+            if ex_ is not None and g_ is not None:
+                # [v8.20] 음표 칸은 세로로 길어서 파란 점선(잇단 숫자 3 등) 안을 눌러도 그 밑 음표가 골라졌다.
+                # 머리에서 2칸 넘게 떨어진 곳이면 파란 점선 쪽(그 자리 기호 고르기)을 따른다.
+                try:
+                    _sps = [s_.staff_space for s_ in (getattr(self.layout_obj, "systems", None) or [])]
+                    _sp = sorted(_sps)[len(_sps) // 2] if _sps else 12.0
+                except Exception:
+                    _sp = 12.0
+                if abs(wy - g_.y) <= 2.0 * _sp:
+                    ex_ = None
+                else:
+                    g_ = None
             if ex_ is not None:                    # [v6.50] 파란 점선 안 빈 곳 클릭 → 그 자리 기호 고르기
                 self.extraMarkClicked.emit(*ex_)
             else:
@@ -5890,8 +5904,17 @@ class ScoreEditorWindow(QMainWindow):
             return
         self._snapshot()
         _an.apply(meas, sn, res, self.score)
+        try:                                               # [v8.20] 가사 다시 붙이기·이 마디 붉은 표시 지우기
+            _an.after_apply(self.score, meas, sn, float(job.get("il") or 20.0))
+        except Exception:
+            pass
         self._dirty = True
         self._rerender()
+        try:                                               # [v8.20] 원본과 다시 겹쳐 봐서 붉은 표시·? 배지 갱신
+            self._diff_dirty = True
+            self._recompute_marks_if_dirty()
+        except Exception:
+            pass
         self._set_status(f"AI가 읽은 대로 {meas.number}마디를 바꿨습니다"
                          + (" (두 성부)" if res.get("two_voices") else "")
                          + f" — 박 합 {res['sum_beats']:g}/{res['cap']:g}, "

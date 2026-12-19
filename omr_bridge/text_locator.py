@@ -468,31 +468,48 @@ def locate(gray, ctx, data, il, known_boxes=()):
             cw[:, :st["x0"] + int(2.5 * sp)] = 0               # 음자리표 위 마디 번호
             upper = max(prev_text_bot + 1, st["top"] - 7 * sp)
             _drop_lone_commas(cw, int(max(0, upper)), int(st["top"]), sp)      # [v6.74] 숨표(,)
-            band = None
-            for a, b in reversed(_bands(cw, upper, st["top"] - 1)):
+            # [v8.20] 후보 글자 줄들을 가까운 순서로 모아, 코드 수와 맞게 놓이는 첫 줄을 쓴다.
+            # 보표에 가장 가까운 글자 덩어리가 셋잇단 3·셈여림·꺾쇠·기둥과 위아래로 붙어 두꺼우면, 더 위의 줄(빠르기말
+            # 'Tempo rubato'·작사/작곡 줄)로 가지 말고 그 덩어리를 가로 잉크 양으로 끊어 코드 줄을 찾는다
+            # (첫눈 오는 날 만나자·하얀 겨울로 간다 첫 줄: 코드가 제목 줄에 붙었다).
+            cands = []
+
+            def _split(a, b):
+                prof = cw[a:b + 1].sum(axis=1).astype(float)
+                out_ = []
+                if prof.max() > 0:
+                    for frac in (0.25, 0.15, 0.08, 0.04):
+                        for p0, p1 in reversed(_runs(prof > frac * prof.max(), 1)):
+                            a2, b2 = a + p0, a + p1
+                            if st["top"] - b2 > 0.6 * sp and _is_text_band(a2, b2, sp) and (a2, b2) not in out_:
+                                out_.append((a2, b2))
+                return out_
+            near_regs = [(a, b) for a, b in reversed(_bands(cw, upper, st["top"] - 1)) if st["top"] - b < 5.5 * sp]
+            for a, b in near_regs[:1]:
                 if st["top"] - b > 0.6 * sp and _is_text_band(a, b, sp):
-                    band = (a, b)
+                    cands.append((a, b))
+                elif b - a + 1 > 1.5 * sp:
+                    cands += _split(a, b)
+            for a, b in reversed(_bands(cw, upper, st["top"] - 1)):
+                if st["top"] - b > 0.6 * sp and _is_text_band(a, b, sp) and (a, b) not in cands:
+                    cands.append((a, b))
+            # [v7.22] 셈여림(f의 꼬리)·셋잇단 숫자·rit. 같은 글자가 코드 줄과 위아래로 이어진 경우(보리밭 2~5번째 줄)
+            ya_, yb_ = int(max(0, upper)), int(st["top"] - 1)
+            if yb_ > ya_:
+                for c_ in _split(ya_, yb_):
+                    if c_ not in cands:
+                        cands.append(c_)
+            band, boxes, stt = None, [], ST_NOTFOUND
+            for c_ in cands:
+                bx_, st_ = place_chords(cw, c_, chords, sp)
+                if band is None or st_ == ST_OK:
+                    band, boxes, stt = c_, bx_, st_
+                if st_ == ST_OK:
                     break
-            if band is None:
-                # [v7.22] 셈여림(f의 꼬리)·셋잇단 숫자·rit. 같은 글자가 코드 줄과 위아래로 이어져 글자 줄이 너무 두꺼워진
-                # 경우(보리밭 2~5번째 줄) — 가로 잉크 양이 적은 행을 끊고 다시 찾는다
-                ya_, yb_ = int(max(0, upper)), int(st["top"] - 1)
-                if yb_ > ya_:
-                    prof = cw[ya_:yb_].sum(axis=1).astype(float)
-                    if prof.max() > 0:
-                        for frac in (0.25, 0.15, 0.08):
-                            runs_ = [(ya_ + p0, ya_ + p1) for p0, p1 in _runs(prof > frac * prof.max(), 1)]
-                            for a, b in reversed(runs_):
-                                if st["top"] - b > 0.6 * sp and _is_text_band(a, b, sp):
-                                    band = (a, b)
-                                    break
-                            if band is not None:
-                                break
             if band is None:
                 rows.append(dict(line=st["line"], staff=st["sn"], kind="chords", row=0, status=ST_NOTFOUND,
                                  n_found=0, n_ai=len(chords), texts=chords, band=None))
             else:
-                boxes, stt = place_chords(cw, band, chords, sp)
                 rows.append(dict(line=st["line"], staff=st["sn"], kind="chords", row=0, status=stt,
                                  n_found=len(boxes), n_ai=len(chords), texts=chords, band=band))
                 if stt == ST_OK:

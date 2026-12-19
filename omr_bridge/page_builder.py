@@ -177,10 +177,15 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         from omr_bridge import ink_check as _ik
         _dets = _ik.detect_system_time_signatures(score, _ik._gray(img, ctx.get("_upscale_factor") or 1.0),
                                                   ctx.get("staff_groups") or {})
-        _tsd = _ik.apply_system_time_signatures(score, _dets, rec_.get("time_printed") or {})
+        try:
+            _mids = _ik.detect_midline_time_signatures(score, _ik._gray(img, ctx.get("_upscale_factor") or 1.0),
+                                                       ctx.get("staff_groups") or {})
+        except Exception:
+            _mids = {}
+        _tsd = _ik.apply_system_time_signatures(score, _dets, rec_.get("time_printed") or {}, _mids)
         if _tsd:
             score.time_sig_known = True
-            notes.append("Audiveris가 놓친 박자표를 줄 머리에서 읽어 넣었습니다: " + ", ".join(_tsd))
+            notes.append("Audiveris가 놓친 박자표를 원본(줄 머리·마디 앞)에서 읽어 넣었습니다: " + ", ".join(_tsd))
     except Exception:
         pass
     if not getattr(score, "time_sig_known", True):
@@ -356,6 +361,11 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             pass
         notes += ik.recover_dropped_notes(score, blobs, ik._gray(img, up), groups)     # [v3.90]
         notes += ik.fill_empty_measures(score, ik._gray(img, up), groups)              # [v6.50]
+        try:
+            notes += ik.fix_staff_key_disagreement(score, omr, groups, sheet)          # [v8.20] 보표마다 다른 조표
+        except Exception:
+            import traceback
+            traceback.print_exc()
         _mk = ik.fix_midline_key(score, ik._gray(img, up), groups)                     # [v6.71]
         if _mk:
             notes.append(f"줄 가운데에서 바뀐 조표를 {', '.join(map(str, _mk))}마디로 옮겼습니다")
@@ -430,6 +440,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             notes += ik.recover_articulations_by_template(score, ik._gray(img, up), groups)  # [v7.94] 놓친 악센트
             ik.snap_rest_boxes(score, ik._gray(img, up), groups)                       # [v8.10] 네모 쉼표 높이
             notes += ik.normalize_side_rests(score, groups)                            # [v8.10] 겹친 쉼표만 다른 성부
+            ik.tidy_hairpins(score, ik._gray(img, up), groups)                       # [v8.20] 겹친 쐐기·끝 늘리기
+            ik.fill_required_accidentals(score, ik._gray(img, up), groups)                                       # [v8.20] 마디 안 되돌림 임시표
             _ndw = ik.drop_dynamics_in_words(score, list(ctx.get("text_items") or []) + list(ctx.get("header_items") or []))
             _ndw += ik.drop_dynamics_in_ink_words(score, ik._gray(img, up), groups)
             if _ndw:
@@ -451,6 +463,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                     if _mm is None or (_rv.get(_mm.number) or ("",))[0] not in ("ok", "anacrusis", "time_change"):
                         _e.voice_no = _v
             notes += ik.fill_triplet_gaps(score, blobs, groups, ik._gray(img, up))  # [v7.32] 셋잇단 빠진 음·쉼표
+            notes += ik.split_two_voices_by_stems(score, ik._gray(img, up), groups)  # [v8.20] 기둥 방향 두 성부+네모 쉼표
             _srs = ik.recover_side_rests(score, omr, groups, sheet)                   # [v8.10] 다른 성부의 쉼표
             if _srs:
                 notes += _srs
@@ -496,6 +509,23 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                          + ", ".join(q["text"] for q in graces))
         try:                                                # [v8.10] find_graces가 못 찾은 작은 머리 꾸밈음(빔 묶음 등)
             notes += ik.recover_grace_notes(score, blobs, ik._gray(img, up), groups)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        # [v8.20] 제안한 뒤 다른 단계가 그 자리 음을 넣었으면 제안은 지운다(같은 머리에 주황 원이 겹쳐 뜸)
+        def _taken(q):
+            b_ = q.get("blob") or {}
+            bx = b_.get("box")
+            if not bx or q.get("kind") == "grace":
+                return False
+            cx_, cy_, il_ = (bx[0] + bx[2]) / 2.0, (bx[1] + bx[3]) / 2.0, b_.get("il") or 20.0
+            return any(e.kind == "note" and e.src_bbox and e is not q.get("element")
+                       and abs(e.src_bbox[0] + e.src_bbox[2] / 2.0 - cx_) < 0.6 * il_
+                       and abs(e.src_bbox[1] + e.src_bbox[3] / 2.0 - cy_) < 0.6 * il_
+                       for m_ in score.measures for e in m_.elements)
+        score.suggestions = [q for q in score.suggestions if not _taken(q)]
+        try:
+            notes += ik.complete_triplets_from_suggestions(score, ik._gray(img, up), groups)   # [v8.20]
         except Exception:
             import traceback
             traceback.print_exc()
