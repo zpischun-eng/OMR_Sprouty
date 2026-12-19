@@ -40,7 +40,7 @@ def _ccs(img, conn=8, *a, **k):
 
 
 EXTS = (".pdf", ".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff")
-VERIFY_VERSION = "6"                    # 비교 방법이 바뀌면 올린다(예전 items 결과를 다시 계산)
+VERIFY_VERSION = "7"                    # 비교 방법이 바뀌면 올린다(예전 items 결과를 다시 계산)
 GOOD = ("ok", "anacrusis", "time_change")
 
 # 유형(내부 키) → 보고서 문구
@@ -696,6 +696,114 @@ def _outside_music(a, staves, il):
     return out
 
 
+# [v7.96] 붉은 덩어리(원본에만 있는 잉크)가 '무슨 기호'인지 — 내부 키. 화면 이름은 IDENT_NAMES로만 바꾼다.
+IDENT_NAMES = {
+    "curve": "이음줄·붙임줄", "wavy": "물결선(떤꾸밈음)", "hairpin": "셈여림 쐐기", "line": "가로선(괄호·빔 등)",
+    "dot": "점(셈점·스타카토)", "notehead": "음표 머리", "text": "글자(글자 기호·코드·번호)",
+    "accent": "악센트", "marcato": "마르카토", "staccatissimo": "스타카티시모", "fermata": "늘임표",
+    "sharp": "올림표", "flat": "내림표", "natural": "제자리표", "trill": "트릴", "mordent": "모르덴트",
+    "turn": "턴", "breath": "숨표", "segno": "세뇨", "coda": "코다", "ped": "페달", "ped_up": "페달 뗌",
+    "tremolo1": "트레몰로", "tremolo2": "트레몰로", "tremolo3": "트레몰로", "caesura": "카이주라",
+    "rest:4": "4분쉼표", "rest:8": "8분쉼표", "rest:16": "16분쉼표", "timesig": "박자표", "tuplet3": "잇단음표 3",
+    "dyn": "셈여림", "note": "음표(머리+기둥)", "rest_bar": "온·2분쉼표", "beam": "빔", "flag": "꼬리",
+    "unknown": "모르는 기호",
+}
+
+
+def _identify_red(orig_ink, region, il, staves):
+    """원본 잉크(오선 뺀)에서 붉은 덩어리 자리의 기호를 알아본다 → (키, 닮은 정도). 모르면 ("unknown", 0).
+    차례: 음표 머리·기둥 → 쉼표 막대 → 빔 → 꼬리 → 가는 선(이음줄·물결·쐐기) → 점 → 글꼴 모양 비교 → 글자."""
+    from omr_bridge import brush
+    ink = (orig_ink & region).astype(np.uint8)
+    ys_, xs_ = np.nonzero(ink)
+    if len(xs_) < 6:
+        return "unknown", 0.0
+    ink = ink[ys_.min():ys_.max() + 1, xs_.min():xs_.max() + 1]
+    H, W = ink.shape
+    w_, h_ = W / il, H / il
+    fill = float(ink.sum()) / max(1, H * W)
+    # 세로 기둥(1.2칸 넘는 세로선)
+    vk = max(5, int(1.3 * il))                      # 머리(약 1칸)보다 긴 세로
+    vl = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, vk)))
+    thick_ = cv2.morphologyEx(vl, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(3, int(0.35 * il)), 1)))
+    vl = (vl & (1 - thick_)).astype(np.uint8)       # 가는 것만 기둥(머리·빔 덩어리는 빼고)
+    has_stem = bool(vl.any())
+    rest = (ink & (1 - vl)).astype(np.uint8)
+    n_, lab, st_, _c = cv2.connectedComponentsWithStats(rest, connectivity=8)
+    heads, bars, thin = 0, 0, 0
+    for k in range(1, n_):
+        x, y, w, h, a = st_[k]
+        if a < 6:
+            continue
+        cw, ch = w / il, h / il
+        f = a / float(max(1, w * h))
+        if 0.85 <= cw <= 1.8 and 0.55 <= ch <= 1.3 and f >= 0.5 and 1.0 <= cw / max(ch, 1e-3) <= 2.2:
+            heads += 1
+        elif cw >= 1.0 and 0.25 <= ch <= 1.6 and f >= 0.45 and (a / float(max(1, w))) / il >= 0.3:
+            bars += 1
+        elif f < 0.35 and (cw >= 1.2 or ch >= 1.2):
+            thin += 1
+    if heads and has_stem:
+        return "note", float(heads)
+    if heads:
+        return "notehead", float(heads)
+    if 0.6 <= w_ <= 2.0 and 0.2 <= h_ <= 0.85 and fill >= 0.65 and not has_stem and w_ >= 1.4 * h_:
+        return "rest_bar", round(fill, 2)
+    if bars and has_stem:
+        return "beam", float(bars)
+    if has_stem and w_ <= 1.6 and h_ >= 1.2:
+        return "flag", 0.5
+    if w_ <= 0.7 and h_ <= 0.7 and fill >= 0.45:
+        return "dot", round(fill, 2)
+    if w_ >= 1.2 and h_ <= 1.8 and not has_stem:
+        cols = ink.any(axis=0)
+        runs = [int(np.count_nonzero(np.diff(np.r_[0, ink[:, c], 0]) == 1)) for c in range(W) if cols[c]]
+        two = sum(1 for r in runs if r >= 2) / float(max(1, len(runs)))
+        top = np.array([np.argmax(ink[:, c]) for c in range(W) if cols[c]], float)
+        thick = float(ink.sum()) / max(1, cols.sum()) / il
+        if two >= 0.6 and h_ >= 0.5 and w_ >= 2.0:
+            return "hairpin", round(two, 2)
+        if len(top) > 8 and w_ >= 2.0:
+            d = np.sign(np.diff(top))
+            turns = int(np.count_nonzero(np.diff(d[d != 0]) != 0))
+            if turns >= 6 and turns / w_ >= 1.2:
+                return "wavy", round(turns / w_, 2)
+        if thick <= 0.32:
+            return ("curve" if h_ >= 0.3 else "line"), round(1 - thick, 2)
+    try:
+        tsc = brush.match_timesigs(ink > 0, il) or {}
+        if tsc:
+            k, v = max(tsc.items(), key=lambda kv: kv[1])
+            if v >= 0.82 and h_ >= 2.5:              # 박자표는 오선 높이만큼(글자 C·코드와 헷갈리지 않게)
+                return "timesig", round(v, 2)
+        sc = brush.match_templates(ink > 0, il) or {}
+        n3, _l3, st3, _c3 = cv2.connectedComponentsWithStats(ink, connectivity=8)
+        n_big = sum(1 for k in range(1, n3) if st3[k][4] >= 10)
+        if sc:
+            strict = {"tremolo1", "tremolo2", "tremolo3", "caesura", "staccatissimo", "ped", "ped_up"}
+            # 기둥이 있으면 임시표만, 조각이 셋 넘으면(여러 기호가 섞임) 셈여림만 — 아무 모양에나 맞춰 붙이지 않게
+            allow = (lambda k: k in ("sharp", "flat", "natural")) if has_stem else \
+                (lambda k: k.startswith("dyn:")) if n_big > 3 else (lambda k: True)
+            ok = {k: v for k, v in sc.items() if allow(k) and v >= (0.82 if k in strict else 0.66)}
+            if ok:
+                k, v = max(ok.items(), key=lambda kv: kv[1])
+                return ("dyn" if k.startswith("dyn:") else k), round(v, 2)
+        tx = brush.match_texts(ink > 0, il) or {}
+        if tx:
+            k, v = max(tx.items(), key=lambda kv: kv[1])
+            if v >= 0.55:
+                return "text", round(v, 2)
+        t3 = brush.find_tuplet3(ink > 0, il)
+        if t3 is not None and t3[0] >= 0.8:
+            return "tuplet3", round(t3[0], 2)
+    except Exception:
+        pass
+    n2, _l2, st2, _c2 = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    if sum(1 for k in range(1, n2) if st2[k][4] >= 4) >= 2 and 0.5 <= h_ <= 2.0 and w_ >= 0.8 and not has_stem:
+        return "text", 0.5
+    return "unknown", 0.0
+
+
 def _classify(bw, bh, miss_px, extra_px, il):
     """차이 덩어리의 유형(내부 키) — 크기·모양·양쪽 잉크 비율로."""
     w_, h_ = bw / il, bh / il
@@ -748,6 +856,10 @@ def diff_page(pd):
     merged = cv2.dilate(union, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (km, km)))
     n, lab, st, _c = _ccs(merged, 8)
     blobs = []
+    # [v7.96] 붉은 덩어리 알아보기용: 원본 잉크에서 오선(가로로 긴 줄)을 뺀 것. 덩어리 자리는 차이 픽셀을 조금 불려서
+    _kl = max(5, int(3 * il))
+    _a8 = a.astype(np.uint8)
+    a_nostaff = (_a8 - cv2.morphologyEx(_a8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (_kl, 1)))) > 0
     lab_u = lab * union                                     # 실제 차이 픽셀에만 덩어리 번호
     miss_cnt = np.bincount(lab_u[miss_m].ravel(), minlength=n)
     extra_cnt = np.bincount(lab_u[extra].ravel(), minlength=n)
@@ -787,9 +899,27 @@ def diff_page(pd):
             if sysno == line and x0 <= cx <= x1:
                 meas = num
                 break
+        bt_ = _classify(bw2, bh2, mp, ep, il)
+        ident, isc = "", ""
+        if bt_ != "moved" and mp >= 2 * ep:          # [v7.96] 붉은 덩어리 = 미인식 — 무슨 기호인지 알아본다
+            try:
+                # 차이 픽셀에 닿는 원본 잉크 조각 '전체'(차이 픽셀만 보면 기호의 일부만 남아 엉뚱한 모양이 된다)
+                pg_ = int(1.8 * il)
+                X0_, Y0_ = max(0, x - pg_), max(0, y - pg_)
+                X1_, Y1_ = min(a.shape[1], x + bw + pg_), min(a.shape[0], y + bh + pg_)
+                win_ = a_nostaff[Y0_:Y1_, X0_:X1_].astype(np.uint8)
+                seed_ = (lab_u[Y0_:Y1_, X0_:X1_] == j) & miss_m[Y0_:Y1_, X0_:X1_]
+                nn_, ll_, _s_, _c_ = cv2.connectedComponentsWithStats(win_, connectivity=8)
+                hit_ = np.unique(ll_[seed_ & (win_ > 0)])
+                reg_ = np.isin(ll_, hit_[hit_ > 0])
+                if not reg_.any():
+                    reg_ = cv2.dilate(seed_.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))) > 0
+                ident, isc = _identify_red(win_ > 0, reg_, il, pd.staves)
+            except Exception:
+                ident, isc = "unknown", 0.0
         blobs.append({"page": pd.page_no, "x": int(x), "y": int(y), "w": int(bw), "h": int(bh),
-                      "miss": mp, "extra": ep, "type": _classify(bw2, bh2, mp, ep, il),
-                      "measure": meas, "staff_dist": round(dist / il, 2)})
+                      "miss": mp, "extra": ep, "type": bt_,
+                      "measure": meas, "staff_dist": round(dist / il, 2), "ident": ident, "ident_score": isc})
     # [v7.70] '숨은 오류' 후보: 원본에만 있는 잉크(편집 악보 쪽이 절반도 안 됨)가 오선 위·가까이(1칸 안)에 있고,
     # 둘레의 오선 뺀 잉크 양이 원본과 편집 악보에서 다르면(자리만 다른 같은 기호가 아니면) — 박자는 맞아도 음표·쉼표·
     # 임시표·붙임줄·점이 빠진 마디를 찾는다(뭉게구름 6·12·13·17: Soundslice 비교로 드러남)
@@ -929,9 +1059,16 @@ def verify_file(path, out_dir, rel_name, progress=None, crops_per_file=10, timeo
                 by_type.setdefault(b["type"], []).append(b)
             quota = max(4, crops_per_file // max(1, len(pages)))
             taken, rnd = [], 0
+            # [v7.96] 미인식(붉은) 덩어리는 기호 종류마다 하나씩 먼저 — 무엇을 못 그렸는지 그림으로 보게
+            seen_id = set()
+            for b in sorted(res["blobs"], key=lambda b: -(b["miss"] + b["extra"])):
+                if b.get("ident") and b["ident"] not in seen_id and len(taken) < quota:
+                    seen_id.add(b["ident"])
+                    taken.append(b)
             while len(taken) < quota and any(len(v_) > rnd for v_ in by_type.values()):
                 for t in TYPE_ORDER:                       # 유형마다 큰 것부터 하나씩 돌아가며
-                    if len(by_type.get(t, [])) > rnd and len(taken) < quota:
+                    if len(by_type.get(t, [])) > rnd and len(taken) < quota and \
+                            not any(by_type[t][rnd] is q for q in taken):
                         taken.append(by_type[t][rnd])
                 rnd += 1
             for i, b in enumerate(taken):
@@ -1227,13 +1364,28 @@ def write_reports(out_dir, items, folder="", app_version="", total=None, timing=
                             "song_codes": " ".join(it.get("song_codes") or [])})
                 c0 = (d_.get("codes") or ["?"])[0]
                 cause_counts[c0] = cause_counts.get(c0, 0) + 1
-    bcols = ["file", "id", "page", "measure", "type", "codes", "x", "y", "w", "h", "miss", "extra", "staff_dist", "suspect", "crop"]
+    bcols = ["file", "id", "page", "measure", "type", "codes", "x", "y", "w", "h", "miss", "extra", "staff_dist", "suspect", "crop",
+             "ident", "ident_name", "ident_score"]
     with open(out_dir / "blobs.csv", "w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, fieldnames=bcols, extrasaction="ignore")
         w.writeheader()
         for it in items:
             for b in it["blobs"]:
-                w.writerow({**b, "file": it["file"], "id": it["id"]})
+                w.writerow({**b, "file": it["file"], "id": it["id"],
+                            "ident_name": IDENT_NAMES.get(b.get("ident") or "", "")})
+    # [v7.96] 미인식 기호(붉은 덩어리)만 따로 — 무슨 기호인지(알아본 것)와 모르는 것
+    red_counts = {}
+    with open(out_dir / "unrecognized.csv", "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["file", "id", "page", "measure", "ident", "ident_name", "ident_score",
+                                          "type", "x", "y", "w", "h", "miss", "extra", "suspect", "crop"],
+                           extrasaction="ignore")
+        w.writeheader()
+        for it in items:
+            for b in it["blobs"]:
+                if not b.get("ident"):
+                    continue
+                red_counts[b["ident"]] = red_counts.get(b["ident"], 0) + 1
+                w.writerow({**b, "file": it["file"], "id": it["id"], "ident_name": IDENT_NAMES.get(b["ident"], "")})
     ok_rows = [r for r in rows if r["status"] == "ok"]
     summary = {"folder": str(folder), "app_version": app_version, "verify_version": VERIFY_VERSION,
                "when": time.strftime("%Y-%m-%d %H:%M"), "files_total": total if total is not None else len(items),
@@ -1250,6 +1402,8 @@ def write_reports(out_dir, items, folder="", app_version="", total=None, timing=
                "measures_source": sum(len(it.get("source_marks") or []) for it in items),     # [v7.40] 원본 그대로
                "measures_suspect": sum(len(it.get("suspect_measures") or []) for it in items),  # [v7.70] 숨은 오류 후보
                "measures_source_beat": sum(len(it.get("source_beat") or []) for it in items),  # [v7.81] 원본 박 오류 의심
+               "unrecognized": {IDENT_NAMES.get(k, k) + f" ({k})": v
+                                for k, v in sorted(red_counts.items(), key=lambda kv: -kv[1])},   # [v7.96] 미인식 기호
                "env": _env_info()}
     try:                                                       # [v7.80] AI로 다시 읽은 마디마다 결과
         ai_rows = [dict(r, file=it["file"]) for it in items if not it.get("carried_from") for r in (it.get("ai") or [])]
@@ -1353,6 +1507,9 @@ def _write_html(out_dir, rows, items, summary):
                      "".join(f"<td>{r['n_' + t]}</td>" for t in TYPE_ORDER) + f"<td>{r['seconds']}</td></tr>")
     parts.append("</table><p class='k'>유형: " + " · ".join(
         f"<b>{t}</b> {_h.escape(TYPE_LABELS[t])}" for t in TYPE_ORDER) + "</p>")
+    if summary.get("unrecognized"):                   # [v7.96] 미인식 기호(붉은 덩어리) — unrecognized.csv
+        parts.append("<p class='k'><b>미인식 기호</b>(원본에만 있는 잉크): " + " · ".join(
+            f"{_h.escape(k)} {v}" for k, v in summary["unrecognized"].items()) + "</p>")
     for r in rows:
         if r["status"] != "ok":
             continue
@@ -1395,10 +1552,20 @@ def make_send_zip(out_dir, items, summary, per_type=70, per_file=2, max_mb=14):
             cand = cand[:half] + [rest[int(i * step)] for i in range(per_type - half)]
         for it, b in cand[:max(0, per_type - got)]:
             chosen[b["crop"]] = (it, b)
+    # [v7.96] 미인식 기호 조각: 알아본 기호 종류마다 최대 30개(모르는 기호는 60개)
+    by_id = {}
+    for it, b in pool:
+        if b.get("ident") and b["crop"] not in chosen:
+            by_id.setdefault(b["ident"], []).append((it, b))
+    for k_, lst in by_id.items():
+        lim = 60 if k_ == "unknown" else 30
+        for it, b in lst[:lim]:
+            chosen[b["crop"]] = (it, b)
     zp = out_dir / f"sprouty_verify_send_{time.strftime('%Y%m%d_%H%M')}.zip"
     budget = max_mb * 1024 * 1024
     with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
-        for name in ("summary.csv", "blobs.csv", "summary.json", "causes.csv", "runs.csv", "ai_log.csv"):
+        for name in ("summary.csv", "blobs.csv", "summary.json", "causes.csv", "runs.csv", "ai_log.csv",
+                     "unrecognized.csv"):
             if (out_dir / name).exists():
                 z.write(out_dir / name, name)
         fails = [{"file": it["file"], "error": it.get("error"), "trace": it.get("trace")}
@@ -1422,8 +1589,10 @@ def make_send_zip(out_dir, items, summary, per_type=70, per_file=2, max_mb=14):
             if used + sz > budget:
                 continue
             used += sz
-            z.write(fp, f"crops/{b['type']}/{crop}")
-            index.append({"crop": f"crops/{b['type']}/{crop}", "file": it["file"], "page": b["page"],
-                          "measure": b["measure"], "type": b["type"], "miss": b["miss"], "extra": b["extra"]})
+            sub_ = f"red_{b['ident']}" if b.get("ident") else b["type"]      # [v7.96] 미인식은 기호 종류별 폴더
+            z.write(fp, f"crops/{sub_}/{crop}")
+            index.append({"crop": f"crops/{sub_}/{crop}", "file": it["file"], "page": b["page"],
+                          "measure": b["measure"], "type": b["type"], "miss": b["miss"], "extra": b["extra"],
+                          "ident": b.get("ident") or "", "ident_name": IDENT_NAMES.get(b.get("ident") or "", "")})
         z.writestr("crops_index.json", json.dumps(index, ensure_ascii=False, indent=1))
     return zp

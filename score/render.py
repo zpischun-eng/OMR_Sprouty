@@ -61,6 +61,22 @@ def _smufl(d, glyph_char, cx, baseline_y, ss, fill=INK, anchor="mm"):
 
 
 
+def _smufl_center(d, glyph_char, cx, cy, ss, fill=INK):
+    """[v7.96] 글리프의 '잉크 상자' 가운데를 (cx, cy)에 맞춰 그린다 — 원본에서 잰 기호 가운데 자리에 똑같이.
+    anchor="mm"은 글꼴 줄 높이(위·아래 여백 포함)의 가운데라 SMuFL 기호가 위로 0.3~0.4칸 떠 보였다
+    (통일비빔밥 악센트 줄)."""
+    font = smufl.get_font(smufl.size_for_staff_space(ss))
+    if font is None:
+        return False
+    try:
+        x0, y0, x1, y1 = font.getbbox(glyph_char, anchor="ls")
+    except Exception:
+        d.text((cx, cy), glyph_char, font=font, fill=fill, anchor="mm")
+        return True
+    d.text((cx - (x0 + x1) / 2.0, cy - (y0 + y1) / 2.0), glyph_char, font=font, fill=fill, anchor="ls")
+    return True
+
+
 _FONT_KO_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                              "src", "fonts", "NanumGothic-Regular.ttf")
 
@@ -1069,7 +1085,7 @@ def _draw_mark(d, mk, X, Y, ss, F):
         d.text((X(mk["x"]), Y(mk["y"])), _MARK_TEXT[kind], font=fnt, fill=INK, anchor="mm")
         return
     if kind in ("segno", "coda"):
-        _smufl(d, _MARK_GLYPH[kind], X(mk["x"]), Y(mk["y"]), ss)
+        _smufl_center(d, _MARK_GLYPH[kind], X(mk["x"]), Y(mk["y"]), ss)   # [v7.96]
         return
     if kind in ("8va", "8vb", "15ma"):
         x1, x2, y = X(mk["x1"]), X(mk["x2"]), Y(mk["y"])
@@ -1156,7 +1172,7 @@ DYN_GLYPHS = {
 def _draw_dynamic(d, dshape, X, Y, ss):
     glyph = DYN_GLYPHS.get(dshape.key)
     if glyph and smufl.font_available():
-        _smufl(d, glyph, X(dshape.x), Y(dshape.y), ss)
+        _smufl_center(d, glyph, X(dshape.x), Y(dshape.y), ss)   # [v7.96] 원본 잉크 가운데 자리에
     else:                                   # 글꼴이 없으면 기울임 굵은 글자로 대체
         d.text((X(dshape.x), Y(dshape.y)), dshape.key, fill=INK, font=_font(ss * 1.4), anchor="mm")
 
@@ -1771,8 +1787,9 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
             cp = _TREMOLO_GLYPH.get(int(ar.get("n", 1)))
         if cp and use_font:
             # [v3.90] 숨표 글리프는 기준선이 아래쪽이라, 적어 둔 '가운데' 자리에 오도록 0.45칸 내려 그린다
-            _yo = ss * 0.45 if ar["kind"] == "breath" else 0.0
-            _smufl(d, cp, x + ar["dx"] * F, y + ar["dy"] * F + _yo, ss)
+            # [v7.96] dx·dy는 원본에서 잰 '기호 잉크 가운데'(머리 가운데 기준) — 잉크 가운데를 그 자리에 맞춘다
+            # (전에는 글꼴 줄 높이 가운데에 맞춰 0.3~0.4칸 위로 떠 '자리만 다름' 덩어리가 됐다. 숨표 0.45칸 보정도 이 때문)
+            _smufl_center(d, cp, x + ar["dx"] * F, y + ar["dy"] * F, ss)
 
     if e.dotted:
         # 점은 음표 머리 오른쪽. 머리가 줄 '위'에 있으면(줄 사이 칸이 아니면)

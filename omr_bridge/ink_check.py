@@ -2787,7 +2787,7 @@ def detect_time_signature(score, gray, staff_groups, line=None, staff_no=1, min_
             continue
         k, v = max(sc.items(), key=lambda kv: kv[1])
         if v >= min_score and (best is None or v > best[1]):
-            best = (k, v)
+            best = (k, v, xa + x0 + xx.min(), xa + x0 + xx.max())
         if best:
             break
     if best is None:
@@ -2795,6 +2795,7 @@ def detect_time_signature(score, gray, staff_groups, line=None, staff_no=1, min_
     k = best[0]
     if _sc is not None:
         _sc.append(best[1])
+        _sc.append((best[2] + best[3]) / 2.0)       # [v7.96] 원본 박자표 가운데 x(그 자리에 그리려고)
     if k == "ts:common":
         return 4, 4, "common"
     if k == "ts:cut":
@@ -2814,12 +2815,15 @@ def detect_system_time_signatures(score, gray, staff_groups):
         if not grp:
             continue
         if len(grp) > 1:
-            dets = [detect_time_signature(score, gray, staff_groups, line=line, staff_no=sn, min_score=0.80)
-                    for sn in range(1, len(grp) + 1)]
+            scs = [[] for _ in grp]
+            dets = [detect_time_signature(score, gray, staff_groups, line=line, staff_no=sn, min_score=0.80,
+                                          _sc=scs[sn - 1]) for sn in range(1, len(grp) + 1)]
             if all(d is not None for d in dets) and len({(d[0], d[1]) for d in dets}) == 1:
                 out[line] = dets[0]
+                _ts_head_x(score, line, {sn: sc_[1] for sn, sc_ in enumerate(scs, 1) if len(sc_) > 1})
             continue
-        d = detect_time_signature(score, gray, staff_groups, line=line, staff_no=1, min_score=0.82)
+        sc1 = []
+        d = detect_time_signature(score, gray, staff_groups, line=line, staff_no=1, min_score=0.82, _sc=sc1)
         if d is None:
             continue
         cap = d[0] * 4.0 / d[1]
@@ -2828,7 +2832,23 @@ def detect_system_time_signatures(score, gray, staff_groups):
                   or abs(max(list(m.quarter_sum_by_voice(cap).values()) or [0]) - cap) < 0.01)
         if ms_ and fit >= max(2, 0.6 * len(ms_)):
             out[line] = d
+            _ts_head_x(score, line, {1: sc1[1]} if len(sc1) > 1 else {})
     return out
+
+
+def _ts_head_x(score, line, xs):
+    """[v7.96] 줄 머리 박자표의 원본 가운데 x를 기록(score.header_x[줄][보표]["time"]) — 그 자리에 그린다.
+    Audiveris가 박자표를 읽었으면 이미 있으니 덮지 않는다."""
+    if not xs:
+        return
+    hx = getattr(score, "header_x", None)
+    if hx is None:
+        hx = {}
+        score.header_x = hx
+    for sn, x in xs.items():
+        d = hx.setdefault(line, {}).setdefault(sn, {})
+        if d.get("time") is None:
+            d["time"] = float(x)
 
 
 def apply_system_time_signatures(score, dets, printed=None):
