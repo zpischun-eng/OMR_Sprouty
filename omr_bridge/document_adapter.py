@@ -295,6 +295,20 @@ def attach_pdf_text(ctx, pdf_meta, pdf_page_warnings):
                 # 텍스트). 겹친 글자가 그 셈여림 자체(p, mf …)면 진짜 셈여림이므로 남긴다.
                 spelled = "".join(c[4] for c in sorted(over, key=lambda c: c[2])).strip().lower()
                 hit = bool(over) and spelled != dyn["key"]
+                if over and not hit:
+                    # [v8.10] 그 글자가 더 긴 낱말의 일부면(바로 옆에 붙은 글자가 있음) 셈여림이 아니다 —
+                    # 'a tempo'의 'mp'(오 내 사랑 18마디). 띄어 쓴 'pp a tempo'의 pp는 남는다.
+                    ox0, ox1 = min(c[2] for c in over), max(c[3] for c in over)
+                    oy0, oy1 = min(c[0] for c in over), max(c[1] for c in over)
+                    hh = max(1.0, oy1 - oy0)
+                    for c in chars:
+                        if c in over or not (c[4] or "").strip().isalpha():
+                            continue
+                        if min(oy1, c[1]) - max(oy0, c[0]) < 0.4 * hh:
+                            continue
+                        if 0 <= ox0 - c[3] < 0.25 * hh or 0 <= c[2] - ox1 < 0.25 * hh:
+                            hit = True
+                            break
                 if hit:
                     dropped += 1
                 else:

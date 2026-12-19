@@ -399,6 +399,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             notes.append(f"음표 꼬리를 잘못 읽은 이음줄 {_nfl}개를 뺐습니다")
         ik.refresh_unexplained(score)                                                  # [v7.41] 쓴 머리 빼고 다시 셈
         _col = ik.collapse_split_voices(score, groups)                                 # [v7.41] 쪼개진 성부 모으기
+        ik.split_far_chord_groups(score, groups)                                     # [v8.10] 떨어진 화음 번호
+        notes += ik.fix_unbeamed_quarters(score, ik._gray(img, up), groups)        # [v8.10] 놓친 빔
         notes += ik.fix_durations_by_ink(score, ik._gray(img, up), groups, blobs)   # [v3.62] 머리 속·점 수·꼬리로 길이 확인
         _mv = ik.fix_multivoice_flags(score, ik._gray(img, up), groups)              # [v7.43] 두 성부 마디 꼬리 수
         _rmv = ik.recover_multivoice_heads(score, blobs, ik._gray(img, up), groups)
@@ -424,8 +426,15 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         notes += ik.recover_rests(score, ik._gray(img, up), groups)           # [v4.00] 읽히지 않은 쉼표
         try:
             notes += ik.recover_omr_rests(score, omr, groups, sheet)                   # [v7.92] 찾고도 버린 쉼표(.omr)
-            notes += ik.recover_omr_events(score, omr, groups, sheet)                  # [v7.93] 찾고도 버린 음표·쉼표
+            notes += ik.recover_omr_events(score, omr, groups, sheet, ik._gray(img, up))                  # [v7.93] 찾고도 버린 음표·쉼표
             notes += ik.recover_articulations_by_template(score, ik._gray(img, up), groups)  # [v7.94] 놓친 악센트
+            ik.snap_rest_boxes(score, ik._gray(img, up), groups)                       # [v8.10] 네모 쉼표 높이
+            notes += ik.normalize_side_rests(score, groups)                            # [v8.10] 겹친 쉼표만 다른 성부
+            _ndw = ik.drop_dynamics_in_words(score, list(ctx.get("text_items") or []) + list(ctx.get("header_items") or []))
+            _ndw += ik.drop_dynamics_in_ink_words(score, ik._gray(img, up), groups)
+            if _ndw:
+                notes.append(f"글자(예: a tempo) 속 글자를 셈여림으로 읽은 {_ndw}곳을 지웠습니다")
+            notes += ik.swap_rest_for_hidden_note(score, blobs, ik._gray(img, up), groups)  # [v8.10] 쉼표가 채운 자리
         except Exception:
             import traceback
             traceback.print_exc()
@@ -442,6 +451,10 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                     if _mm is None or (_rv.get(_mm.number) or ("",))[0] not in ("ok", "anacrusis", "time_change"):
                         _e.voice_no = _v
             notes += ik.fill_triplet_gaps(score, blobs, groups, ik._gray(img, up))  # [v7.32] 셋잇단 빠진 음·쉼표
+            _srs = ik.recover_side_rests(score, omr, groups, sheet)                   # [v8.10] 다른 성부의 쉼표
+            if _srs:
+                notes += _srs
+                ik.snap_rest_boxes(score, ik._gray(img, up), groups)
             if ik.promote_heads_under_lyrics(score, blobs, ik._gray(img, up), groups):   # [v7.22] 가사와 겹친 머리
                 notes += ik.recover_dropped_notes(score, blobs, ik._gray(img, up), groups)
         except Exception:
@@ -481,6 +494,11 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         if graces:
             notes.append(f"앞꾸밈음 {len(graces)}개를 찾아 넣었습니다(잘못 들어간 것은 선택 후 삭제): "
                          + ", ".join(q["text"] for q in graces))
+        try:                                                # [v8.10] find_graces가 못 찾은 작은 머리 꾸밈음(빔 묶음 등)
+            notes += ik.recover_grace_notes(score, blobs, ik._gray(img, up), groups)
+        except Exception:
+            import traceback
+            traceback.print_exc()
         rest = [q for q in score.suggestions if q.get("kind") != "grace"]
         if rest:
             notes.append(f"인식되지 않은 음표 {len(rest)}개를 찾아 주황색 '제안 음표'로 표시했습니다 — "
@@ -489,6 +507,14 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             _ys = ik.auto_sigimsae(score, ik._gray(img, up), groups, blobs)
             if _ys:
                 notes.append(f"국악 시김새 요성(떠는 소리, 물결선) {_ys}개를 원본 모양 그대로 넣었습니다")
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        try:                                                # [v8.10] 음 사이 물결선(국악 악보는 시김새가 맡음)
+            if not (getattr(score, "_gugak_boxes", None) or getattr(score, "janggu_boxes", None)):
+                _nwv = ik.recover_wavy_glissandos(score, ik._gray(img, up), groups)
+                if _nwv:
+                    notes.append(f"음 사이의 물결선 {_nwv}개를 물결 글리산도로 넣었습니다")
         except Exception:
             import traceback
             traceback.print_exc()

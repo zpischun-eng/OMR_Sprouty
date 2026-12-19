@@ -844,7 +844,7 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                              "y2": (pd["y2"] * sy) if pd.get("y2") is not None else None})
     for gl in (getattr(score, "glissandos", None) or []):     # [v2.90]
         layout.marks.append({"kind": "gliss", "x1": gl["x1"] * sx, "y1": gl["y1"] * sy,
-                             "x2": gl["x2"] * sx, "y2": gl["y2"] * sy})
+                             "x2": gl["x2"] * sx, "y2": gl["y2"] * sy, "wavy": bool(gl.get("wavy"))})
     for hp in getattr(score, "hairpins", []):                  # [v2.90] 글자 셈여림(cresc. 등)은 글자로
         if getattr(hp, "text", None):
             layout.marks.append({"kind": "text", "text": hp.text, "x": hp.tx * sx, "y": hp.ty * sy})
@@ -920,7 +920,8 @@ def _assign_voice_stems(glyphs, by_staff_no, sy):
                         continue
                     nat = {1: -0.75, 2: -0.25}.get(g.element.duration_base, 0.0)
                     k = round(((bb[1] + bb[3] / 2.0) * sy - mid) / space - nat)
-                    if abs(k) >= 2:
+                    # [v8.10] 제1원칙 — 네모 쉼표(온·2분)는 원본에서 한 칸이라도 옮겨 있으면 그 자리에(오 내 사랑 5마디 아래 2분쉼표)
+                    if abs(k) >= (1 if g.element.duration_base in (1, 2) else 2):
                         g.rest_dy = max(-6, min(6, k)) * space
                         g.y = mid + g.rest_dy
             continue

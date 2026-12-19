@@ -18,6 +18,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 
 import cv2
+import os
 import numpy as np
 
 
@@ -4963,7 +4964,7 @@ _OMR_ARTIC = {"ACCENT": "accent", "TENUTO": "tenuto", "STACCATO": "staccato", "S
               "STACCATISSIMO": "staccatissimo"}
 
 
-def recover_omr_events(score, omr_path, staff_groups, sheet=None):
+def recover_omr_events(score, omr_path, staff_groups, sheet=None, gray=None):
     """[v7.93] Audiveris가 찾아 놓고(.omr에 머리·기둥·꼬리·쉼표·셈점이 있음) 내보내지 않은 음표와 쉼표를 함께 넣는다.
     박자를 잘못 알고 넘친다며 버린 경우(통일비빔밥 19·23·25마디 — 23마디는 점4분쉼표+4분+8분, 25마디는 악센트 4분 셋).
     길이: 검은 머리+기둥=4분, 꼬리 1·2개=8·16분, 빔 줄 수, 빈 머리+기둥=2분, 빈 머리=온, 오른쪽 셈점은 점.
@@ -5013,24 +5014,52 @@ def recover_omr_events(score, omr_path, staff_groups, sheet=None):
             if not mine or any(not e.src_bbox for e in mine):
                 continue
             xs = sorted({e.src_bbox[0] for e in mine})
+
+            def vsum(es):
+                t, seen = 0.0, set()
+                for e in es:
+                    if e.kind == "note" and e.chord_group != -1:
+                        if e.chord_group in seen:
+                            continue
+                        seen.add(e.chord_group)
+                    t += e.quarter_length()
+                return t
+            multi = False
             if len({e.voice_no for e in mine}) > 1:
                 slots = {}
                 for e in mine:
                     slots.setdefault(e.chord_group if (e.kind == "note" and e.chord_group != -1) else id(e), e)
                 sx = sorted(q.src_bbox[0] for q in slots.values())
-                if any(b_ - a_ < 0.8 * il for a_, b_ in zip(sx, sx[1:])):
-                    continue                       # 진짜 여러 성부 — 건드리지 않음
-            v = min(e.voice_no for e in mine)
-            have = 0.0
-            seen = set()
-            for e in mine:
-                if e.kind == "note" and e.chord_group != -1:
-                    if e.chord_group in seen:
-                        continue
-                    seen.add(e.chord_group)
-                have += e.quarter_length()
+                multi = any(b_ - a_ < 0.8 * il for a_, b_ in zip(sx, sx[1:])) or vsum(mine) > cap + 0.01
+            if multi:
+                # [v8.10] 진짜 여러 성부: 모자란 성부가 꼭 하나이고 나머지는 꽉 찼을 때 그 성부에만 넣는다
+                # (오 내 사랑 9마디: 위 성부 8분쉼표·8분 셋·4분 뒤 점8분+16분이 빠짐, 아래 성부 2분음표+2분쉼표는 꽉 참)
+                sums = {vv: vsum([e for e in mine if e.voice_no == vv]) for vv in {e.voice_no for e in mine}}
+                unders = [vv for vv, t in sums.items() if t < cap - 0.24]
+                if len(unders) != 1 or any(t > cap + 0.01 for t in sums.values()):
+                    v, have = min(sums), cap          # 성부별로는 못 맞춤 — 아래 '겹친 쉼표' 방법만 해 본다
+                else:
+                    v = unders[0]
+                    have = sums[v]
+            else:
+                v = min(e.voice_no for e in mine)
+                have = vsum(mine)
+            # [v8.10] 다른 음과 같은 자리(세로로 겹침)에 있는 쉼표는 다른 성부의 쉼표일 수 있다 — 그 쉼표를 빼고 나머지를
+            # 한 줄로 이었을 때 맞으면 쉼표만 다른 성부로 보낸다(오 내 사랑 5마디: 아래 2분쉼표가 위 성부 G·F 뒤에 붙어 읽힘)
+            coll_r = [r for r in mine if r.kind == "rest" and any(
+                q.kind == "note" and abs(q.src_bbox[0] - r.src_bbox[0]) < 0.8 * il for q in mine)]
+            line_e = [e for e in mine if not any(e is r for r in coll_r)]
+            alt = None
+            if multi and coll_r:
+                lx = sorted({(e.chord_group if (e.kind == "note" and e.chord_group != -1) else id(e)): e.src_bbox[0]
+                             for e in line_e}.values())
+                if not any(b_ - a_ < 0.8 * il for a_, b_ in zip(lx, lx[1:])):
+                    v_main = min((e.voice_no for e in line_e if e.kind == "note"), default=v)
+                    v_side = next((r.voice_no for r in coll_r if r.voice_no != v_main), None) \
+                        or next(vv for vv in range(1, 9) if vv != v_main)
+                    alt = (v_main, v_side, cap - vsum(line_e))
             need = cap - have
-            if need < 0.24:
+            if need < 0.24 and (alt is None or alt[2] < 0.24):
                 continue
             occ = [(e.src_bbox[0] - 0.3 * il, e.src_bbox[0] + e.src_bbox[2] + 0.3 * il) for e in mine]
 
@@ -5079,8 +5108,18 @@ def recover_omr_events(score, omr_path, staff_groups, sheet=None):
                 elif void:
                     base = 2 if stem else 1
                 elif stem is None:
-                    bad_head = True             # 기둥 없는 검은 머리 — 길이를 모름
-                    break
+                    # [v8.10] .omr에 기둥이 없으면 원본 잉크에서 기둥·빔·꼬리를 본다(오 내 사랑 9·10마디 점8분+16분)
+                    pr = _ink_stem_probe(gray, (x0, y0, x1 - x0, y1 - y0), il, sn) if gray is not None else None
+                    if pr is None:
+                        bad_head = True         # 기둥 없는 검은 머리 — 길이를 모름
+                        break
+                    _pup = pr.stem_dir_img == "up"
+                    _nbm = _beam_lines_near(gray, pr.src_stem[0], pr.src_stem[1] if _pup else pr.src_stem[2], _pup, il) \
+                        if _beam_reaches_stem(gray, pr.src_stem[0], pr.src_stem[1] if _pup else pr.src_stem[2], _pup, il) is not None else 0
+                    nfl = max(_flag_strokes(gray, pr, il) or 0, _beam_at_stem(gray, pr, il) or 0, _nbm)
+                    base = min(64, 4 * (2 ** int(nfl)))
+                    psx, psy0, psy1 = pr.src_stem
+                    stem = (psx, psy0, 1.0, psy1 - psy0)
                 else:
                     base = 4
                     sx_, sy_, sw_, sh_ = stem
@@ -5092,6 +5131,17 @@ def recover_omr_events(score, omr_path, staff_groups, sheet=None):
                              and by_ + bh_ > sy_ - 0.3 * il)
                     if nb:
                         base = max(base, {1: 8, 2: 16}.get(nb, 32))
+                    elif base == 4 and gray is not None:
+                        # [v8.10] .omr에 빔이 없으면 잉크로(Audiveris가 빔을 놓친 악보)
+                        from score.model import Element as _El
+                        pr = _El(kind="note", duration_base=4, dotted=False, src_bbox=(x0, y0, x1 - x0, y1 - y0),
+                                 src_x=x0, staff_no=sn)
+                        pr.src_stem = (sx_, sy_, sy_ + sh_)
+                        if _beam_reaches_stem(gray, sx_, sy_ if (sy_ + sh_ / 2.0) < (y0 + y1) / 2.0 else sy_ + sh_,
+                                              (sy_ + sh_ / 2.0) < (y0 + y1) / 2.0, il) is not None:
+                            _up = (sy_ + sh_ / 2.0) < (y0 + y1) / 2.0
+                            base = min(64, 4 * (2 ** int(max(_beam_at_stem(gray, pr, il) or 0,
+                                                              _beam_lines_near(gray, sx_, sy_ if _up else sy_ + sh_, _up, il)))))
                 dot = any(dotted_at(h_[0], h_[2], h_[1], h_[3]) for h_ in ch)
                 head_c.append({"kind": "note", "x": x0, "heads": ch, "base": base, "dot": dot, "stem": stem})
             if bad_head:
@@ -5101,16 +5151,30 @@ def recover_omr_events(score, omr_path, staff_groups, sheet=None):
                 return 4.0 / c["base"] * (1.5 if c["dot"] else 1.0)
             pick = None
             for cand in (head_c + rest_c, head_c, rest_c):
-                if cand and abs(sum(ql(c) for c in cand) - need) < 1e-6:
+                if need >= 0.24 and cand and abs(sum(ql(c) for c in cand) - need) < 1e-6:
                     pick = cand
                     break
+            reassign = None
+            if pick is None and alt is not None:
+                for cand in (head_c + rest_c, head_c, rest_c):
+                    if cand and abs(sum(ql(c) for c in cand) - alt[2]) < 1e-6:
+                        pick = cand
+                        v = alt[0]
+                        reassign = alt
+                        break
             if pick is None:
                 continue
             cl = staff_clefs.get(m.system) or []
             clef0 = cl[sn - 1] if sn - 1 < len(cl) else ("F" if sn >= 2 else "G")
             saved_v = [(e, e.voice_no) for e in mine]
-            for e in mine:
-                e.voice_no = v
+            if reassign:
+                for e in line_e:
+                    e.voice_no = reassign[0]
+                for r in coll_r:
+                    r.voice_no = reassign[1]
+            elif not multi:
+                for e in mine:
+                    e.voice_no = v
             added = []
             for c in sorted(pick, key=lambda c: c["x"]):
                 if c["kind"] == "rest":
@@ -5146,7 +5210,7 @@ def recover_omr_events(score, omr_path, staff_groups, sheet=None):
                     added.append(el)
             st2 = ed.measure_status(m, cap)
             sum2 = m.quarter_sum_by_voice(cap).get((sn, v), 0.0)
-            if abs(sum2 - cap) < 1e-6:
+            if abs(sum2 - cap) < 1e-6 and (not reassign or st2 == "ok"):
                 m.elements.sort(key=lambda e: (e.src_x if e.src_x is not None else 0))
                 done.append(f"{m.number}마디 {sn}번째 보표")
                 # [v7.94] 악센트 등은 세로로 가장 가까운 머리(두 보표 모두 중에서)의 것 — 위 보표 음 아래에 붙던
@@ -7851,3 +7915,815 @@ def fix_under_dots(score, gray, staff_groups, text_items=()):
             e.dotted, e.duration_base, e.in_triplet = d, b, t
             e.chord_group = cg
     return out
+
+
+def fix_unbeamed_quarters(score, gray, staff_groups):
+    """[v8.10] Audiveris가 빔을 못 찾아(.omr에 BEAM 없음) 4분음표로 읽은 음을 원본 잉크로 고친다.
+    기둥 끝에 굵은 띠(빔)가 0.25~1.0칸 이어지고, 그 띠가 이웃 음의 기둥 쪽으로 향하면(또는 짧은 갈고리 빔) 빔 줄 수만큼
+    8·16·32분으로 바꾼다(오 내 사랑 5·9~11마디: 점8분+16분, 8분 셋 묶음을 4분으로 읽어 음이 빠짐).
+    화음은 함께 바꾸고, 꾸밈음·빈 머리·이미 꼬리/빔이 있는 음은 건드리지 않는다. 바뀐 마디는 뒤의 되살리기 단계가 채운다."""
+    changed = []
+    if gray is None:
+        return []
+    for m in sorted(score.measures, key=lambda q: q.number):
+        grp = (staff_groups or {}).get(m.system) or []
+        hit = False
+        done_cg = set()
+        for e in m.elements:
+            if e.kind != "note" or e.is_grace or e.duration_base != 4 or not e.src_bbox \
+                    or not getattr(e, "src_stem", None) or e.staff_no - 1 >= len(grp):
+                continue
+            cg = getattr(e, "chord_group", -1)
+            if cg not in (-1, None) and cg in done_cg:
+                continue
+            ys = grp[e.staff_no - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            sx, sy0, sy1 = e.src_stem
+            if sy1 - sy0 < 2.0 * il:
+                continue
+            nb = _beam_at_stem(gray, e, il) or 0
+            if nb < 1:
+                continue
+            # 띠 따라가기: 기둥 끝에서 옆으로 굵은 잉크 띠를 따라가 1.2칸 이상 이어지고, 그 끝에 다른 기둥(머리 쪽으로
+            # 1.5칸 이상 내려가는 세로 잉크)이 있으면 빔이다. 이음줄(가늘다)·글자(끝에 기둥 없음)는 걸러진다.
+            up = (e.src_bbox[1] + e.src_bbox[3] / 2.0) > (sy0 + sy1) / 2.0
+            ty = sy0 if up else sy1
+            ok = _beam_reaches_stem(gray, sx, ty, up, il)
+            if ok is None:
+                continue
+            # 빔 구간 안에 다른 성부 음이 끼어 있으면(두 성부가 엇갈린 빔) 어느 성부의 빔인지 몰라 건드리지 않는다
+            lo_, hi_ = min(sx, ok) - 0.3 * il, max(sx, ok) + 0.3 * il
+            if any(q.kind == "note" and q.staff_no == e.staff_no and q.voice_no != e.voice_no and q.src_bbox
+                   and lo_ <= q.src_bbox[0] + q.src_bbox[2] / 2.0 <= hi_ for q in m.elements):
+                continue
+            # (줄 수는 기둥 끝 바깥 1칸까지 이어진 띠로만 센다 — 바로 옆만 보면 빔에 붙은 코드 글자 획도 줄로 셌다)
+            base = min(64, 4 * (2 ** int(nb)))
+            grp_e = [q for q in m.elements if cg not in (-1, None) and getattr(q, "chord_group", -1) == cg
+                     and q.src_bbox and abs(q.src_bbox[0] - e.src_bbox[0]) < 0.8 * il] or [e]
+            # 빔 건너편 끝 기둥의 음도 함께(한쪽만 고치면 박자가 우연히 맞아 빠진 음이 숨는다 — 코드 글자가 빔에 붙은 마디)
+            partners = [q for q in m.elements if q.kind == "note" and not q.is_grace and getattr(q, "src_stem", None)
+                        and q.staff_no == e.staff_no and abs(q.src_stem[0] - ok) <= 0.5 * il
+                        and not any(q is r for r in grp_e)]
+            for q in partners:
+                if q.duration_base == 4:
+                    qn = max(1, _beam_at_stem(gray, q, il) or 0)
+                    q.duration_base = min(64, 4 * (2 ** int(qn)))
+                    q.ink_beam_fixed = True
+            for q in grp_e:
+                q.duration_base = base
+                q.ink_beam_fixed = True
+            # 빔 묶음 번호: 이미 묶인 쪽 번호를 이어 쓰고, 없으면 새 번호(셋잇단 등 뒤 단계가 꼬리로 그리지 않게)
+            bgs = [q.beam_group for q in grp_e + partners if q.beam_group not in (-1, None)]
+            if bgs:
+                bg = bgs[0]
+            else:
+                bg = max([q.beam_group for mm in score.measures for q in mm.elements
+                          if q.beam_group is not None] + [0]) + 1
+            for q in grp_e + partners:
+                if q.beam_group in (-1, None):
+                    q.beam_group = bg
+            if cg not in (-1, None):
+                done_cg.add(cg)
+            hit = True
+        if hit:
+            changed.append(m.number)
+    return ["빔을 놓쳐 4분음표로 읽은 음의 길이를 원본 빔 줄 수로 고쳤습니다: "
+            + ", ".join(f"{n}마디" for n in changed)] if changed else []
+
+
+def _beam_reaches_stem(gray, sx, ty, up, il):
+    """[v8.10] (sx, ty) 기둥 끝에서 왼쪽·오른쪽으로 굵은 띠(빔)를 따라가 다른 기둥에 닿는지 — 닿으면 그 기둥 x, 아니면 None."""
+    H, W = gray.shape[:2]
+    for side in (-1, 1):
+        y = ty + (0.25 * il if up else -0.25 * il)
+        x = int(sx + side * 0.3 * il)
+        last = None
+        miss = 0
+        while 0 < x < W - 1 and abs(x - sx) < 12 * il:
+            y0_, y1_ = int(max(0, y - 0.7 * il)), int(min(H, y + 0.7 * il))
+            col = gray[y0_:y1_, x] < 140
+            # 굵은 토막(빔 한 줄 ≈ 0.4~0.6칸)만 — 이음줄은 0.2칸 남짓이라 걸리지 않는다. 기준 y에 가장 가까운 토막을 따른다.
+            runs, n0 = [], None
+            for i, v in enumerate(list(col) + [False]):
+                if v and n0 is None:
+                    n0 = i
+                elif not v and n0 is not None:
+                    if i - n0 >= 0.3 * il:
+                        runs.append((n0, i))
+                    n0 = None
+            if runs:
+                r0, r1 = min(runs, key=lambda r: abs(y0_ + (r[0] + r[1]) / 2.0 - y))
+                y = y0_ + (r0 + r1) / 2.0
+                last = (x, y)
+                miss = 0
+            else:
+                miss += 1
+                if miss > 2:
+                    break
+            x += side
+        if last is None or abs(last[0] - sx) < 1.2 * il:
+            continue
+        ex, ey = last
+        # 끝 기둥: 띠 끝 근처 열에서 머리 쪽으로 1.5칸 이상 이어지는 세로 잉크
+        for cx in range(int(ex) - 2 * side, int(ex) + side, side or 1):
+            if not (1 <= cx < W - 1):
+                continue
+            yy = int(ey + (0.4 * il if up else -0.4 * il))
+            n = 0
+            while 0 <= yy < H and (gray[yy, cx - 1:cx + 2] < 140).any():
+                yy += 1 if up else -1
+                n += 1
+            if n >= 1.5 * il:
+                return float(cx)              # 끝 기둥의 x(참으로 쓰인다)
+    return None
+
+
+def split_far_chord_groups(score, staff_groups):
+    """[v8.10] 같은 화음 번호인데 가로로 멀리(1.8칸 넘게 — 2도 화음의 비낀 머리보다 멀리) 떨어진 음은 화음이 아니다 — 번호를 x 묶음별로 다시 매긴다.
+    (오 내 사랑 10마디: 첫 8분 F와 악센트 4분 G가 같은 번호라 G가 박자 합에서 빠졌다.) 혼자 남은 음은 -1."""
+    n = 0
+    top = max([q.chord_group for mm in score.measures for q in mm.elements if q.chord_group is not None] + [0]) + 1
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        by = {}
+        for e in m.elements:
+            if e.kind == "note" and e.chord_group not in (-1, None) and e.src_bbox:
+                by.setdefault(e.chord_group, []).append(e)
+        for cg, mem in by.items():
+            if len(mem) < 2:
+                continue
+            sn = mem[0].staff_no
+            il = ((grp[sn - 1][4] - grp[sn - 1][0]) / 4.0) if sn - 1 < len(grp) else 20.0
+            mem.sort(key=lambda e: e.src_bbox[0])
+            clusters = [[mem[0]]]
+            for e in mem[1:]:
+                if e.src_bbox[0] - clusters[-1][-1].src_bbox[0] > 1.8 * il:   # 2도 화음은 머리가 옆으로 비껴 있다
+                    clusters.append([e])
+                else:
+                    clusters[-1].append(e)
+            if len(clusters) < 2:
+                continue
+            n += 1
+            for i, cl in enumerate(clusters):
+                for e in cl:
+                    e.src_x = int(min(q.src_bbox[0] for q in cl))
+                if len(cl) == 1:
+                    cl[0].chord_group = -1
+                elif i > 0:
+                    for e in cl:
+                        e.chord_group = top
+                    top += 1
+    return n
+
+
+def _ink_stem_probe(gray, box, il, sn=1):
+    """[v8.10] 머리 상자(x, y, w, h)의 기둥을 원본 잉크에서 찾아 src_stem을 단 임시 음표를 돌려준다(없으면 None).
+    길이 판정(_beam_at_stem·_flag_strokes)에 쓴다."""
+    from score.model import Element
+    x0, y0, w, h = box
+    x1, y1 = x0 + w, y0 + h
+    stem = _stem_dir(gray, (x0, y0, x1, y1), il)
+    if stem is None:
+        return None
+    H, W = gray.shape[:2]
+    best = None
+    cols = range(int(x1) - 5, int(x1) + 3) if stem == "up" else range(int(x0) - 3, int(x0) + 6)
+    for c in cols:
+        if not (0 <= c < W):
+            continue
+        y = int(y0) if stem == "up" else int(y1)
+        dy_ = -1 if stem == "up" else 1
+        n = 0
+        while 0 <= y < H and (gray[y, max(0, c - 1):c + 2] < 140).any():
+            y += dy_
+            n += 1
+        if best is None or n > best[1]:
+            best = (c, n, y)
+    if best is None or best[1] < 1.8 * il:
+        return None
+    sx, _n, tip = best
+    cy = (y0 + y1) / 2.0
+    probe = Element(kind="note", duration_base=4, dotted=False, src_bbox=(x0, y0, w, h), src_x=x0, staff_no=sn)
+    probe.src_stem = (float(sx), float(min(tip, cy)), float(max(tip, cy)))
+    probe.stem_dir_img = stem
+    return probe
+
+
+def _beam_lines_near(gray, sx, ty, up, il):
+    """[v8.10] 기둥 끝(sx, ty) 바로 옆(0.3~0.6칸) 세로줄에서 굵은 띠(빔·갈고리 빔) 줄 수를 센다(양쪽 중 큰 값).
+    짧은 갈고리 빔(0.6칸 남짓)도 잡는다 — 점8분+16분의 16분 쪽."""
+    H, W = gray.shape[:2]
+    ya, yb = (int(ty - 0.3 * il), int(ty + 2.2 * il)) if up else (int(ty - 2.2 * il), int(ty + 0.3 * il))
+    ya, yb = max(0, ya), min(H, yb)
+    best = 0
+    for side in (-1, 1):
+        for f in (0.3, 0.45, 0.6):
+            x = int(round(sx + side * f * il))
+            if not (1 <= x < W - 1):
+                continue
+            col = (gray[ya:yb, x - 1:x + 2] < 140).all(axis=1)
+            runs, n0 = 0, None
+            for i, v in enumerate(list(col) + [False]):
+                if v and n0 is None:
+                    n0 = i
+                elif not v and n0 is not None:
+                    if 0.28 * il <= i - n0 <= 0.9 * il:
+                        runs += 1
+                    n0 = None
+            # 띠는 기둥 끝에서 시작해 차례로 붙어 있어야 한다 — 3줄 넘으면 다른 것(글자 등)
+            if runs <= 3:
+                best = max(best, runs)
+    return best
+
+
+def snap_rest_boxes(score, gray, staff_groups):
+    """[v8.10] 온·2분쉼표(네모 쉼표)의 원본 상자를 잉크에 맞춘다. Audiveris가 넘긴 높이가 실제 그림과 한 칸 넘게
+    어긋난 경우가 있어(오 내 사랑 10마디 아래 성부 온쉼표: .omr 1472 ↔ 원본 1497) 그리면 엉뚱한 높이에 놓였다.
+    같은 가로 자리에서 위아래 2.5칸 안의 꽉 찬 네모(높이 0.35~0.75칸, 폭의 80% 이상 검정)를 찾아 가장 가까운 것으로."""
+    n = 0
+    if gray is None:
+        return 0
+    H, W = gray.shape[:2]
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        for e in m.elements:
+            if e.kind != "rest" or e.duration_base not in (1, 2) or not e.src_bbox or e.staff_no - 1 >= len(grp):
+                continue
+            ys = grp[e.staff_no - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            x, y, w, h = e.src_bbox
+            x0, x1 = int(x + 0.15 * w), int(x + 0.85 * w)
+            if x1 - x0 < 3 or x0 < 0 or x1 > W:
+                continue
+            cy = y + h / 2.0
+            ya, yb = max(0, int(cy - 2.5 * il)), min(H, int(cy + 2.5 * il))
+            rows = (gray[ya:yb, x0:x1] < 140).mean(axis=1) >= 0.8
+            # 오선 줄(가는 줄)도 꽉 찬 줄이라 섞이지만 높이 조건으로 거른다
+            runs, n0 = [], None
+            for i, v in enumerate(list(rows) + [False]):
+                if v and n0 is None:
+                    n0 = i
+                elif not v and n0 is not None:
+                    if 0.35 * il <= i - n0 <= 0.75 * il:
+                        runs.append((ya + n0, ya + i))
+                    n0 = None
+            if not runs:
+                continue
+            r0, r1 = min(runs, key=lambda r: abs((r[0] + r[1]) / 2.0 - cy))
+            if abs((r0 + r1) / 2.0 - cy) > 0.3 * il:
+                e.src_bbox = (x, int(r0), w, int(r1 - r0))
+                n += 1
+    return n
+
+
+def swap_rest_for_hidden_note(score, blobs, gray, staff_groups):
+    """[v8.10] 한 성부 마디에서 쉼표 바로 위(또는 아래, 같은 박 자리)에 인식 안 된 음표 머리(+기둥)가 있고, 그 음의 길이가
+    쉼표 길이와 같으면 — 그 자리의 위 성부 음을 Audiveris가 놓치고 아래 성부 쉼표를 대신 넣은 것이다
+    (오 내 사랑 6마디: B♭ 2분음표가 .omr에 없고 그 밑의 2분쉼표가 박자를 채움). 음을 넣고 쉼표는 새 성부로 옮긴다.
+    머리는 원본 잉크(빈 머리+기둥=2분, 검은 머리+기둥=4분+꼬리·빔 수)로 판정한다."""
+    from score.model import Element, _alter_map
+    from score import editing as ed
+    if gray is None or not blobs:
+        return []
+    done = []
+    staff_clefs = getattr(score, "staff_clefs", None) or {}
+    for m in sorted(score.measures, key=lambda q: q.number):
+        grp = (staff_groups or {}).get(m.system) or []
+        cap = ed._capacity_of(score, m)
+        if ed.measure_status(m, cap) != "ok":
+            continue
+        for r in [e for e in m.elements if e.kind == "rest" and e.src_bbox and e.staff_no - 1 < len(grp)]:
+            sn = r.staff_no
+            mine = [e for e in m.elements if e.staff_no == sn]
+            if len({e.voice_no for e in mine}) != 1:
+                continue
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            rx, ry = r.src_bbox[0] + r.src_bbox[2] / 2.0, r.src_bbox[1] + r.src_bbox[3] / 2.0
+            # 후보: 인식 안 된 머리 덩어리 + 같은 곡에서 인식된 머리 그림(빈 머리·검은 머리)을 본보기로 쉼표 위아래를 훑기
+            # (기울어진 굵은 빈 머리는 _is_head_ink의 테두리 기준을 못 넘는다 — 오 내 사랑 6마디)
+            cands = list(blobs) + _template_heads(score, gray, staff_groups, m.system, sn, ys, il, rx, ry)
+            for b in cands:
+                if b.get("kind") != "head" or b.get("staff_no") != sn or b.get("line") not in (None, m.system):
+                    continue
+                x0, y0, x1, y1 = b["box"]
+                hx, hy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+                if not (bd_ok(m, hx) and abs(hx - rx) < 1.0 * il and abs(hy - ry) >= 1.2 * il):
+                    continue
+                if any(e.src_bbox and abs(e.src_bbox[0] + e.src_bbox[2] / 2.0 - hx) < 0.6 * il
+                       and abs(e.src_bbox[1] + e.src_bbox[3] / 2.0 - hy) < 0.6 * il for e in mine if e is not r):
+                    continue
+                pr = _ink_stem_probe(gray, (x0, y0, x1 - x0, y1 - y0), il, sn)
+                if pr is None:
+                    continue
+                if b.get("hollow"):
+                    base = 2
+                else:
+                    nfl = max(_flag_strokes(gray, pr, il) or 0, _beam_at_stem(gray, pr, il) or 0)
+                    base = min(64, 4 * (2 ** int(nfl)))
+                if base != r.duration_base:
+                    continue
+                cl = staff_clefs.get(m.system) or []
+                clef = cl[sn - 1] if sn - 1 < len(cl) else ("F" if sn >= 2 else "G")
+                dia = _DIA_TOP.get(clef, 38) - int(round((hy - ys[0]) / (il / 2.0)))
+                step, octave = _STEP[dia % 7], dia // 7
+                el = Element(kind="note", duration_base=base, dotted=r.dotted, step=step, octave=octave,
+                             alter=_alter_map(score.key_at(m.number)).get(step, 0),
+                             src_bbox=(int(x0), int(y0), int(x1 - x0), int(y1 - y0)), src_x=int(x0), staff_no=sn,
+                             voice_no=r.voice_no, synthetic=True)
+                el.auto_added = True
+                el.stem_dir_img = pr.stem_dir_img
+                el.src_stem = pr.src_stem
+                old_v = r.voice_no
+                r.voice_no = max(e.voice_no for e in m.elements) + 1
+                m.elements.append(el)
+                if ed.measure_status(m, cap) == "ok":
+                    m.elements.sort(key=lambda e: (e.src_x if e.src_x is not None else 0))
+                    done.append(f"{m.number}마디")
+                    b["kind"] = "used"
+                    break
+                m.elements.remove(el)
+                r.voice_no = old_v
+    return ["쉼표가 대신 채운 자리의 놓친 음을 넣고 쉼표는 다른 성부로 옮겼습니다: " + ", ".join(done)] if done else []
+
+
+def bd_ok(m, x):
+    bd = getattr(m, "_src_bounds", None)
+    return bool(bd) and bd[0] < x < bd[1]
+
+
+_TPL_CACHE = {}
+
+
+def _template_heads(score, gray, staff_groups, system, sn, ys, il, rx, ry):
+    """[v8.10] 같은 곡의 인식된 머리(빈 머리=2분·온, 검은 머리)를 본보기로 (rx 근처, 보표 위아래 2칸) 머리를 찾는다.
+    쉼표 높이(ry ±1.2칸)는 뺀다. 정규화 상관 0.72 이상의 가장 좋은 자리 하나."""
+    import cv2
+    key = (id(score), id(gray))
+    tpls = _TPL_CACHE.get(key)
+    if tpls is None:
+        tpls = []
+        for kind, pred in (("hollow", lambda e: e.duration_base in (1, 2)), ("black", lambda e: e.duration_base >= 4)):
+            got = 0
+            for mm in score.measures:
+                for e in mm.elements:
+                    if got >= 4 or e.kind != "note" or e.is_grace or not e.src_bbox or getattr(e, "synthetic", False) \
+                            or not pred(e) or e.src_bbox[2] < 10:
+                        continue
+                    x, y, w, h = (int(v) for v in e.src_bbox)
+                    t = gray[max(0, y):y + h, max(0, x):x + w]
+                    if t.size and t.shape[0] == h and t.shape[1] == w:
+                        tpls.append((kind, t.copy()))
+                        got += 1
+        _TPL_CACHE.clear()
+        _TPL_CACHE[key] = tpls
+    if not tpls:
+        return []
+    H, W = gray.shape[:2]
+    x0, x1 = int(max(0, rx - 1.4 * il)), int(min(W, rx + 1.4 * il))
+    y0, y1 = int(max(0, ys[0] - 2.5 * il)), int(min(H, ys[4] + 2.5 * il))
+    roi = gray[y0:y1, x0:x1]
+    best = None
+    scaled = []
+    for kind, t0 in tpls:
+        for f in (1.0, 0.9, 0.8):                # 작은 머리(아래 성부·작게 찍힌 음)도
+            scaled.append((kind, t0 if f == 1.0 else cv2.resize(t0, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)))
+    for kind, t in scaled:
+        if roi.shape[0] < t.shape[0] or roi.shape[1] < t.shape[1]:
+            continue
+        res = cv2.matchTemplate(roi, t, cv2.TM_CCOEFF_NORMED)
+        for _ in range(3):
+            _mn, mx, _ml, (px, py) = cv2.minMaxLoc(res)
+            cy = y0 + py + t.shape[0] / 2.0
+            if abs(cy - ry) >= 1.2 * il:
+                break
+            res[max(0, py - 3):py + 4, :] = -1
+        else:
+            continue
+        if mx >= 0.72 and (best is None or mx > best[0]):
+            best = (mx, kind, (x0 + px, y0 + py, x0 + px + t.shape[1], y0 + py + t.shape[0]))
+    if best is None:
+        return []
+    return [{"kind": "head", "box": best[2], "hollow": best[1] == "hollow", "staff_no": sn, "line": None,
+             "_tpl": round(best[0], 2)}]
+
+
+def recover_grace_notes(score, blobs, gray, staff_groups):
+    """[v8.10] 작은 머리(0.55~0.86칸)+기둥이 큰 음표 바로 왼쪽(3칸 안)에 있으면 꾸밈음(앞꾸밈음)이다.
+    Audiveris는 작은 머리 스위치가 꺼져 있으면 꾸밈음을 아예 찾지 않는다(오 내 사랑 4·22·23·26마디: 빔으로 묶인
+    16분 꾸밈음 둘). 이웃한 작은 머리를 한 묶음으로 보고, 빔·꼬리 줄 수로 길이(없으면 8분)를 정해 뒤 음의 성부에 넣는다.
+    이미 모델에 있는 꾸밈음과 같은 자리는 건너뛰고, 같은 묶음의 기존 꾸밈음 길이도 맞춘다."""
+    from score.model import Element, _alter_map
+    if gray is None or not blobs:
+        return []
+    staff_clefs = getattr(score, "staff_clefs", None) or {}
+    done = []
+    for m in sorted(score.measures, key=lambda q: q.number):
+        grp = (staff_groups or {}).get(m.system) or []
+        bd = getattr(m, "_src_bounds", None)
+        if not grp or not bd:
+            continue
+        for sn in sorted({e.staff_no for e in m.elements}):
+            if sn - 1 >= len(grp):
+                continue
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            mains = [e for e in m.elements if e.staff_no == sn and e.kind == "note" and not e.is_grace and e.src_bbox]
+            graces = [e for e in m.elements if e.staff_no == sn and e.is_grace and e.src_bbox]
+            small = []
+            for b in blobs:
+                if b.get("kind") != "head" or b.get("staff_no") != sn:
+                    continue
+                x0, y0, x1, y1 = b["box"]
+                cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+                if not (bd[0] < cx < bd[1]) or not (ys[0] - 3 * il <= cy <= ys[4] + 3 * il):
+                    continue
+                if not (0.5 * il <= y1 - y0 < 0.86 * il) or b.get("hollow"):
+                    continue
+                if any(abs(e.src_bbox[0] + e.src_bbox[2] / 2.0 - cx) < 0.5 * il
+                       and abs(e.src_bbox[1] + e.src_bbox[3] / 2.0 - cy) < 0.5 * il for e in mains):
+                    continue
+                if any(abs(e.src_bbox[0] + e.src_bbox[2] / 2.0 - cx) < 0.9 * il
+                       and abs(e.src_bbox[1] + e.src_bbox[3] / 2.0 - cy) < 0.9 * il for e in graces):
+                    continue                       # 이미 있는 꾸밈음(상자가 조금 비껴 있어도) 자리
+                pr = _ink_stem_probe(gray, (x0, y0, x1 - x0, y1 - y0), il * 0.75, sn)
+                if pr is None:
+                    continue
+                small.append((cx, cy, b, pr))
+            if not small:
+                continue
+            small.sort(key=lambda t: t[0])
+            groups_ = []
+            for t in small:
+                if groups_ and t[0] - groups_[-1][-1][0] < 1.6 * il:
+                    groups_[-1].append(t)
+                else:
+                    groups_.append([t])
+            for gq in groups_:
+                gx1 = gq[-1][0]
+                nxt = [e for e in mains if 0 < e.src_bbox[0] - gx1 < 3.0 * il]
+                if not nxt:
+                    continue
+                main = min(nxt, key=lambda e: e.src_bbox[0])
+                # 길이: 묶음 안 기둥 끝의 빔 줄 수(꾸밈음 빔은 가늘어 작은 칸 기준), 없으면 꼬리 수, 그것도 없으면 8분
+                nb = 0
+                for cx, cy, b, pr in gq:
+                    up = pr.stem_dir_img == "up"
+                    sx, s0, s1 = pr.src_stem
+                    nb = max(nb, _beam_lines_near(gray, sx, s0 if up else s1, up, il * 0.75),
+                             _flag_strokes(gray, pr, il * 0.75) or 0)
+                base = min(64, 4 * (2 ** max(1, int(nb))))
+                cl = staff_clefs.get(m.system) or []
+                clef = cl[sn - 1] if sn - 1 < len(cl) else ("F" if sn >= 2 else "G")
+                for cx, cy, b, pr in gq:
+                    x0, y0, x1, y1 = b["box"]
+                    dia = _DIA_TOP.get(clef, 38) - int(round((cy - ys[0]) / (il / 2.0)))
+                    step, octave = _STEP[dia % 7], dia // 7
+                    el = Element(kind="note", duration_base=base, dotted=False, step=step, octave=octave,
+                                 alter=_alter_map(score.key_at(m.number)).get(step, 0),
+                                 src_bbox=(int(x0), int(y0), int(x1 - x0), int(y1 - y0)), src_x=int(x0), staff_no=sn,
+                                 voice_no=main.voice_no, synthetic=True, is_grace=True)
+                    el.auto_added = True
+                    el.stem_dir_img = pr.stem_dir_img
+                    m.elements.append(el)
+                    b["kind"] = "used"
+                # 같은 자리의 기존 꾸밈음(Audiveris가 하나만 읽은 것)도 길이를 맞춘다
+                for e in graces:
+                    if gq[0][0] - 1.6 * il <= e.src_bbox[0] + e.src_bbox[2] / 2.0 <= gx1 + 1.6 * il:
+                        e.duration_base = base
+                m.elements.sort(key=lambda e: (e.src_x if e.src_x is not None else 0))
+                done.append(f"{m.number}마디")
+    return ["작은 머리로 된 꾸밈음을 넣었습니다: " + ", ".join(sorted(set(done), key=lambda t: int(t[:-2])))] if done else []
+
+
+def drop_dynamics_in_words(score, text_items):
+    """[v8.10] 셈여림 기호가 PDF 글자 층의 더 긴 낱말 속 글자였으면 지운다 — 'a tempo'의 'mp'를 mp로 읽음(오 내 사랑 18마디).
+    같은 글자 항목에 그 셈여림이 낱말 그대로(pp, mf 등 따로 떨어진 토막) 있으면 진짜 기호로 보고 둔다."""
+    import re
+    words = []
+    for it in text_items or []:
+        t = (it.get("text") or "").strip()
+        if not t or it.get("x0") is None:
+            continue
+        try:
+            x0, x1, y, h = float(it["x0"]), float(it["x1"]), float(it["y"]), float(it.get("h") or 0)
+        except (TypeError, ValueError, KeyError):
+            continue
+        if x1 > x0 and h > 0:
+            words.append((x0, y - 0.3 * h, x1, y + 1.3 * h, t))
+    if not words:
+        return 0
+    n = 0
+    for m in score.measures:
+        for e in m.elements:
+            d = e.dynamic
+            if not isinstance(d, dict) or not d.get("key") or d.get("x") is None or d.get("y") is None:
+                continue
+            k = str(d["key"])
+            for x0, y0, x1, y1, t in words:
+                if not (x0 <= d["x"] <= x1 and y0 <= d["y"] <= y1):
+                    continue
+                toks = re.findall(r"[A-Za-z]+", t)
+                if k in toks:
+                    break                          # 따로 적힌 진짜 셈여림
+                if any(k in w_ and len(w_) > len(k) for w_ in toks):
+                    e.dynamic = None
+                    n += 1
+                    break
+    return n
+
+
+def drop_dynamics_in_ink_words(score, gray, staff_groups):
+    """[v8.10] 셈여림 기호가 원본에서 다른 글자와 붙어 한 낱말을 이루면(이탤릭 'a tempo'의 'mp' — PDF 글자 층이 없는
+    악보, 오 내 사랑 18마디) 셈여림이 아니다. 기호 자리의 잉크 덩어리들을 모아 상자를 만들고, 같은 높이 줄에서
+    글자 높이의 0.3배 안쪽으로 붙은 다른 글자 덩어리가 있으면 지운다. 띄어 쓴 'pp a tempo'의 pp는 남는다."""
+    import cv2
+    if gray is None:
+        return 0
+    H, W = gray.shape[:2]
+    n = 0
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        for e in m.elements:
+            d = e.dynamic
+            if not isinstance(d, dict) or not d.get("key") or d.get("x") is None or d.get("y") is None:
+                continue
+            if e.staff_no - 1 >= len(grp):
+                continue
+            ys = grp[e.staff_no - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            k = str(d["key"])
+            cx, cy = float(d["x"]), float(d["y"])
+            hw, hh = 0.55 * il * len(k), 0.7 * il
+            x0, x1 = int(max(0, cx - hw - 3 * il)), int(min(W, cx + hw + 3 * il))
+            y0, y1 = int(max(0, cy - 1.5 * il)), int(min(H, cy + 1.5 * il))
+            roi = (gray[y0:y1, x0:x1] < 140).astype(np.uint8)
+            if not roi.any():
+                continue
+            nl, lab, stats, cents = cv2.connectedComponentsWithStats(roi, 8)
+            comps = []
+            for i in range(1, nl):
+                bx, by, bw, bh, area = stats[i]
+                if area < 4 or bw > 3 * il or bh > 2.0 * il:
+                    continue
+                comps.append((x0 + bx, y0 + by, x0 + bx + bw, y0 + by + bh))
+            mine = [c for c in comps if cx - hw <= (c[0] + c[2]) / 2.0 <= cx + hw and cy - hh <= (c[1] + c[3]) / 2.0 <= cy + hh]
+            if not mine:
+                continue
+            ux0, ux1 = min(c[0] for c in mine), max(c[2] for c in mine)
+            uy0, uy1 = min(c[1] for c in mine), max(c[3] for c in mine)
+            th = max(1.0, uy1 - uy0)
+            word = False
+            for c in comps:
+                if c in mine:
+                    continue
+                if min(uy1, c[3]) - max(uy0, c[1]) < 0.4 * min(th, c[3] - c[1]):
+                    continue                        # 같은 높이 줄이 아님
+                if not (0.3 * th <= c[3] - c[1] <= 1.6 * th):
+                    continue                        # 글자 크기가 아님(오선·이음줄 조각)
+                gap = max(ux0 - c[2], c[0] - ux1)
+                if 0 <= gap < 0.3 * th:
+                    word = True
+                    break
+            if word:
+                e.dynamic = None
+                n += 1
+    return n
+
+
+def normalize_side_rests(score, staff_groups):
+    """[v8.10] 한 선율이 두 성부로 갈라져 읽힌 마디: 다른 음과 같은 박 자리(세로로 겹침)에 있는 쉼표만 '다른 성부'이고
+    나머지가 겹침 없이 한 줄로 이어져 마디를 정확히 채우면, 나머지를 한 성부로 모으고 겹친 쉼표만 다른 성부로 둔다
+    (오 내 사랑 11마디: 위 성부 8분 넷 뒤의 4분·8분 둘이 아래 2분쉼표의 성부로 읽힘 — 마디는 '맞음'이라 눈에 안 띔)."""
+    from score import editing as ed
+    done = []
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        cap = ed._capacity_of(score, m)
+        for sn in sorted({e.staff_no for e in m.elements}):
+            if sn - 1 >= len(grp):
+                continue
+            mine = [e for e in m.elements if e.staff_no == sn and not e.is_grace and e.src_bbox]
+            if len({e.voice_no for e in mine}) < 2:
+                continue
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            coll_r = [r for r in mine if r.kind == "rest" and any(
+                q.kind == "note" and q.voice_no != r.voice_no and abs(q.src_bbox[0] - r.src_bbox[0]) < 0.8 * il
+                for q in mine)]
+            if not coll_r:
+                continue
+            line_e = [e for e in mine if not any(e is r for r in coll_r)]
+            if len({e.voice_no for e in line_e}) < 2:
+                continue
+            slots = {}
+            for e in line_e:
+                slots.setdefault(e.chord_group if (e.kind == "note" and e.chord_group != -1) else id(e), e)
+            lx = sorted(q.src_bbox[0] for q in slots.values())
+            if any(b_ - a_ < 0.8 * il for a_, b_ in zip(lx, lx[1:])):
+                continue
+            if abs(sum(q.quarter_length() for q in slots.values()) - cap) > 1e-6:
+                continue
+            first = min((e for e in line_e if e.kind == "note"), key=lambda e: e.src_bbox[0], default=None)
+            if first is None:
+                continue
+            v_main = first.voice_no
+            v_side = next((r.voice_no for r in coll_r if r.voice_no != v_main), None) \
+                or next(vv for vv in range(1, 9) if vv != v_main)
+            saved = [(e, e.voice_no) for e in mine]
+            for e in line_e:
+                e.voice_no = v_main
+            for r in coll_r:
+                r.voice_no = v_side
+            if ed.measure_status(m, cap) == "ok":
+                done.append(m.number)
+            else:
+                for e, v in saved:
+                    e.voice_no = v
+    return ["두 성부로 갈라 읽은 한 선율을 모으고 겹친 쉼표만 다른 성부로 두었습니다: "
+            + ", ".join(f"{n}마디" for n in sorted(set(done)))] if done else []
+
+
+def recover_wavy_glissandos(score, gray, staff_groups):
+    """[v8.10] 이웃한 두 음 사이의 물결선(오 내 사랑 18마디 B♭→E♭ 포르타멘토)을 물결 글리산도로 넣는다 — 제1원칙.
+    잉크 덩어리 하나가 가로로 1.5칸 넘게 길고, 키는 0.3~1.4칸, 가운데 높이선이 위아래로 4번 넘게 오르내리며
+    (물결), 앞 음 오른쪽과 뒤 음 왼쪽 사이에 있을 때. Audiveris는 이 기호를 모른다(.omr에 없음)."""
+    import cv2
+    if gray is None:
+        return 0
+    H, W = gray.shape[:2]
+    n = 0
+    have = getattr(score, "glissandos", None) or []
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        nxt_m = next((q for q in score.measures if q.number == m.number + 1 and q.system == m.system), None)
+        for sn in sorted({e.staff_no for e in m.elements}):
+            if sn - 1 >= len(grp):
+                continue
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            notes_ = sorted([e for e in m.elements + (nxt_m.elements if nxt_m else [])
+                             if e.staff_no == sn and e.kind == "note" and not e.is_grace and e.src_bbox],
+                            key=lambda e: e.src_bbox[0])
+            for a, b in zip(notes_, notes_[1:]):
+                if a not in m.elements:
+                    continue
+                if any(g.get("start") is a for g in have):
+                    continue
+                xa = a.src_bbox[0] + a.src_bbox[2] + 0.2 * il
+                xb = b.src_bbox[0] - 0.2 * il
+                if xb - xa < 2.0 * il:
+                    continue
+                ya = a.src_bbox[1] + a.src_bbox[3] / 2.0
+                yb = b.src_bbox[1] + b.src_bbox[3] / 2.0
+                y0 = int(max(0, min(ya, yb) - 1.5 * il))
+                y1 = int(min(H, max(ya, yb) + 1.5 * il))
+                x0, x1 = int(max(0, xa)), int(min(W, xb))
+                roi = (gray[y0:y1, x0:x1] < 140).astype(np.uint8)
+                if roi.shape[1] < 3 * il:
+                    continue
+                # 오선 줄 지우기(길게 곧은 가로 잉크) 뒤 끊긴 곳을 살짝 이어 붙인다
+                hor = cv2.morphologyEx(roi, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (int(2.5 * il), 1)))
+                roi = cv2.dilate(roi & (1 - hor), np.ones((3, 3), np.uint8))
+                nl, lab, st, _c = cv2.connectedComponentsWithStats(roi, 8)
+                for i in range(1, nl):
+                    bx, by, bw, bh, area = st[i]
+                    if bw < 2.0 * il or not (0.3 * il <= bh <= 4.0 * il):
+                        continue
+                    cols = [np.nonzero(lab[:, c] == i)[0] for c in range(bx, bx + bw)]
+                    mids = [float(c_.mean()) for c_ in cols if c_.size]
+                    if len(mids) < 10:
+                        continue
+                    # 오르내림 횟수(기울기 부호 바뀜) — 1칸에 1번 넘게
+                    xs_ = np.arange(len(mids), dtype=float)
+                    mids_d = np.array(mids) - np.polyval(np.polyfit(xs_, mids, 1), xs_)   # 비스듬한 물결도
+                    if mids_d.max() - mids_d.min() > 1.2 * il:
+                        continue                      # 물결이 아니라 크게 휜 곡선(이음줄)
+                    # 오르내림: 앞 꼭짓점에서 0.2칸 넘게 되돌아설 때만 한 번(잡음·톱니는 세지 않음)
+                    k_ = max(3, int(0.15 * il)) | 1
+                    sm = np.convolve(mids_d, np.ones(k_) / k_, mode="valid")
+                    hyst = 0.2 * il
+                    turns, dirn, ext = 0, 0, float(sm[0]) if sm.size else 0.0
+                    for v_ in sm:
+                        v_ = float(v_)
+                        if dirn >= 0 and v_ > ext:
+                            ext, dirn = v_, (1 if dirn == 0 and v_ - sm[0] > hyst else dirn)
+                        elif dirn <= 0 and v_ < ext:
+                            ext, dirn = v_, (-1 if dirn == 0 and sm[0] - v_ > hyst else dirn)
+                        if dirn == 1 and ext - v_ > hyst:
+                            turns, dirn, ext = turns + 1, -1, v_
+                        elif dirn == -1 and v_ - ext > hyst:
+                            turns, dirn, ext = turns + 1, 1, v_
+                    if turns < max(4, int(bw / il)):
+                        continue
+                    gx1, gx2 = x0 + bx, x0 + bx + bw
+                    gy1 = y0 + mids[0]
+                    gy2 = y0 + mids[-1]
+                    if getattr(score, "glissandos", None) is None:
+                        score.glissandos = []
+                    score.glissandos.append({"start": a, "stop": b, "x1": float(gx1), "y1": float(gy1),
+                                             "x2": float(gx2), "y2": float(gy2), "wavy": True})
+                    n += 1
+                    break
+    return n
+
+
+def recover_side_rests(score, omr_path, staff_groups, sheet=None):
+    """[v8.10] (모든 되살리기가 끝난 뒤) 다른 성부의 쉼표를 넣는다."""
+    from score.model import Element
+    from score import editing as ed
+    if not omr_path:
+        return []
+    try:
+        root = _sheet_root(omr_path, sheet or getattr(score, "_omr_sheet", 1))
+    except Exception:
+        return []
+    rests, dots = [], []
+    for el in root.iter():
+        if el.tag not in ("rest", "augmentation-dot"):
+            continue
+        b = el.find("bounds")
+        if b is None:
+            continue
+        try:
+            box = tuple(float(b.get(k)) for k in ("x", "y", "w", "h"))
+        except (TypeError, ValueError):
+            continue
+        if el.tag == "rest":
+            base = _OMR_REST_BASE.get(el.get("shape") or "")
+            if base and float(el.get("grade") or 0) >= 0.5:
+                rests.append((box, base))
+        else:
+            dots.append(box)
+    if not rests:
+        return []
+    last_no = max((q.number for q in score.measures), default=0)
+    # [v8.10] 다른 성부의 쉼표: 음표 바로 위·아래(같은 박 자리)에 있는데 내보내지 않은 쉼표(Audiveris가 아래 성부를
+    # 만들지 않음 — 오 내 사랑 10·28마디 아래 성부 온쉼표, 29마디 2분쉼표). 새 성부로 넣어 보고 마디가 그대로
+    # '맞음'(생략 쉼표 관례 포함)이면 둔다. 제1원칙: 원본에 있는 기호는 그 자리에 그린다.
+    done2 = []
+    for m in sorted(score.measures, key=lambda q: q.number):
+        if getattr(m, "free_meter", False):
+            continue
+        grp = (staff_groups or {}).get(m.system) or []
+        bd = getattr(m, "_src_bounds", None)
+        if not grp or not bd or bd[1] > 1e8:
+            continue
+        cap = ed._capacity_of(score, m)
+        st_before = ed.measure_status(m, cap)
+        if st_before != "ok" and not (st_before == "under" and m.number == last_no):
+            continue                       # '부족'은 곡(장) 끝 못갖춘마디만
+        for sn in sorted({e.staff_no for e in m.elements}):
+            if sn - 1 >= len(grp):
+                continue
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            mine = [e for e in m.elements if e.staff_no == sn and e.src_bbox]
+            notes_ = [e for e in mine if e.kind == "note" and not e.is_grace]
+            if not notes_:
+                continue
+            for (x, y, w, h), base in rests:
+                cx, cy = x + w / 2.0, y + h / 2.0
+                if not (bd[0] < cx < bd[1] and ys[0] - 1.2 * il <= cy <= ys[4] + 1.2 * il):
+                    continue
+                if w < 0.5 * il:
+                    continue                   # 가는 세로 조각(마디선·기둥)을 쉼표로 읽은 것
+                # 이미 있는 기호와 겹치면(내보낸 쉼표 자체 등) 넘어간다
+                if any(abs(e.src_bbox[0] + e.src_bbox[2] / 2.0 - cx) < 0.8 * il
+                       and abs(e.src_bbox[1] + e.src_bbox[3] / 2.0 - cy) < 0.8 * il for e in mine):
+                    continue
+                col = [q for q in notes_ if abs(q.src_bbox[0] + q.src_bbox[2] / 2.0 - cx) < 1.6 * il]
+                if not col:
+                    continue
+                # 음표와 세로로 떨어져 있어야(같은 높이면 같은 성부 자리)
+                if min(abs(q.src_bbox[1] + q.src_bbox[3] / 2.0 - cy) for q in col) < 1.2 * il:
+                    continue
+                dotted = any(x + w <= dx <= x + w + 1.4 * il and y - 0.3 * il <= dy_ + dh / 2.0 <= y + h + 0.3 * il
+                             for dx, dy_, dw, dh in dots)
+                # 넣을 성부: 그 쉼표와 같은 쪽(위/아래)에 있는 기존 다른 성부가 먼저(아래 성부가 2분쉼표 뒤 음으로
+                # 이어지는 마디 — 새 성부를 만들면 생략 쉼표 관례에 걸린다), 안 되면 새 성부
+                coll_v = {q.voice_no for q in col}
+                other_v = sorted({q.voice_no for q in mine if q.voice_no not in coll_v and q.staff_no == sn})
+                v_try = other_v + [max(e.voice_no for e in m.elements) + 1]
+                el = Element(kind="rest", duration_base=base, dotted=dotted, src_bbox=(int(x), int(y), int(w), int(h)),
+                             src_x=int(x), staff_no=sn, voice_no=v_try[-1])
+                el.auto_added = True
+                sums_before = {k_: v_ for k_, v_ in m.quarter_sum_by_voice(cap).items()}
+                m.elements.append(el)
+                for v2 in v_try:
+                    el.voice_no = v2
+                    if ed.measure_status(m, cap) == "ok":
+                        break
+                st_after = ed.measure_status(m, cap)
+                # 맞음이면 그대로, '부족'이던 마디(곡 끝 못갖춘마디 등)는 원래 성부 합이 그대로이고 새 성부가 넘치지 않을 때
+                keep = st_after == "ok" or (st_before == "under" and st_after == "under"
+                                            and m.quarter_sum_by_voice(cap).get((sn, v2), 0.0) <= cap + 1e-6
+                                            and all(abs(m.quarter_sum_by_voice(cap).get(k_, 0.0) - v_) < 1e-6
+                                                    for k_, v_ in sums_before.items()))
+                if keep:
+                    m.elements.sort(key=lambda e: (e.src_x if e.src_x is not None else 0))
+                    mine.append(el)
+                    done2.append(f"{m.number}마디")
+                else:
+                    m.elements.remove(el)
+    return ["다른 성부의 쉼표(음표 위·아래)를 넣었습니다: " + ", ".join(done2)] if done2 else []

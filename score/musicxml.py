@@ -357,8 +357,9 @@ def score_to_element(score, title="악보 인식 결과"):
     global _GLISS
     _GLISS = {}
     for gl in (getattr(score, "glissandos", None) or []):
-        _GLISS.setdefault(id(gl["start"]), []).append("start")
-        _GLISS.setdefault(id(gl["stop"]), []).append("stop")
+        _lt = "wavy" if gl.get("wavy") else "solid"            # [v8.10] 물결 글리산도
+        _GLISS.setdefault(id(gl["start"]), []).append(("start", _lt))
+        _GLISS.setdefault(id(gl["stop"]), []).append(("stop", _lt))
 
     measures = sorted(score.measures, key=lambda m: m.number)
     ending_start, ending_stop = _endings(measures)
@@ -740,8 +741,8 @@ def _emit_slot(m, s, vnum, staff, n_staves, cap, marks, hp_start, hp_stop, beam_
                 _sub(nots, "fermata", type="upright")
             if arp:
                 _sub(nots, "arpeggiate")             # [v2.80] 화음 구성음마다
-            for gt in gls:                           # [v2.90] 글리산도
-                _sub(nots, "glissando", type=gt, **{"line-type": "solid"})
+            for gt, glt in gls:                      # [v2.90] 글리산도 ([v8.10] 물결선은 wavy)
+                _sub(nots, "glissando", type=gt, **{"line-type": glt})
             _tag = {"accent": "accent", "staccato": "staccato", "tenuto": "tenuto",
                     "staccatissimo": "staccatissimo", "marcato": "strong-accent", "breath": "breath-mark",
                     "caesura": "caesura", "toeseong": "falloff", "chuseong": "doit"}   # [v6.70] 퇴성·추성

@@ -1077,6 +1077,20 @@ def _draw_mark(d, mk, X, Y, ss, F):
         d.line(pts, fill=INK, width=w, joint="curve")
         return
     if kind == "gliss":                                 # [v2.90] 글리산도 선
+        if mk.get("wavy"):                              # [v8.10] 물결 글리산도(원본처럼 물결로)
+            import math
+            x1, y1, x2, y2 = X(mk["x1"]), Y(mk["y1"]), X(mk["x2"]), Y(mk["y2"])
+            L = max(1.0, math.hypot(x2 - x1, y2 - y1))
+            ux, uy = (x2 - x1) / L, (y2 - y1) / L
+            amp, wl = ss * 0.22, ss * 0.75
+            pts = []
+            n = max(8, int(L / (ss * 0.08)))
+            for i in range(n + 1):
+                t = L * i / n
+                o = amp * math.sin(2 * math.pi * t / wl)
+                pts.append((x1 + ux * t - uy * o, y1 + uy * t + ux * o))
+            d.line(pts, fill=INK, width=max(2, int(round(ss * 0.14))), joint="curve")
+            return
         d.line([(X(mk["x1"]), Y(mk["y1"])), (X(mk["x2"]), Y(mk["y2"]))], fill=INK,
                width=max(2, int(round(ss * 0.12))))
         return

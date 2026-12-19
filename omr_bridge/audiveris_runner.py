@@ -514,9 +514,28 @@ def estimate_beam_height(gray, il):
     return h
 
 
+def _log_weak_beam_height(log_path):
+    """[v8.10] 'Beam measured height: H -- ... at P% of needed quorum'(P<100 — 표본이 모자라 믿기 어려운 값)이면 H."""
+    import re
+    try:
+        with open(log_path, encoding="utf-8", errors="replace") as f:
+            t = f.read()
+    except OSError:
+        return None
+    if "User-specified beam height" in t:
+        return None
+    m = re.search(r"Beam measured height:\s*(\d+).*?at\s*(\d+)% of needed quorum", t)
+    if m and int(m.group(2)) < 100:
+        return int(m.group(1))
+    return None
+
+
 def beam_retry_option(log_path, gray):
-    """기록에 빔 두께 경고가 있으면 다시 돌릴 때 붙일 옵션 목록, 아니면 []."""
-    if gray is None or not log_has_beam_warning(log_path):
+    """기록에 빔 두께 경고가 있으면 다시 돌릴 때 붙일 옵션 목록, 아니면 [].
+    [v8.10] 경고가 없어도 Audiveris가 표본 부족(정족수 미달)으로 잰 빔 두께가 원본에서 잰 값과 20% 넘게 다르면 다시 —
+    오 내 사랑: Audiveris 14px ↔ 실제 10px라 얇은 빔을 빔으로 보지 않아 점8분+16분·8분 묶음이 통째로 4분이 됐다."""
+    weak = _log_weak_beam_height(log_path)
+    if gray is None or not (log_has_beam_warning(log_path) or weak):
         return []
     ils = _log_interlines(log_path)
     if not ils:
@@ -524,6 +543,8 @@ def beam_retry_option(log_path, gray):
     il_small, il_main = min(ils), max(ils)
     h = estimate_beam_height(gray, il_main)
     if h is None or not (0.35 * il_small <= h <= 0.9 * il_main):
+        return []
+    if not log_has_beam_warning(log_path) and abs(h - weak) < max(2, 0.2 * weak):
         return []
     return ["-option", f"{BEAM_OPTION_KEY}={h}"]
 

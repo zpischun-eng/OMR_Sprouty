@@ -410,6 +410,9 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
     for hp in getattr(sc, "hairpins", []):
         if hp.y is not None:
             hp.y += dy
+    for gl in (getattr(sc, "glissandos", None) or []):     # [v8.10] 물결 글리산도 원본 높이
+        gl["y1"] += dy
+        gl["y2"] += dy
     for m_ in sc.measures:                               # [v2.54] 볼타 원본 높이
         if getattr(m_, "ending_ys", None):
             m_.ending_ys = [y_ + dy for y_ in m_.ending_ys]
@@ -474,6 +477,8 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
         state.score.measures += sc.measures
         state.score.arcs += sc.arcs
         state.score.hairpins += getattr(sc, "hairpins", [])
+        state.score.glissandos = list(getattr(state.score, "glissandos", None) or []) + \
+            list(getattr(sc, "glissandos", None) or [])
         state.score.suggestions = list(getattr(state.score, "suggestions", None) or []) + \
             list(getattr(sc, "suggestions", None) or [])
         state.score.ink_blobs = list(getattr(state.score, "ink_blobs", None) or []) + \
