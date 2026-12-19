@@ -1,5 +1,6 @@
 # 정식 배포 지정 — STABLE_VERSION 파일만 바꿔 올리면 빌드 없이 그 버전을 정식(latest)으로 바꾼다.
 # 정식 버전만 '최신 버전 내려받기' 주소와 프로그램의 새 버전 알림에 나온다.
+# 수동 실행(workflow_dispatch)하면 정식 버전의 릴리스 설명을 RELEASE_NOTES.md로 다시 맞춘다.
 name: promote
 
 on:
@@ -24,6 +25,11 @@ jobs:
           if gh release view "v$S" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release edit "v$S" -R "$GITHUB_REPOSITORY" --prerelease=false --latest
             echo "정식 버전: v$S"
+            # 릴리스 설명이 이 버전 것이면(첫 줄 '## 콩나물지기 vS') 설명도 새로 맞춘다
+            if head -1 RELEASE_NOTES.md | grep -q "v$S\$"; then
+              gh release edit "v$S" -R "$GITHUB_REPOSITORY" --notes-file RELEASE_NOTES.md
+              echo "릴리스 설명 갱신"
+            fi
           else
             echo "v$S 릴리스가 아직 없습니다(빌드가 끝나면 build 작업이 지정합니다)"
           fi
