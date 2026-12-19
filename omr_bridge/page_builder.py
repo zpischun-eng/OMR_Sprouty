@@ -425,6 +425,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         try:
             notes += ik.recover_omr_rests(score, omr, groups, sheet)                   # [v7.92] 찾고도 버린 쉼표(.omr)
             notes += ik.recover_omr_events(score, omr, groups, sheet)                  # [v7.93] 찾고도 버린 음표·쉼표
+            notes += ik.recover_articulations_by_template(score, ik._gray(img, up), groups)  # [v7.94] 놓친 악센트
         except Exception:
             import traceback
             traceback.print_exc()

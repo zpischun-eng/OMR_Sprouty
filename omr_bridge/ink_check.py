@@ -4961,6 +4961,8 @@ def recover_omr_events(score, omr_path, staff_groups, sheet=None):
     for el in root.iter():
         if el.tag not in items:
             continue
+        if el.tag == "articulation" and float(el.get("grade") or 0) < 0.5:
+            continue
         b = el.find("bounds")
         if b is None:
             continue
@@ -5120,13 +5122,6 @@ def recover_omr_events(score, omr_path, staff_groups, sheet=None):
                     el.auto_added = True
                     if c["stem"]:
                         el.stem_dir_img = "up" if c["stem"][1] + c["stem"][3] / 2.0 < y + h / 2.0 else "down"
-                    for (ax, ay, aw, ah), shp in items["articulation"]:
-                        kind = _OMR_ARTIC.get(shp)
-                        if kind and abs((ax + aw / 2.0) - (x + w / 2.0)) <= 0.8 * il \
-                                and abs((ay + ah / 2.0) - (y + h / 2.0)) <= 4.5 * il and not el.articulations:
-                            above = ay + ah / 2.0 < y + h / 2.0
-                            el.articulations.append({"kind": kind, "above": above, "dx": (ax + aw / 2.0) - (x + w / 2.0),
-                                                     "dy": (ay + ah / 2.0) - (y + h / 2.0)})
                     m.elements.append(el)
                     added.append(el)
             st2 = ed.measure_status(m, cap)
@@ -5134,12 +5129,111 @@ def recover_omr_events(score, omr_path, staff_groups, sheet=None):
             if abs(sum2 - cap) < 1e-6:
                 m.elements.sort(key=lambda e: (e.src_x if e.src_x is not None else 0))
                 done.append(f"{m.number}마디 {sn}번째 보표")
+                # [v7.94] 악센트 등은 세로로 가장 가까운 머리(두 보표 모두 중에서)의 것 — 위 보표 음 아래에 붙던
+                # 아래 보표의 악센트(통일비빔밥 25마디). 신뢰도 0.5 미만(가사 글자를 테누토로 오인 등)은 버린다.
+                heads_all = [e for e in m.elements if e.kind == "note" and e.src_bbox]
+                for (ax, ay, aw, ah), shp in items["articulation"]:
+                    kind = _OMR_ARTIC.get(shp)
+                    acx, acy = ax + aw / 2.0, ay + ah / 2.0
+                    if not kind or not (bd[0] < acx < bd[1]):
+                        continue
+                    col = [e for e in heads_all if abs(e.src_bbox[0] + e.src_bbox[2] / 2.0 - acx) <= 0.8 * il]
+                    if not col:
+                        continue
+                    near = min(col, key=lambda e: abs(e.src_bbox[1] + e.src_bbox[3] / 2.0 - acy))
+                    hy = near.src_bbox[1] + near.src_bbox[3] / 2.0
+                    if not any(near is q for q in added) or abs(acy - hy) > 6.5 * il or near.articulations:
+                        continue
+                    near.articulations.append({"kind": kind, "above": acy < hy,
+                                               "dx": acx - (near.src_bbox[0] + near.src_bbox[2] / 2.0), "dy": acy - hy})
             else:
                 for el in added:
                     m.elements.remove(el)
                 for e, vv in saved_v:
                     e.voice_no = vv
     return ["Audiveris가 찾고도 내보내지 않은 음표·쉼표를 넣었습니다: " + ", ".join(done)] if done else []
+
+
+def recover_articulations_by_template(score, gray, staff_groups):
+    """[v7.94] 같은 마디·보표의 다른 음에 붙은 악센트(테누토·스타카토 등) 그림을 원본에서 오려 본보기로 삼아,
+    그 기호가 없는 음 위(또는 아래)에 같은 그림이 있는지 찾아 붙인다 — Audiveris가 한 줄로 늘어선 악센트 중
+    몇 개만 읽은 경우(통일비빔밥 25마디: 6개 중 위 보표 5개·아래 보표 1개만 읽음).
+    본보기와 닮은 정도(정규화 상관) 0.75 이상, 같은 높이 줄(본보기와 같은 y) 또는 머리에서 같은 거리 두 곳을 본다."""
+    import cv2
+    import numpy as np
+    H, W = gray.shape[:2]
+    n_add = 0
+    ms = sorted(score.measures, key=lambda q: q.number)
+    for m in ms:
+        grp = (staff_groups or {}).get(m.system) or []
+        for sn in sorted({e.staff_no for e in m.elements}):
+            if sn - 1 >= len(grp):
+                continue
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            # 본보기: 같은 줄 앞뒤 마디까지 그 보표 음의 기호
+            near_ms = [q for q in ms if q.system == m.system and abs(q.number - m.number) <= 1]
+            refs = {}
+            for q in near_ms:
+                for e in q.elements:
+                    if e.kind != "note" or e.staff_no != sn or not e.src_bbox:
+                        continue
+                    for a in e.articulations or []:
+                        if a.get("kind") in ("accent", "tenuto", "staccato", "marcato") and a.get("dy") is not None:
+                            hx = e.src_bbox[0] + e.src_bbox[2] / 2.0
+                            hy = e.src_bbox[1] + e.src_bbox[3] / 2.0
+                            refs.setdefault((a["kind"], bool(a["above"])), []).append((hx + a.get("dx", 0.0),
+                                                                                       hy + a["dy"], a["dy"]))
+            if not refs:
+                continue
+            notes = [e for e in m.elements if e.kind == "note" and e.staff_no == sn and e.src_bbox and not e.is_grace]
+            slots = {}
+            for e in notes:
+                slots.setdefault(e.chord_group if e.chord_group != -1 else id(e), []).append(e)
+            for (kind, above), pts in refs.items():
+                hw, hh = int(0.9 * il), int(0.75 * il) if kind != "tenuto" else int(0.35 * il)
+                tpls = []
+                for (tx, ty, _dy) in pts[:4]:
+                    x0, y0 = int(tx - hw), int(ty - hh)
+                    if x0 < 0 or y0 < 0 or x0 + 2 * hw > W or y0 + 2 * hh > H:
+                        continue
+                    t_ = gray[y0:y0 + 2 * hh, x0:x0 + 2 * hw].astype(np.float32)
+                    if (t_ < 140).mean() > 0.05:
+                        tpls.append(t_)
+                if not tpls:
+                    continue
+                rows = sorted({round(p[1]) for p in pts})
+                dys = sorted({round(p[2]) for p in pts})
+                for g in slots.values():
+                    gx = g[0].src_bbox[0]
+                    col = [e for e in notes if abs(e.src_bbox[0] - gx) <= 0.6 * il]   # 같은 자리 다른 성부 음까지
+                    if any(a.get("kind") == kind for e in col for a in (e.articulations or [])):
+                        continue
+                    tgt = min(g, key=lambda e: e.src_bbox[1]) if above else max(g, key=lambda e: e.src_bbox[1])
+                    hx = tgt.src_bbox[0] + tgt.src_bbox[2] / 2.0
+                    hy = tgt.src_bbox[1] + tgt.src_bbox[3] / 2.0
+                    best = (0.0, None)
+                    for cy in [float(r) for r in rows] + [hy + d for d in dys]:
+                        if above and cy > hy - 0.8 * il or (not above and cy < hy + 0.8 * il):
+                            continue
+                        sx0, sy0 = int(hx - hw - 0.5 * il), int(cy - hh - 0.6 * il)
+                        sx1, sy1 = int(hx + hw + 0.5 * il), int(cy + hh + 0.6 * il)
+                        if sx0 < 0 or sy0 < 0 or sx1 > W or sy1 > H:
+                            continue
+                        win = gray[sy0:sy1, sx0:sx1].astype(np.float32)
+                        for t_ in tpls:
+                            if win.shape[0] < t_.shape[0] or win.shape[1] < t_.shape[1]:
+                                continue
+                            r = cv2.matchTemplate(win, t_, cv2.TM_CCOEFF_NORMED)
+                            _mn, mx, _l, loc = cv2.minMaxLoc(r)
+                            if mx > best[0]:
+                                best = (mx, (sx0 + loc[0] + hw, sy0 + loc[1] + hh))
+                    if best[0] >= 0.75 and best[1] is not None:
+                        ax, ay = best[1]
+                        tgt.articulations = list(tgt.articulations or []) + [
+                            {"kind": kind, "above": above, "dx": ax - hx, "dy": ay - hy}]
+                        n_add += 1
+    return [f"한 줄로 늘어선 악센트 등 놓친 기호 {n_add}개를 같은 그림으로 찾아 붙였습니다"] if n_add else []
 
 
 def detect_tail_final(score, gray, staff_groups, barlines):

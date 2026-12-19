@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "7.93"
+APP_VERSION = "7.94"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -4332,6 +4332,13 @@ class ScoreEditorWindow(QMainWindow):
                 elif sysL is not None:
                     mid = sysL.staff_top + 2 * sysL.staff_space
                     above = (sum(g.y for g in gs) / len(gs)) <= mid      # 높은 음 → 기둥 아래 → 기호 위
+            # [v7.94] 같은 보표 이웃 음(이 마디와 앞뒤 마디)에 같은 기호가 이미 있으면 그쪽(위·아래)에 맞춘다 —
+            # 노래 악보는 악센트를 기둥 방향과 관계없이 모두 오선 위에 쓴다(통일비빔밥 25마디: 아래에 붙던 문제)
+            sides = [bool(a_["above"]) for mm in self.score.measures if abs(mm.number - m.number) <= 1
+                     for e in mm.elements if e.kind == "note" and e.staff_no == t.staff_no and e not in members
+                     for a_ in (e.articulations or []) if a_.get("kind") == kind]
+            if sides:
+                above = sum(sides) * 2 >= len(sides)
             ed.toggle_articulation(m, t, kind, space=space, above=above)
         self._after_edit_targets(targets)
         names = {"accent": "악센트", "staccato": "스타카토", "tenuto": "테누토", "marcato": "마르카토"}

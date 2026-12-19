@@ -458,7 +458,7 @@ def diff_candidates(score, orig_bgr, by_sys, sx, sy, barlines, staff_groups, sta
     # [v7.00] 줄 머리의 음자리표·조표·박자표·묶음 괄호와 셈여림 글자는 글꼴이 달라 모양·굵기가 다르다 — 원본에도
     # 그 자리에 잉크가 있으면 '편집 악보에만 있는 기호'(파란 점선)로 보지 않는다(그대를 사랑해: 피아노 보표의
     # 음자리표·♭·p 둘레에 파란 점선이 여럿)
-    first_x = {}
+    first_x, last_x = {}, {}
     try:
         firsts = {}
         for mb in lay.measure_boxes:
@@ -473,6 +473,13 @@ def diff_candidates(score, orig_bgr, by_sys, sx, sy, barlines, staff_groups, sta
             xs_ = [el_x[id(e)] for e in mb.measure.elements if id(e) in el_x]
             if xs_:
                 first_x[sid_] = min(xs_) - 1.0 * il
+        # [v7.94] 줄 끝 '예고 박자표·조표'(줄 마지막 마디 오른쪽 세로줄 뒤) 자리도 같은 글꼴 차이로 본다
+        # (통일비빔밥 16마디 끝 12/8 둘레의 파란 점선)
+        for mb in lay.measure_boxes:
+            sid_ = mb.measure.system
+            xs_ = [el_x[id(e)] for e in mb.measure.elements if id(e) in el_x]
+            if xs_:
+                last_x[sid_] = max(last_x.get(sid_, -1e9), max(xs_) + 2.0 * il)
     except Exception:
         first_x = {}
     sys_span = {}
@@ -485,7 +492,8 @@ def diff_candidates(score, orig_bgr, by_sys, sx, sy, barlines, staff_groups, sta
         if bb["extra"] < bb["miss"]:
             return False
         cx_, cy_ = bb["x"] + bb["w"] / 2.0, bb["y"] + bb["h"] / 2.0
-        zone = any(cx_ < first_x.get(l_, -1) and t_ - 3 * il <= cy_ <= b2_ + 3 * il for l_, (t_, b2_) in sys_span.items())
+        zone = any((cx_ < first_x.get(l_, -1) or cx_ > last_x.get(l_, 1e12))
+                   and t_ - 3 * il <= cy_ <= b2_ + 3 * il for l_, (t_, b2_) in sys_span.items())
         dyn = any(abs(cx_ - dx_) <= 2.2 * il and abs(cy_ - dy_) <= 2.0 * il for dx_, dy_ in dyn_pts)
         if not (zone or dyn):
             return False

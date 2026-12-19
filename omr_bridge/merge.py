@@ -604,6 +604,15 @@ def build_ctx(omr_path: str, mxl_path: str, original_w: int, original_h: int,
             if c_ and ps is not None and pe is not None and ps[2] == pe[2] and pe[0] > ps[0]:
                 if c_[0] < ps[0] - 0.5 * il and c_[6] < pe[0]:
                     keep = False
+        # [v7.94] 시작과 끝이 같은 음인 이음줄(Audiveris가 왼쪽 끝을 못갖춘마디 음에 잇지 못함 — 통일비빔밥 1마디
+        # 첫 8분음 → 다음 음): 곡선 왼쪽 끝 아래·위의 같은 보표 음을 시작으로 잡는다
+        if keep and pr["start_id"] == pr["stop_id"] and pr.get("curve") and ps is not None:
+            cx0 = pr["curve"][0]
+            alt = [(abs(v[0] - cx0), k) for k, v in elem_pos.items()
+                   if len(v) > 4 and v[2] == ps[2] and v[4] == ps[4] and v[0] < ps[0] - 0.5 * il
+                   and abs(v[0] - cx0) < 1.5 * il]
+            if alt:
+                pr["start_id"] = min(alt)[1]
         if keep:
             kept_slurs.append(pr)
         else:
