@@ -5144,6 +5144,8 @@ def recover_omr_events(score, omr_path, staff_groups, sheet=None):
                     hy = near.src_bbox[1] + near.src_bbox[3] / 2.0
                     if not any(near is q for q in added) or abs(acy - hy) > 6.5 * il or near.articulations:
                         continue
+                    if acy > hy and acy - hy > 2.4 * il and acy > ys[4] + 1.0 * il:
+                        continue                 # 머리에서 먼 오선 아래 = 가사 자리(가사 글자를 악센트로 오인)
                     near.articulations.append({"kind": kind, "above": acy < hy,
                                                "dx": acx - (near.src_bbox[0] + near.src_bbox[2] / 2.0), "dy": acy - hy})
             else:
@@ -5207,7 +5209,8 @@ def recover_articulations_by_template(score, gray, staff_groups):
                 for g in slots.values():
                     gx = g[0].src_bbox[0]
                     col = [e for e in notes if abs(e.src_bbox[0] - gx) <= 0.6 * il]   # 같은 자리 다른 성부 음까지
-                    if any(a.get("kind") == kind for e in col for a in (e.articulations or [])):
+                    if any(a.get("kind") == kind and bool(a.get("above")) == above
+                           for e in col for a in (e.articulations or [])):
                         continue
                     tgt = min(g, key=lambda e: e.src_bbox[1]) if above else max(g, key=lambda e: e.src_bbox[1])
                     hx = tgt.src_bbox[0] + tgt.src_bbox[2] / 2.0
