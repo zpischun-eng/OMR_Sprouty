@@ -61,7 +61,7 @@ from score import musicxml as mx
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "7.91"
+APP_VERSION = "7.92"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -880,6 +880,14 @@ class OriginalImagePanel(SyncedViewport):
         else:
             painter.drawPixmap(0, 0, self._pixmap)
         painter.restore()
+        if self.page_bounds:
+            # [v7.92] 표시(주황 점선·회색 점선·강조)도 지금 페이지 안에만 — 페이지 위아래 빈 곳에 앞·뒤 페이지
+            # 끝 줄의 표시가 비쳐 보였다(통일비빔밥 2쪽 위 빈 곳의 상자들 = 1쪽 마지막 줄 20~22마디 표시)
+            dy_, ph_ = self.page_bounds
+            ww_, _wh = self.world_size or (self._pixmap.width(), self._pixmap.height())
+            cx0, cy0 = self.world_to_widget(0, dy_)
+            cx1, cy1 = self.world_to_widget(ww_, dy_ + ph_)
+            painter.setClipRect(QRectF(cx0, cy0, cx1 - cx0, cy1 - cy0))
         # 하이라이트(선폭이 줌과 무관하도록 화면 좌표에서 그림)
         if getattr(self, "_ink_marks", None):
             pen = QPen(QColor("#e67e22"), 2)
@@ -1156,6 +1164,11 @@ class ScorePanel(SyncedViewport):
 
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setRenderHint(QPainter.TextAntialiasing, True)
+        if self.page_bounds:                      # [v7.92] 배지·표시도 지금 페이지 안에만(앞 페이지 끝 줄이 비치지 않게)
+            dy_, ph_ = self.page_bounds
+            cx0, cy0 = self.world_to_widget(-1e5, dy_)
+            cx1, cy1 = self.world_to_widget(1e5, dy_ + ph_)
+            painter.setClipRect(QRectF(cx0, cy0, cx1 - cx0, cy1 - cy0))
         self._draw_overlays(painter)
 
         # 선택 사각형

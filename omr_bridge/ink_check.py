@@ -2833,51 +2833,59 @@ def detect_system_time_signatures(score, gray, staff_groups):
 
 def apply_system_time_signatures(score, dets, printed=None):
     """[v7.92] 줄 머리에서 읽은 박자표(detect_system_time_signatures)를 박자 흐름에 넣는다.
-    Audiveris가 찍힌 것으로 내보낸 박자표(printed)가 있는 마디는 그것을 따르고, 나머지 줄 머리는 읽은 값을 쓴다.
-    곡 머리가 바뀌면 score.beats를, 줄 머리에서 앞과 달라지면 그 줄 첫 마디에 박자 바뀜을 넣는다. 반환: 알림 문구 목록."""
+    Audiveris가 찍힌 것으로 내보낸 박자표(printed)가 있는 마디는 손대지 않고 그것을 따른다(기호 C·₵ 등도 그대로).
+    읽은 값이 지금 흐름과 다른 줄이 하나라도 있을 때만 움직인다 — 곡 머리가 다르면 score.beats를, 줄 머리에서
+    앞과 달라지면 그 줄 첫 마디에 박자 바뀜을 넣는다. 반환: 알림 문구 목록."""
     if not dets or not score.measures:
         return []
+    printed = {int(n): (int(v[0]), int(v[1])) for n, v in (printed or {}).items()}
     ms = sorted(score.measures, key=lambda m: m.number)
     first_of = {}
     for m in ms:
         first_of.setdefault(m.system, m.number)
-    timeline = {}
+    mine = {}
     for line, d in dets.items():
-        if line in first_of:
-            timeline[first_of[line]] = (int(d[0]), int(d[1]), d[2])
-    for n, v in (printed or {}).items():
-        timeline[n] = (int(v[0]), int(v[1]), timeline.get(n, (0, 0, None))[2])
+        n = first_of.get(line)
+        if n is not None and n not in printed:
+            mine[n] = (int(d[0]), int(d[1]), d[2])
     cur, flow = (score.beats, score.beat_type), {}
     for m in ms:
         if m.time_sig_change:
             cur = tuple(m.time_sig_change)
         flow[m.number] = cur
-    if all(flow.get(n) == (t[0], t[1]) for n, t in timeline.items()):
+    if all(flow.get(n) == (t[0], t[1]) for n, t in mine.items()):
         return []
-    done = []
+    done, changed_lines = [], set()
     running = None
-    changed_lines = set()
     for m in ms:
-        t = timeline.get(m.number)
-        if t is None:
-            continue
-        tv = (t[0], t[1])
-        if running is None and m is ms[0]:
-            if tv != (score.beats, score.beat_type):
-                score.beats, score.beat_type = tv
-                score.time_sig_known = True
+        if m.number in mine:
+            t = mine[m.number]
+            tv = (t[0], t[1])
+            if running is None and m is ms[0]:
+                if tv != (score.beats, score.beat_type):
+                    score.beats, score.beat_type = tv
+                    score.time_sig_known = True
+                    changed_lines.add(m.system)
+                    done.append(f"{m.number}마디 {tv[0]}/{tv[1]}(곡 머리)")
+                    m.ts_printed = (tv[0], tv[1], t[2])
+            elif tv != running:
+                if tuple(m.time_sig_change or ()) != tv:
+                    done.append(f"{m.number}마디 {tv[0]}/{tv[1]}")
+                    changed_lines.add(m.system)
+                    m.ts_printed = (tv[0], tv[1], t[2])
+                m.time_sig_change = tv
+            running = tv
+        elif m.number in printed:
+            tv = printed[m.number]
+            if running is not None and tv != running and not m.time_sig_change:
+                m.time_sig_change = tv           # 곡 머리를 바꿔서 생긴 바뀜(통일비빔밥 9마디 6/8)
                 changed_lines.add(m.system)
-                done.append(f"{m.number}마디 {tv[0]}/{tv[1]}(곡 머리)")
-            m.time_sig_change = None
-        elif tv != (running or (score.beats, score.beat_type)):
-            if tuple(m.time_sig_change or ()) != tv:
-                done.append(f"{m.number}마디 {tv[0]}/{tv[1]}")
-                changed_lines.add(m.system)
-            m.time_sig_change = tv
+            running = tv
         else:
-            m.time_sig_change = None
-        m.ts_printed = (tv[0], tv[1], t[2])
-        running = tv
+            if m.time_sig_change:
+                running = tuple(m.time_sig_change)
+            elif running is None:
+                running = (score.beats, score.beat_type)
     cur = (score.beats, score.beat_type)
     for m in ms:
         if m.time_sig_change:
