@@ -2194,8 +2194,11 @@ def fix_durations_by_ink(score, gray, staff_groups, blobs=None):
     pre = []
     st_all = _ed.validate(score)
     for m in score.measures:
-        if (st_all.get(m.number) or ("ok",))[0] in ("ok", "anacrusis", "time_change") \
-                and getattr(score, "time_sig_known", True):
+        ok_m = (st_all.get(m.number) or ("ok",))[0] in ("ok", "anacrusis", "time_change") \
+            and getattr(score, "time_sig_known", True)
+        # [v8.21] 검산이 맞아도 버려진 머리가 남은 마디는 본다 — 덧줄에 걸린 C♯4 머리를 D4 2분음표로 읽어 박이 넘치자
+        # 뒤 8분음표 둘을 버려 우연히 4박이 된 마디(성가 454번 2·6·10마디)
+        if ok_m and not any((getattr(m, "unexplained_heads", None) or {}).values()):
             continue                               # (박자표 없는 곡은 검산이 맞아도 본다 — 성가 195 아멘)
         for e in m.elements:
             if e.kind == "note" and e.duration_base == 2 and not e.is_grace and e.src_bbox \
@@ -5070,13 +5073,15 @@ def recover_omr_events(score, omr_path, staff_groups, sheet=None, gray=None):
         if not grp or not bd or bd[1] > 1e8:
             continue
         cap = ed._capacity_of(score, m)
-        for sn in sorted({e.staff_no for e in m.elements}):
+        # [v8.21] 통째로 빈 마디(Audiveris가 꼬리를 이음줄로 읽어 리듬을 못 맞추자 마디를 비워 내보냄 — 싫어도 싫어도
+        # 7마디)도 본다: 보표마다 .omr의 머리·기둥·꼬리로 채워 본다
+        for sn in (sorted({e.staff_no for e in m.elements}) or list(range(1, len(grp) + 1))):
             if sn - 1 >= len(grp):
                 continue
             ys = grp[sn - 1]
             il = (ys[4] - ys[0]) / 4.0
             mine = [e for e in m.elements if e.staff_no == sn and not e.is_grace]
-            if not mine or any(not e.src_bbox for e in mine):
+            if any(not e.src_bbox for e in mine):
                 continue
             xs = sorted({e.src_bbox[0] for e in mine})
 
@@ -5107,7 +5112,7 @@ def recover_omr_events(score, omr_path, staff_groups, sheet=None, gray=None):
                     v = unders[0]
                     have = sums[v]
             else:
-                v = min(e.voice_no for e in mine)
+                v = min((e.voice_no for e in mine), default=1)
                 have = vsum(mine)
             # [v8.10] 다른 음과 같은 자리(세로로 겹침)에 있는 쉼표는 다른 성부의 쉼표일 수 있다 — 그 쉼표를 빼고 나머지를
             # 한 줄로 이었을 때 맞으면 쉼표만 다른 성부로 보낸다(오 내 사랑 5마디: 아래 2분쉼표가 위 성부 G·F 뒤에 붙어 읽힘)
@@ -5196,7 +5201,16 @@ def recover_omr_events(score, omr_path, staff_groups, sheet=None, gray=None):
                              and by_ + bh_ > sy_ - 0.3 * il)
                     if nb:
                         base = max(base, {1: 8, 2: 16}.get(nb, 32))
-                    elif base == 4 and gray is not None:
+                    if base == 4 and gray is not None and not nb:
+                        # [v8.21] .omr에 꼬리가 없으면 잉크로 꼬리 수(꼬리를 이음줄로 읽은 악보)
+                        from score.model import Element as _El2
+                        pr2 = _El2(kind="note", duration_base=4, dotted=False, src_bbox=(x0, y0, x1 - x0, y1 - y0),
+                                   src_x=x0, staff_no=sn)
+                        pr2.src_stem = (sx_, sy_, sy_ + sh_)
+                        nf_ = _flag_strokes(gray, pr2, il) or 0
+                        if nf_:
+                            base = min(64, 4 * (2 ** int(nf_)))
+                    if base == 4 and gray is not None and not nb:
                         # [v8.10] .omr에 빔이 없으면 잉크로(Audiveris가 빔을 놓친 악보)
                         from score.model import Element as _El
                         pr = _El(kind="note", duration_base=4, dotted=False, src_bbox=(x0, y0, x1 - x0, y1 - y0),
@@ -5295,6 +5309,17 @@ def recover_omr_events(score, omr_path, staff_groups, sheet=None, gray=None):
                         continue
                     if acy > hy and acy - hy > 2.4 * il and acy > ys[4] + 1.0 * il:
                         continue                 # 머리에서 먼 오선 아래 = 가사 자리(가사 글자를 악센트로 오인)
+                    if kind in ("staccato", "staccatissimo", "tenuto") and abs(acy - hy) > 2.5 * il:
+                        # [v8.21] 작은 점·선은 머리(또는 기둥 끝) 가까이에만 — 멀리 있는 점은 볼타 '1.'의 점 등
+                        # (싫어도 싫어도 7마디: 1번 괄호 '1.'의 점을 스타카토로)
+                        st0 = None
+                        for (sx2, sy2, sw2, sh2), _s2 in items["stem"]:
+                            if abs(sx2 - (near.src_bbox[0] + near.src_bbox[2] / 2.0)) < 1.0 * il \
+                                    and sy2 - 0.5 * il <= hy <= sy2 + sh2 + 0.5 * il:
+                                st0 = (sy2, sy2 + sh2)
+                                break
+                        if st0 is None or min(abs(acy - st0[0]), abs(acy - st0[1])) > 1.2 * il:
+                            continue
                     near.articulations.append({"kind": kind, "above": acy < hy,
                                                "dx": acx - (near.src_bbox[0] + near.src_bbox[2] / 2.0), "dy": acy - hy})
             else:
@@ -9261,3 +9286,164 @@ def complete_triplets_from_suggestions(score, gray, staff_groups):
                 m.elements.remove(new)
             break
     return ["셋잇단 셋 중 못 읽은 음(제안 음표)을 원본의 숫자 3을 보고 넣었습니다: " + ", ".join(done)] if done else []
+
+
+def _repeat_dots_at(gray, ys, il, xa, xb):
+    """[v8.21] (xa~xb) 사이에서 도돌이 점 두 개(오선 2·3번째 칸 가운데, 지름 0.3~0.75칸)를 찾는다. 반환 점들 가운데 x 또는 None."""
+    H, W = gray.shape[:2]
+    xa, xb = int(max(0, xa)), int(min(W, xb))
+    if xb - xa < 3:
+        return None
+    xs = []
+    for k in (1, 2):                         # 위에서 둘째·셋째 칸
+        cy = (ys[k] + ys[k + 1]) / 2.0
+        y0, y1 = int(cy - 0.42 * il), int(cy + 0.42 * il) + 1
+        reg = (gray[y0:y1, xa:xb] < 140).astype(np.uint8)
+        n, lab, st, cen = cv2.connectedComponentsWithStats(reg, 8)
+        best = None
+        for j in range(1, n):
+            bx, by, bw, bh, ar = st[j]
+            if not (0.25 * il <= bw <= 0.75 * il and 0.25 * il <= bh <= 0.75 * il and ar >= 0.6 * bw * bh):
+                continue
+            if by == 0 or by + bh >= reg.shape[0]:
+                continue                     # 칸 밖으로 이어지는 것(음표 머리·기둥)
+            best = xa + cen[j][0]
+        if best is None:
+            return None
+        xs.append(best)
+    if abs(xs[0] - xs[1]) > 0.4 * il:
+        return None
+    return (xs[0] + xs[1]) / 2.0
+
+
+def detect_repeat_signs(score, gray, staff_groups):
+    """[v8.21] Audiveris가 놓친 도돌이표를 원본의 도돌이 점으로 찾는다 — 끝 마디선 바로 왼쪽에 점 둘이면 '도돌이 끝',
+    마디(줄 첫 마디는 조표 뒤) 시작 마디선 바로 오른쪽에 점 둘이면 '도돌이 시작'(성가 295번: 줄마다 |: … :|인데
+    끝은 마침줄로, 시작은 아예 못 읽음). 여러 보표 줄은 모든 보표에 점이 있어야 한다. 반환: 알림 문구 목록."""
+    if gray is None:
+        return []
+    ms = sorted(score.measures, key=lambda m: m.number)
+    first_of = {}
+    for m in ms:
+        first_of.setdefault(m.system, m.number)
+    ends, starts = [], []
+    for m in ms:
+        grp = (staff_groups or {}).get(m.system) or []
+        bd = getattr(m, "_src_bounds", None)
+        if not grp or not bd or bd[1] > 1e8:
+            continue
+        il = (grp[0][4] - grp[0][0]) / 4.0
+        if m.end_barline != "repeat_end":
+            if all(_repeat_dots_at(gray, ys, il, bd[1] - 1.6 * il, bd[1] - 0.05 * il) is not None for ys in grp):
+                m.end_barline = "repeat_end"
+                ends.append(m.number)
+        if not getattr(m, "start_repeat", False):
+            firsts = [e.src_bbox[0] for e in m.elements if e.src_bbox]
+            x_end = (min(firsts) - 0.2 * il) if firsts else bd[0] + 3 * il
+            # 줄 첫 마디: 조표·박자표 뒤의 굵은 선+점 — 첫 기호 왼쪽 4칸 안
+            xa = (x_end - 4.0 * il) if first_of.get(m.system) == m.number else bd[0]
+            xs = [_repeat_dots_at(gray, ys, il, xa, min(x_end, xa + 4.0 * il)) for ys in grp]
+            if all(x is not None for x in xs):
+                m.start_repeat = True
+                if first_of.get(m.system) == m.number:
+                    m.start_repeat_x = float(min(xs) - 1.0 * il)
+                starts.append(m.number)
+    out = []
+    if ends or starts:
+        out.append("원본의 도돌이 점으로 도돌이표를 넣었습니다: "
+                   + ", ".join([f"{n}마디 끝" for n in ends] + [f"{n}마디 시작" for n in starts]))
+    return out
+
+
+def drop_rests_on_text(score, text_items, staff_groups):
+    """[v8.21] 오선 밖에서 PDF 글자(절 수 '(7)' 등)와 겹치는 쉼표는 글자를 쉼표로 읽은 것 — 지운다
+    (성가 295번 줄 끝 '(7)'·'(6)'을 8분쉼표로 읽어 겹세로줄에 겹쳐 그려짐). 반환: 지운 수."""
+    boxes = []
+    for it in text_items or []:
+        t = (it.get("text") or "").strip()
+        if not t or it.get("x0") is None:
+            continue
+        try:
+            x0, x1, y, h = float(it["x0"]), float(it["x1"]), float(it["y"]), float(it.get("h") or 0)
+        except (TypeError, ValueError, KeyError):
+            continue
+        boxes.append((x0, y - 0.3 * h, x1, y + 1.3 * h))
+    n = 0
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        for e in list(m.elements):
+            if e.kind != "rest" or not e.src_bbox or e.staff_no - 1 >= len(grp):
+                continue
+            ys = grp[e.staff_no - 1]
+            x, y, w, h = e.src_bbox
+            cy = y + h / 2.0
+            if ys[0] <= cy <= ys[4]:
+                continue
+            if any(min(x + w, b[2]) - max(x, b[0]) > 0.3 * w and min(y + h, b[3]) - max(y, b[1]) > 0.3 * h for b in boxes):
+                m.elements.remove(e)
+                n += 1
+    return n
+
+
+def complete_chord_ties(score, gray, staff_groups):
+    """[v8.21] 화음 붙임줄의 빠진 한 가닥: 한 화음의 다른 음들은 다음 화음의 같은 음으로 붙임줄이 이어지는데 한 음만
+    없고, 원본에서 그 두 머리 사이(바깥쪽 — 위 음은 위, 아래 음은 아래)에 곡선 잉크가 이어지면 붙임줄을 넣는다.
+    Audiveris가 그 짧은 붙임줄을 두 조각(신뢰도 0.39·0.45)으로 읽어 버렸다(싫어도 싫어도 14마디 — 12마디는 한 조각 0.60).
+    반환: 넣은 수."""
+    from score.model import Arc
+    if gray is None:
+        return 0
+    H, W = gray.shape[:2]
+    arcs = list(getattr(score, "arcs", None) or [])
+    tied = {(id(a.start), id(a.stop)) for a in arcs if a.kind == "tie"}
+    tie_from = {id(a.start) for a in arcs if a.kind == "tie"}
+    n = 0
+    ms = sorted(score.measures, key=lambda q: q.number)
+    for i, m in enumerate(ms):
+        grp = (staff_groups or {}).get(m.system) or []
+        nxt = ms[i + 1] if i + 1 < len(ms) and ms[i + 1].system == m.system else None
+        chords = {}
+        for e in m.elements:
+            if e.kind == "note" and e.chord_group not in (-1, None) and e.src_bbox:
+                chords.setdefault(e.chord_group, []).append(e)
+        for cg, mem in chords.items():
+            if len(mem) < 2 or not any(id(e) in tie_from for e in mem):
+                continue
+            # 다음 화음: 같은 마디 뒤쪽 또는 다음 마디 첫 화음
+            x_me = mem[0].src_bbox[0]
+            pool = [e for e in m.elements if e.kind == "note" and e.src_bbox and e.src_bbox[0] > x_me + 5]
+            if not pool and nxt is not None:
+                pool = [e for e in nxt.elements if e.kind == "note" and e.src_bbox]
+            if not pool:
+                continue
+            x_next = min(e.src_bbox[0] for e in pool)
+            nchord = [e for e in pool if abs(e.src_bbox[0] - x_next) < 10]
+            top = min(mem, key=lambda e: e.src_bbox[1])
+            for e in mem:
+                if id(e) in tie_from:
+                    continue
+                tgt = next((q for q in nchord if q.step == e.step and q.octave == e.octave and q.staff_no == e.staff_no), None)
+                if tgt is None or (id(e), id(tgt)) in tied or e.staff_no - 1 >= len(grp):
+                    continue
+                ys = grp[e.staff_no - 1]
+                il = (ys[4] - ys[0]) / 4.0
+                above = e is top
+                hy = e.src_bbox[1] + e.src_bbox[3] / 2.0
+                xa = int(e.src_bbox[0] + e.src_bbox[2] + 0.1 * il)
+                xb = int(tgt.src_bbox[0] - 0.1 * il)
+                if xb - xa < 0.6 * il:
+                    continue
+                ya, yb = (int(hy - 1.6 * il), int(hy - 0.35 * il)) if above else (int(hy + 0.35 * il), int(hy + 1.6 * il))
+                ya, yb = max(0, ya), min(H, yb)
+                reg = gray[ya:yb, xa:xb] < 140
+                # 오선(가로로 꽉 찬 줄)은 빼고 본다
+                full = reg.mean(axis=1) > 0.9
+                reg[full, :] = False
+                cols = reg.any(axis=0)
+                if cols.mean() >= 0.8:
+                    a = Arc(start=e, stop=tgt, kind="tie", above=above)
+                    score.arcs.append(a)
+                    e.tie_start, tgt.tie_stop = True, True
+                    tied.add((id(e), id(tgt)))
+                    n += 1
+    return n

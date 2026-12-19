@@ -665,8 +665,18 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                     if _lk == "auto":
                         _lk = _ENG.get("lyric_font") or "gothic"
                     _lf = _font_header if _lk == "myeongjo" else _font_ko
-                    d.text((X(ly["x"]), Y(ly["y"] - lyric_y_off)), ly["text"], fill=INK,
-                           font=_lf(ly["h"] * F / KO_GLYPH_HEIGHT_RATIO), anchor="mm")
+                    _cxs = ly.get("cxs")
+                    if _cxs and len(_cxs) == len(ly["text"]) and abs(ly["x"] - (_cxs[0] + _cxs[-1]) / 2.0) < 0.6 * ly["h"]:
+                        # [v8.21] 여러 글자 가사(낭송 줄 '하늘에 계신 천주')는 글자마다 원본 자리에 — 글꼴 너비가 달라
+                        # 통째로 가운데 맞춤하면 여러 절의 세로 줄이 어긋나 보였다(성가 295번). 음표를 옮기면 함께 옮겨지도록
+                        # 가운데 x(ly["x"])가 원본 그대로일 때만.
+                        _fnt = _lf(ly["h"] * F / KO_GLYPH_HEIGHT_RATIO)
+                        for _ch, _cx in zip(ly["text"], _cxs):
+                            if _ch.strip():
+                                d.text((X(_cx), Y(ly["y"] - lyric_y_off)), _ch, fill=INK, font=_fnt, anchor="mm")
+                    else:
+                        d.text((X(ly["x"]), Y(ly["y"] - lyric_y_off)), ly["text"], fill=INK,
+                               font=_lf(ly["h"] * F / KO_GLYPH_HEIGHT_RATIO), anchor="mm")
 
     # [유령 요소 표시 — 실사용 검증 후] Audiveris가 단선율 악보에서 실제로는
     # 없는 쉼표를 보조 성부(voice 2 등)에 혼자 만들어 같은 위치의 음표와

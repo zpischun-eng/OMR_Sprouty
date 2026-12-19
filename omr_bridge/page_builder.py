@@ -441,6 +441,13 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             ik.snap_rest_boxes(score, ik._gray(img, up), groups)                       # [v8.10] 네모 쉼표 높이
             notes += ik.normalize_side_rests(score, groups)                            # [v8.10] 겹친 쉼표만 다른 성부
             ik.tidy_hairpins(score, ik._gray(img, up), groups)                       # [v8.20] 겹친 쐐기·끝 늘리기
+            notes += ik.detect_repeat_signs(score, ik._gray(img, up), groups)          # [v8.21] 도돌이 점
+            _nct = ik.complete_chord_ties(score, ik._gray(img, up), groups)
+            if _nct:
+                notes.append(f"화음 붙임줄의 빠진 가닥 {_nct}개를 원본에서 찾아 넣었습니다")
+            _nrt = ik.drop_rests_on_text(score, list(ctx.get("text_items") or []), groups)
+            if _nrt:
+                notes.append(f"글자(절 수 등)를 쉼표로 읽은 {_nrt}곳을 지웠습니다")
             ik.fill_required_accidentals(score, ik._gray(img, up), groups)                                       # [v8.20] 마디 안 되돌림 임시표
             _ndw = ik.drop_dynamics_in_words(score, list(ctx.get("text_items") or []) + list(ctx.get("header_items") or []))
             _ndw += ik.drop_dynamics_in_ink_words(score, ik._gray(img, up), groups)

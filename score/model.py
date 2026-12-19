@@ -728,6 +728,8 @@ def attach_lyrics(score, tokens, interline):
                                   "h": tk["h"], "d": best_d, "_tk": tk}
         if tk.get("hdy") is not None:
             best.lyrics[tk["row"]].update(hdy=tk["hdy"], hw=tk.get("hw"))
+        if tk.get("cxs") and len(tk["cxs"]) == len(tk["text"]):
+            best.lyrics[tk["row"]]["cxs"] = list(tk["cxs"])
         attached += 1
     # [v3.63] 낭송음(그레고리오 성가의 온음표 하나에 여러 낱말 — "그리스도와 함께 다시 살게 되었으니"):
     # 붙지 못한 음절이 온음표(또는 다음 음까지 6칸 넘게 빈 음) 오른쪽 빈자리에 있으면 그 음의 가사에 이어 붙인다.
@@ -769,13 +771,27 @@ def attach_lyrics(score, tokens, interline):
 
         def w_(t):
             return t["h"] * (0.95 if any("\uac00" <= c <= "\ud7a3" for c in t["text"]) else 0.55 * len(t["text"]))
+        def cx_list(t):
+            # [v8.21] 글자마다 원본 가운데 x(있으면 PDF 글자 자리, 없으면 토막 너비를 고르게 나눔)
+            if t.get("cxs") and len(t["cxs"]) == len(t["text"]):
+                return list(t["cxs"])
+            n_ = max(1, len(t["text"]))
+            ww = w_(t) if n_ == 1 else t["h"] * 0.95 * n_
+            return [t["x"] - ww / 2 + ww * (i + 0.5) / n_ for i in range(n_)]
         text = allt[0]["text"]
+        cxs = cx_list(allt[0])
         for p_, t in zip(allt, allt[1:]):
             gap_ = (t["x"] - w_(t) / 2) - (p_["x"] + w_(p_) / 2)
-            text += (" " if gap_ > 0.45 * t["h"] else "") + t["text"]
+            if gap_ > 0.45 * t["h"]:
+                text += " "
+                cxs.append((cxs[-1] + cx_list(t)[0]) / 2.0)
+            text += t["text"]
+            cxs += cx_list(t)
         x0 = allt[0]["x"] - w_(allt[0]) / 2
         x1 = allt[-1]["x"] + w_(allt[-1]) / 2
         a.lyrics[row].update({"text": text, "x": (x0 + x1) / 2})
+        if len(cxs) == len(text):
+            a.lyrics[row]["cxs"] = cxs
     for e in (x for v in by_line.values() for x in v):
         for ly in e.lyrics.values():
             ly.pop("_tk", None)

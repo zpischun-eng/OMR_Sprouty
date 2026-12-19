@@ -376,6 +376,8 @@ def extract_lyric_tokens(pdf_path, page_index, dpi, crop_x0, crop_y0, staves, in
                 tok = {"text": "-" if text == "―" else text,
                        "x": x_, "y": rw["cy"], "h": h,
                        "line": line_idx, "staff": staff_no, "row": ri}
+                if len(w) >= 2 and tok["text"] != "-":        # [v8.21] 글자마다 원본 가운데 x(여러 글자 가사를 원본 간격 그대로)
+                    tok["cxs"] = [(c[2] + c[3]) / 2.0 for c in w]
                 if tok["text"] == "-" and len(w) == 1:        # [v3.71] 붙임표의 실제 높이·길이(원본 그대로 긋기)
                     tok["hdy"] = (w[0][0] + w[0][1]) / 2 - rw["cy"]   # 줄 가운데에서 얼마나 위·아래인지
                     tok["hw"] = w[0][3] - w[0][2]
