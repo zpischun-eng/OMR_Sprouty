@@ -8136,6 +8136,7 @@ def split_far_chord_groups(score, staff_groups):
     for m in score.measures:
         grp = (staff_groups or {}).get(m.system) or []
         by = {}
+        orphans = []
         for e in m.elements:
             if e.kind == "note" and e.chord_group not in (-1, None) and e.src_bbox:
                 by.setdefault(e.chord_group, []).append(e)
@@ -8170,10 +8171,35 @@ def split_far_chord_groups(score, staff_groups):
                     e.src_x = int(min(q.src_bbox[0] for q in cl))
                 if len(cl) == 1:
                     cl[0].chord_group = -1
+                    orphans.append((cl[0], il))
                 elif i > 0:
                     for e in cl:
                         e.chord_group = top
                     top += 1
+        # [v8.23] 떼어 낸 음이 바로 그 자리(0.5칸 안)의 같은 성부·같은 길이 음과 화음이면 그 화음으로 다시 붙인다
+        # (하얀 겨울로 간다 35마디: Audiveris가 옥타브 화음 머리를 옆 화음 번호로 뒤섞어, 떼기만 하면 셋잇단 박이 넘쳤다)
+        for e, il in orphans:
+            if e.chord_group not in (-1, None):
+                continue
+            ex = e.src_bbox[0] + e.src_bbox[2] / 2.0
+            best = None
+            for q in m.elements:
+                if q is e or q.kind != "note" or not q.src_bbox or q.is_grace != e.is_grace:
+                    continue
+                if q.staff_no != e.staff_no or q.voice_no != e.voice_no or q.duration_base != e.duration_base:
+                    continue
+                d = abs(q.src_bbox[0] + q.src_bbox[2] / 2.0 - ex)
+                if d <= 0.5 * il and (best is None or d < best[0]):
+                    best = (d, q)
+            if best is None:
+                continue
+            q = best[1]
+            if q.chord_group in (-1, None):
+                q.chord_group = top
+                top += 1
+            e.chord_group = q.chord_group
+            e.in_triplet = q.in_triplet
+            e.src_x = q.src_x = int(min(e.src_bbox[0], q.src_bbox[0]))
     return n
 
 
