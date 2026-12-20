@@ -491,7 +491,9 @@ def _log_interlines(log_path):
 
 def estimate_beam_height(gray, il):
     """원본에서 빔 두께(px): 가로로 1.6칸 이상 이어지는 굵은 잉크만 남긴 뒤 세로 길이의 최빈값.
-    오선(얇음)·글자(짧음)는 걸러진다. 표본이 모자라면 None."""
+    오선(얇음)·글자(짧음)는 걸러진다. 표본이 모자라면 None.
+    (Audiveris에 넘기는 값 — v4.54부터 이 값으로 다시 인식해 왔다. 가로 열기 뒤에 재므로 실제보다 조금 얇게 나오는데,
+    Audiveris는 오히려 그 값에서 빔을 잘 찾는다: 오 내 사랑 실제 12px, 이 값 10px로 다시 인식해야 빔을 다 읽음.)"""
     import cv2
     import numpy as np
     bw = (gray < 140).astype(np.uint8)
@@ -510,6 +512,49 @@ def estimate_beam_height(gray, il):
         return None
     h = int(np.argmax(hist))
     if hist[h] < 0.35 * hist.sum():          # 뚜렷한 최빈값이 없으면 믿지 않는다
+        return None
+    return h
+
+
+def measure_beam_thickness(gray, il):
+    """[v8.24] 원본 빔의 실제 두께(px) — '다시 인식할지' 판단에만 쓴다. 표본이 모자라면 None.
+    · 원본 잉크의 세로 토막으로 잰다(가로 열기 그림에서 재면 기울어진 빔은 가장자리 줄이 지워져 얇게 나온다)
+    · 오선에 걸친 토막은 뺀다(오선 두께가 더해짐), 오선 위·아래 2.5칸 밖은 뺀다(제목 굵은 글자 획)
+    성가 012: 옛 방식 10px(제목 획) ↔ 실제 14px = Audiveris 값 → 그런데도 10px로 다시 인식해 굵은 8분 빔을 놓치거나
+    16분 겹빔으로 읽었다(실습실 v8.22 성가 틀린 마디 5→15의 주원인)."""
+    import cv2
+    import numpy as np
+    bw = (gray < 140).astype(np.uint8)
+    k = max(5, int(1.6 * il))
+    hor = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (k, 1)))
+    staff = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(k + 1, int(10 * il)), 1)))
+    rows = np.where(staff.any(axis=1))[0]
+    if not rows.size:
+        return None
+    near = np.zeros(bw.shape[0], bool)
+    pad = int(2.5 * il)
+    for r in rows:
+        near[max(0, r - pad):r + pad + 1] = True
+    staff = cv2.dilate(staff, np.ones((3, 1), np.uint8))
+    hist = np.zeros(int(il * 1.5) + 2, int)
+    lo, hi = 0.3 * il, 1.4 * il
+    for x in range(0, bw.shape[1], 3):
+        col = bw[:, x]
+        d = np.diff(np.concatenate([[0], col, [0]]).astype(np.int8))
+        st, en = np.where(d == 1)[0], np.where(d == -1)[0]
+        if not st.size:
+            continue
+        cs = np.concatenate([[0], np.cumsum(hor[:, x])])
+        ss_ = np.concatenate([[0], np.cumsum(staff[:, x])])
+        keep = ((cs[en] - cs[st]) > 0) & ((ss_[en] - ss_[st]) == 0) & near[st]
+        L = (en - st)[keep]
+        L = L[(L >= lo) & (L <= hi)]
+        if L.size:
+            np.add.at(hist, L, 1)
+    if hist.sum() < 40:
+        return None
+    h = int(np.argmax(hist))
+    if hist[h] < 0.35 * hist.sum():
         return None
     return h
 
@@ -544,8 +589,11 @@ def beam_retry_option(log_path, gray):
     h = estimate_beam_height(gray, il_main)
     if h is None or not (0.35 * il_small <= h <= 0.9 * il_main):
         return []
-    if not log_has_beam_warning(log_path) and abs(h - weak) < max(2, 0.2 * weak):
-        return []
+    if not log_has_beam_warning(log_path):
+        # [v8.24] 다시 인식할지는 '실제 두께'로 판단한다 — Audiveris 값과 2px 안이면 그대로 둔다
+        real = measure_beam_thickness(gray, il_main)
+        if real is None or abs(real - weak) < 2:
+            return []
     return ["-option", f"{BEAM_OPTION_KEY}={h}"]
 
 
