@@ -9392,6 +9392,31 @@ def detect_repeat_signs(score, gray, staff_groups):
     return out
 
 
+def drop_far_rests(score, staff_groups):
+    """[v8.25] 오선에서 2.5칸 넘게 떨어진(가사 줄) 쉼표가 그 성부의 유일한 쉼표·음이 아닌 '덤' 성부를 만들면 가사 글자를
+    쉼표로 읽은 것 — 지운다(성가 282 의로운 성 요셉 18마디: 가사 글자를 4분쉼표로 읽어 둘째 성부가 생기고, 그 뒤
+    4분음표가 그 성부로 넘어가 첫 성부가 1.5박 모자람). 다성부 쉼표는 덧줄 높이(오선 밖 2칸 안)에 있다. 반환: 지운 수."""
+    n = 0
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        for e in list(m.elements):
+            if e.kind != "rest" or not e.src_bbox or e.staff_no - 1 >= len(grp):
+                continue
+            ys = grp[e.staff_no - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            x, y, w, h = e.src_bbox
+            cy = y + h / 2.0
+            if ys[0] - 2.5 * il <= cy <= ys[4] + 2.5 * il:
+                continue
+            others = [q for q in m.elements if q is not e and q.staff_no == e.staff_no and q.voice_no == e.voice_no
+                      and q.kind == "rest"]
+            if others:
+                continue
+            m.elements.remove(e)
+            n += 1
+    return n
+
+
 def drop_rests_on_text(score, text_items, staff_groups):
     """[v8.21] 오선 밖에서 PDF 글자(절 수 '(7)' 등)와 겹치는 쉼표는 글자를 쉼표로 읽은 것 — 지운다
     (성가 295번 줄 끝 '(7)'·'(6)'을 8분쉼표로 읽어 겹세로줄에 겹쳐 그려짐). 반환: 지운 수."""
@@ -9484,6 +9509,76 @@ def complete_chord_ties(score, gray, staff_groups):
                     tied.add((id(e), id(tgt)))
                     n += 1
     return n
+
+
+def _beam_levels_between(gray, a, b, il):
+    """[v8.25] 두 음 머리 사이 가운데 세로줄에서 빔 줄 수(굵은 띠 수)를 센다 — 기둥 정보(.omr)가 없어도 된다.
+    머리 위쪽(기둥 위)과 아래쪽(기둥 아래) 4.5칸 안을 보고 띠가 있는 쪽을 쓴다. 0 = 못 찾음."""
+    if not (a.src_bbox and b.src_bbox):
+        return 0
+    H, W = gray.shape[:2]
+    xa = a.src_bbox[0] + a.src_bbox[2] / 2.0
+    xb = b.src_bbox[0] + b.src_bbox[2] / 2.0
+    xm = int(round((xa + xb) / 2.0))
+    if not (2 <= xm < W - 2):
+        return 0
+    top = min(a.src_bbox[1], b.src_bbox[1])
+    bot = max(a.src_bbox[1] + a.src_bbox[3], b.src_bbox[1] + b.src_bbox[3])
+    best = 0
+    for y0, y1 in ((int(top - 4.5 * il), int(top - 0.3 * il)), (int(bot + 0.3 * il), int(bot + 4.5 * il))):
+        y0, y1 = max(0, y0), min(H, y1)
+        if y1 - y0 < 3:
+            continue
+        col = (gray[y0:y1, xm - 1:xm + 2] < 140).all(axis=1)
+        n = run = 0
+        for v in list(col) + [False]:
+            if v:
+                run += 1
+            else:
+                if 0.25 * il <= run <= 1.1 * il:
+                    n += 1
+                run = 0
+        best = max(best, n)
+    return best
+
+
+def fix_overcounted_beams(score, gray, staff_groups):
+    """[v8.25] 굵고 기울어진 8분 빔 하나를 Audiveris가 16분 겹빔으로 읽어 박이 모자란 마디(성가 204 주의 성심 홀로 8마디:
+    G·F♯ 8분 둘을 16분으로). 박이 모자란 마디에서, 빔 묶음의 모든 16분음표 기둥 끝에 빔이 한 줄만 보이면 그 묶음을 8분으로
+    바꿔 보고 마디가 맞을 때만 둔다. 반환: 알림 문구 목록."""
+    from score import editing as ed
+    if gray is None:
+        return []
+    out = []
+    for m in score.measures:
+        cap = ed._capacity_of(score, m)
+        if ed.measure_status(m, cap) != "under":
+            continue
+        grp = (staff_groups or {}).get(m.system) or []
+        groups = {}
+        for e in m.elements:
+            if e.kind == "note" and not e.is_grace and getattr(e, "beam_group", -1) not in (-1, None):
+                groups.setdefault((e.staff_no, e.voice_no, e.beam_group), []).append(e)
+        cands = []
+        for (sn, v, bg), mem in groups.items():
+            if sn - 1 >= len(grp):
+                continue
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            six = [e for e in mem if e.duration_base == 16 and not e.in_triplet and not e.dotted]
+            if len(six) < 2 or len(six) != len([e for e in mem if e.duration_base >= 16]):
+                continue
+            if all(_beam_levels_between(gray, a, b, il) == 1 for a, b in zip(six, six[1:])):
+                cands.append(six)
+        for six in cands:
+            for e in six:
+                e.duration_base = 8
+            if ed.measure_status(m, cap) in ("ok", "anacrusis", "time_change"):
+                out.append(f"{m.number}마디 16분→8분(빔이 한 줄)")
+                break
+            for e in six:
+                e.duration_base = 16
+    return out
 
 
 def recover_triplets_multi(score, gray, staff_groups):

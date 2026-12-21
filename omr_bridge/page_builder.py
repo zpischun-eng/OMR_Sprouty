@@ -407,11 +407,13 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         _nfl = ik.drop_slurs_on_flags(score, groups)   # [v7.42→v7.43] 음표 꼬리를 읽은 이음줄(길이 고치기 앞)
         if _nfl:
             notes.append(f"음표 꼬리를 잘못 읽은 이음줄 {_nfl}개를 뺐습니다")
+        ik.drop_far_rests(score, groups)                                               # [v8.25] 가사 줄의 쉼표
         ik.refresh_unexplained(score)                                                  # [v7.41] 쓴 머리 빼고 다시 셈
         _col = ik.collapse_split_voices(score, groups)                                 # [v7.41] 쪼개진 성부 모으기
         ik.split_far_chord_groups(score, groups)                                     # [v8.10] 떨어진 화음 번호
         notes += ik.fix_unbeamed_quarters(score, ik._gray(img, up), groups)        # [v8.10] 놓친 빔
         notes += ik.fix_durations_by_ink(score, ik._gray(img, up), groups, blobs)   # [v3.62] 머리 속·점 수·꼬리로 길이 확인
+        notes += ik.fix_overcounted_beams(score, ik._gray(img, up), groups)        # [v8.25] 굵은 8분 빔을 겹빔으로
         _mv = ik.fix_multivoice_flags(score, ik._gray(img, up), groups)              # [v7.43] 두 성부 마디 꼬리 수
         _rmv = ik.recover_multivoice_heads(score, blobs, ik._gray(img, up), groups)
         if _rmv:
