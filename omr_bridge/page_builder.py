@@ -445,6 +445,11 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             notes += ik.normalize_side_rests(score, groups)                            # [v8.10] 겹친 쉼표만 다른 성부
             ik.tidy_hairpins(score, ik._gray(img, up), groups)                       # [v8.20] 겹친 쐐기·끝 늘리기
             notes += ik.detect_repeat_signs(score, ik._gray(img, up), groups)          # [v8.21] 도돌이 점
+            try:
+                notes += ik.recover_arcs_more(score, ik._gray(img, up), groups)          # [v8.30] 화음·짧은·줄 넘는 호
+            except Exception:
+                import traceback
+                traceback.print_exc()
             _nct = ik.complete_chord_ties(score, ik._gray(img, up), groups)
             if _nct:
                 notes.append(f"화음 붙임줄의 빠진 가닥 {_nct}개를 원본에서 찾아 넣었습니다")

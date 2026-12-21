@@ -3618,6 +3618,366 @@ def recover_arcs(score, gray, staff_groups, _dbg=None):
     return out
 
 
+def _scan_arc(gray, grp, il, xa, xb, ya, yb, above, erase, left_max, right_min, min_w):
+    """[v8.30] 영역 [xa,xb)×[ya,yb)에서 호(붙임줄·이음줄) 잉크를 찾는다 — recover_arcs와 같은 판정(얇고, 한 세로줄에
+    한 토막, 가운데가 휜 덩어리)을 쓰되 끝 조건을 넘겨받는다: 왼쪽 끝 x ≤ left_max, 오른쪽 끝 x ≥ right_min(영역 기준).
+    erase: 지울 상자들(음 머리 등, 원본 좌표). 반환 (폭, 위쪽인가, 원본 상자, 휨/칸, 원본 곡선) 또는 None."""
+    H, W = gray.shape[:2]
+    xa, xb, ya, yb = int(max(0, xa)), int(min(W, xb)), int(max(0, ya)), int(min(H, yb))
+    if xb - xa < 0.8 * il or yb - ya < il:
+        return None
+    reg = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
+    for (ex, ey, ew, eh) in erase:
+        x0_, x1_ = int(ex - 0.1 * il) - xa, int(ex + ew + 0.1 * il) - xa
+        y0_, y1_ = int(ey - 0.1 * il) - ya, int(ey + eh + 0.1 * il) - ya
+        if x1_ <= 0 or y1_ <= 0 or x0_ >= reg.shape[1] or y0_ >= reg.shape[0]:
+            continue
+        reg[max(0, y0_):max(0, y1_), max(0, x0_):max(0, x1_)] = 0
+    lt = max(2, int(round(0.09 * il)))
+    for ly in [y for g in grp for y in g]:
+        r0, r1 = int(round(ly)) - lt - ya, int(round(ly)) + lt - ya
+        if r1 < 0 or r0 >= reg.shape[0]:
+            continue
+        r0c, r1c = max(0, r0), min(reg.shape[0] - 1, r1)
+        up_ = reg[r0c - 1] if r0c - 1 >= 0 else np.zeros(reg.shape[1], np.uint8)
+        dn_ = reg[r1c + 1] if r1c + 1 < reg.shape[0] else np.zeros(reg.shape[1], np.uint8)
+        bsum = reg[r0c:r1c + 1].sum(axis=0)
+        nz = bsum[bsum > 0]
+        lth = int(np.percentile(nz, 25)) if len(nz) else 0
+        clear = (up_ == 0) & (dn_ == 0) & (bsum <= lth + 1)
+        reg[r0c:r1c + 1, clear] = 0
+    regd = cv2.dilate(reg, np.ones((1, 5), np.uint8))
+    n, lab, st, _c = _ccs(regd, 8)
+    span = reg.shape[1]
+    thin = []
+    for j in range(1, n):
+        bx, by, bw_, bh_, _ar = (int(v) for v in st[j])
+        if bw_ < 0.6 * il or bh_ > 1.9 * il:
+            continue
+        cm = (lab[by:by + bh_, bx:bx + bw_] == j) & (reg[by:by + bh_, bx:bx + bw_] > 0)
+        cs = cm.sum(axis=0)
+        if not (cs > 0).any() or np.median(cs[cs > 0]) > 0.4 * il:
+            continue
+        thin.append((bx, by, bw_, bh_, j))
+    thin.sort()
+    groups_ = [[t] for t in thin]
+    chain = []
+    for t in thin:
+        if chain and t[0] - (chain[-1][0] + chain[-1][2]) <= 2.5 * il \
+                and abs((t[1] + t[3] / 2.0) - (chain[-1][1] + chain[-1][3] / 2.0)) <= 0.8 * il:
+            chain.append(t)
+        else:
+            if len(chain) > 1:
+                groups_.append(chain)
+            chain = [t]
+    if len(chain) > 1:
+        groups_.append(chain)
+    best = None
+    for gset in groups_:
+        bx = min(t[0] for t in gset)
+        by = min(t[1] for t in gset)
+        bw_ = max(t[0] + t[2] for t in gset) - bx
+        bh_ = max(t[1] + t[3] for t in gset) - by
+        if bw_ < min_w or not (0.12 * il <= bh_ <= 1.9 * il):
+            continue
+        if bx > left_max or bx + bw_ < right_min:
+            continue
+        ids = [t[4] for t in gset]
+        comp = np.isin(lab[by:by + bh_, bx:bx + bw_], ids) & (reg[by:by + bh_, bx:bx + bw_] > 0)
+        colsum = comp.sum(axis=0)
+        cols = colsum > 0
+        if cols.mean() < (0.8 if len(gset) == 1 else 0.72):
+            continue
+        if np.median(colsum[cols]) > 0.4 * il:
+            continue
+        compc = cv2.morphologyEx(comp.astype(np.uint8), cv2.MORPH_CLOSE,
+                                 np.ones((max(3, int(0.2 * il)) | 1, 1), np.uint8)) > 0
+        trans = (np.diff(np.vstack([np.zeros((1, comp.shape[1]), bool), compc]).astype(np.int8), axis=0) == 1).sum(axis=0)
+        if (trans[cols] == 1).mean() < 0.85:
+            continue
+        yy = np.arange(comp.shape[0])[:, None]
+        cy_col = (comp * yy).sum(axis=0) / np.maximum(1, colsum)
+        k = max(2, comp.shape[1] // 8)
+        idx = np.nonzero(cols)[0]
+        yl, yr = cy_col[idx[:k]].mean(), cy_col[idx[-k:]].mean()
+        mid = cy_col[idx[len(idx) // 2 - k // 2: len(idx) // 2 + k // 2 + 1]].mean()
+        sag = mid - (yl + yr) / 2.0
+        # 반쪽 호(줄 끝·줄 머리)는 한쪽으로만 내려가거나 올라가므로 휨 대신 '양 끝 높이 차 + 휨'을 본다
+        bend = abs(sag) if (right_min < span - 1.5 * il and left_max > 1.5 * il) else max(abs(sag), 0.5 * abs(yr - yl))
+        if bend < 0.12 * il:
+            continue
+        if right_min < span - 1.5 * il and left_max > 1.5 * il:
+            if (sag > 0) == above:
+                continue
+        else:
+            # 반쪽 호: 머리 쪽 끝이 바깥쪽(위 호는 아래, 아래 호는 위)에 있어야 한다
+            head_end_y = yl if left_max <= 1.5 * il else yr
+            far_end_y = yr if left_max <= 1.5 * il else yl
+            if sag != 0 and (sag > 0) == above and abs(sag) > 0.2 * il:
+                continue
+            if above and head_end_y < far_end_y - 0.1 * il:
+                continue
+            if not above and head_end_y > far_end_y + 0.1 * il:
+                continue
+        gx1, gy1 = xa + bx + float(idx[0]), ya + by + float(yl)
+        gx2, gy2 = xa + bx + float(idx[-1]), ya + by + float(yr)
+        gmid = ya + by + float(mid)
+        cyc = (gmid - 0.125 * (gy1 + gy2)) / 0.75
+        dxc = gx2 - gx1
+        curve = (gx1, gy1, gx1 + 0.25 * dxc, cyc, gx2 - 0.25 * dxc, cyc, gx2, gy2)
+        cand = (bw_, above, (xa + bx, ya + by, bw_, bh_), round(float(sag / il), 2), curve)
+        if best is None or cand[0] > best[0]:
+            best = cand
+    return best
+
+
+def recover_arcs_more(score, gray, staff_groups):
+    """[v8.30] recover_arcs가 보지 않던 붙임줄·이음줄을 원본에서 찾아 넣는다 — 실습실 전곡 검증의 '이음줄·붙임줄'(86)·
+    '모르는 기호'(143) 대부분이 이 셋이었다:
+      ① 화음·여러 성부 보표의 이웃한 두 음(recover_arcs는 한 성부·화음 없는 보표만 봤다) — 하얀 겨울로 간다 36·37,
+         Over the Rainbow 화음 이음줄 등
+      ② 가까운 두 음(머리 사이 1.0~2.2칸) — 꾸밈음→음, 8분 두 음의 짧은 이음줄. 기둥 쪽(꼬리·빔이 있는 쪽)은 보지 않는다
+      ③ 줄 끝에서 다음 줄로 넘어가는 붙임줄·이음줄(줄 끝 반쪽 / 다음 줄 머리 반쪽) — 0951 17마디, 첫눈 25마디 등
+    같은 음이 있으면 붙임줄(화음은 가장 가까운 한 가닥 — 나머지는 complete_chord_ties가 채운다), 없으면 이음줄.
+    반환: 알림 문구 목록."""
+    from score.model import Arc
+    if gray is None:
+        return []
+    H, W = gray.shape[:2]
+    linked = {(id(a.start), id(a.stop)) for a in score.arcs}
+    order, ms_all = {}, sorted(score.measures, key=lambda q: q.number)
+    for m in ms_all:
+        for e in sorted(m.elements, key=lambda e: e.src_x or 0):
+            order[id(e)] = (m.number, e.src_x or 0, e.staff_no)
+    arc_spans = []
+    for a_ in score.arcs:
+        o1, o2 = order.get(id(a_.start)), order.get(id(a_.stop))
+        if not o1 or not o2:
+            continue
+        ids_ = {k_ for k_, o in order.items()
+                if o[2] == o1[2] and (o1[0], o1[1]) <= (o[0], o[1]) <= (o2[0], o2[1])}
+        sd = getattr(a_, "src_above", None)
+        arc_spans.append((ids_, getattr(a_, "above", None) if sd is None else sd))
+    by_sys = {}
+    for m in ms_all:
+        by_sys.setdefault(m.system, []).append(m)
+    systems = sorted(by_sys)
+    sys_of = {id(e): m.system for m in ms_all for e in m.elements}
+    # 이미 있는 호가 덮는 가로 구간(같은 줄·보표) — 화음 음 객체가 달라도 같은 자리면 또 넣지 않는다
+    spans_x = []
+    for a_ in score.arcs:
+        if not (a_.start.src_bbox and a_.stop.src_bbox):
+            continue
+        if sys_of.get(id(a_.start)) != sys_of.get(id(a_.stop)):
+            continue
+        sd = getattr(a_, "src_above", None)
+        spans_x.append((sys_of.get(id(a_.start)), a_.start.staff_no,
+                        a_.start.src_bbox[0] + a_.start.src_bbox[2] / 2.0,
+                        a_.stop.src_bbox[0] + a_.stop.src_bbox[2] / 2.0,
+                        getattr(a_, "above", None) if sd is None else sd))
+
+    def same_pitch(p, q):
+        return p.step == q.step and p.octave == q.octave and (p.alter or 0) == (q.alter or 0)
+
+    def stem_side(e):
+        st_ = getattr(e, "src_stem", None)
+        if not st_ or not e.src_bbox:
+            return None
+        return "up" if (e.src_bbox[1] + e.src_bbox[3] / 2.0) > (st_[1] + st_[2]) / 2.0 else "down"
+
+    def slots_of(ms, sn, v):
+        sl = {}
+        for m in ms:
+            for e in m.elements:
+                if e.kind != "note" or e.is_grace or e.staff_no != sn or e.voice_no != v or not e.src_bbox:
+                    continue
+                k = (m.number, e.chord_group) if e.chord_group not in (-1, None) else (m.number, id(e))
+                sl.setdefault(k, []).append(e)
+        return sorted(sl.values(), key=lambda g: (order[id(g[0])][0], min(q.src_bbox[0] for q in g)))
+
+    def add_arc(a, b, best, half=None):
+        if (id(a), id(b)) in linked:
+            return 0
+        same = same_pitch(a, b)
+        arc = Arc(start=a, stop=b, kind="tie" if same else "slur", above=best[1])
+        arc.src_above = best[1]
+        if half is None:
+            arc.src_curve = best[4]
+        else:
+            if half[0] is not None:
+                arc.src_curve_a = half[0]
+            if half[1] is not None:
+                arc.src_curve_b = half[1]
+        arc.auto_added = True
+        if same:
+            a.tie_start = True
+            b.tie_stop = True
+        else:
+            a.slur_start = True
+            b.slur_stop = True
+        score.arcs.append(arc)
+        linked.add((id(a), id(b)))
+        return 1
+
+    n_in, n_cross = 0, 0
+    for si, sid in enumerate(systems):
+        grp = (staff_groups or {}).get(sid)
+        if not grp:
+            continue
+        ms = by_sys[sid]
+        for sn in range(1, len(grp) + 1):
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            if il <= 2:
+                continue
+            notes_sn = [e for m in ms for e in m.elements if e.staff_no == sn and e.kind in ("note", "rest") and e.src_bbox]
+            voices = sorted({e.voice_no for e in notes_sn if e.kind == "note"})
+            simple = len({e.voice_no for e in notes_sn}) == 1 and not any(
+                getattr(e, "chord_group", -1) not in (-1, None) for e in notes_sn)
+            for v in voices:
+                seq = slots_of(ms, sn, v)
+                # ── ①② 이웃한 두 자리 ──
+                for sa, sb in zip(seq, seq[1:]):
+                    if len(sa) > 1 or len(sb) > 1:
+                        continue                       # 화음 붙임줄은 complete_chord_ties(가닥 방향·자리 계산이 따로 있다)
+                    acx = sum(q.src_bbox[0] + q.src_bbox[2] / 2.0 for q in sa) / len(sa)
+                    bcx = sum(q.src_bbox[0] + q.src_bbox[2] / 2.0 for q in sb) / len(sb)
+                    dx = bcx - acx
+                    if dx < 1.0 * il:
+                        continue
+                    if simple and dx >= 2.2 * il:
+                        continue                       # recover_arcs가 이미 본 경우
+                    # 사이에 다른 성부·쉼표가 끼어 있으면(같은 보표) 이웃이 아니다
+                    if any(r.kind == "rest" and r.voice_no == v and acx < r.src_bbox[0] + r.src_bbox[2] / 2.0 < bcx
+                           for r in notes_sn):
+                        continue
+                    if any(q.tie_start or q.slur_start for q in sa) or any(q.tie_stop or q.slur_stop for q in sb):
+                        continue                       # 이미 호가 걸린 화음(빠진 가닥은 complete_chord_ties가)
+                    if any((id(p), id(q)) in linked for p in sa for q in sb):
+                        continue
+                    erase = [tuple(q.src_bbox) for q in sa + sb]
+                    short = dx < 2.2 * il
+                    found = None
+                    for above in (False, True):
+                        ra = min(sa, key=lambda q: q.src_bbox[1]) if above else max(sa, key=lambda q: q.src_bbox[1])
+                        rb = min(sb, key=lambda q: q.src_bbox[1]) if above else max(sb, key=lambda q: q.src_bbox[1])
+                        sides = {stem_side(ra), stem_side(rb)}
+                        if short and (("up" in sides and above) or ("down" in sides and not above)):
+                            continue                   # 기둥 쪽(꼬리·빔)
+                        if short and None in sides and len(sides) == 1:
+                            pass
+                        acy = ra.src_bbox[1] + ra.src_bbox[3] / 2.0
+                        bcy = rb.src_bbox[1] + rb.src_bbox[3] / 2.0
+                        if above:
+                            ya_, yb_ = min(acy, bcy) - 2.6 * il, max(acy, bcy) - 0.15 * il
+                        else:
+                            ya_, yb_ = min(acy, bcy) + 0.15 * il, max(acy, bcy) + 2.6 * il
+                        xa_, xb_ = int(acx), int(bcx + 1)
+                        span = xb_ - xa_
+                        aw2 = ra.src_bbox[2] / 2.0
+                        bw2 = rb.src_bbox[2] / 2.0
+                        best = _scan_arc(gray, grp, il, xa_, xb_, ya_, yb_, above, erase,
+                                         aw2 + (0.8 if short else 1.3) * il,
+                                         span - (bw2 + (0.8 if short else 1.3) * il),
+                                         max(0.8 * il if short else 1.6 * il, 0.62 * span))
+                        if best is None:
+                            continue
+                        if any(id(ra) in ids_ and id(rb) in ids_ and (sd_ is None or bool(sd_) == bool(best[1]))
+                               for ids_, sd_ in arc_spans):
+                            continue
+                        if any(s_ == sid and st_ == sn and (sd_ is None or bool(sd_) == bool(best[1]))
+                               and min(x2_, bcx) - max(x1_, acx) > 0.6 * (bcx - acx)
+                               for s_, st_, x1_, x2_, sd_ in spans_x):
+                            continue
+                        if _part_of_tall_glyph(gray, best[2], il, [ra, rb]):
+                            continue
+                        if found is None or best[0] > found[2][0]:
+                            found = (ra, rb, best)
+                    if found is None:
+                        continue
+                    ra, rb, best = found
+                    pairs = [(p, q) for p in sa for q in sb if same_pitch(p, q)]
+                    if pairs:
+                        cy_arc = best[2][1] + best[2][3] / 2.0
+                        ra, rb = min(pairs, key=lambda t: abs(t[0].src_bbox[1] + t[0].src_bbox[3] / 2.0 - cy_arc))
+                    if ra.tie_start and same_pitch(ra, rb):
+                        continue
+                    n_in += add_arc(ra, rb, best)
+                # ── ③ 줄 끝 → 다음 줄 ──
+                if not seq or si + 1 >= len(systems):
+                    continue
+                last = seq[-1]
+                if any(q.tie_start or q.slur_start for q in last):
+                    continue
+                m_last = max(ms, key=lambda q: q.number)
+                bd = getattr(m_last, "_src_bounds", None)
+                if not bd or bd[1] > 1e8:
+                    continue
+                nxt_ms = by_sys[systems[si + 1]]
+                grp2 = (staff_groups or {}).get(systems[si + 1])
+                if not grp2 or sn - 1 >= len(grp2):
+                    continue
+                seq2 = slots_of(nxt_ms, sn, v)
+                if not seq2:
+                    continue
+                first = seq2[0]
+                if any(q.tie_stop or q.slur_stop for q in first):
+                    continue
+                acx = sum(q.src_bbox[0] + q.src_bbox[2] / 2.0 for q in last) / len(last)
+                xend = bd[1]
+                if xend - acx < 1.2 * il:
+                    continue
+                if any(r.kind == "rest" and r.voice_no == v and r.src_bbox[0] > acx for r in notes_sn):
+                    continue
+                found = None
+                for above in (False, True):
+                    ra = min(last, key=lambda q: q.src_bbox[1]) if above else max(last, key=lambda q: q.src_bbox[1])
+                    acy = ra.src_bbox[1] + ra.src_bbox[3] / 2.0
+                    ya_, yb_ = (acy - 2.2 * il, acy - 0.1 * il) if above else (acy + 0.1 * il, acy + 2.2 * il)
+                    xa_, xb_ = int(acx), int(xend + 0.6 * il)
+                    span = xb_ - xa_
+                    best = _scan_arc(gray, grp, il, xa_, xb_, ya_, yb_, above, [tuple(q.src_bbox) for q in last],
+                                     ra.src_bbox[2] / 2.0 + 1.0 * il, span - 1.6 * il, max(1.0 * il, 0.55 * (span - 0.6 * il)))
+                    if best is None:
+                        continue
+                    if found is None or best[0] > found[1][0]:
+                        found = (ra, best)
+                if found is None:
+                    continue
+                ra, best = found
+                il2 = (grp2[sn - 1][4] - grp2[sn - 1][0]) / 4.0
+                pairs = [q for q in first if same_pitch(ra, q)] or [q for p in last for q in first if same_pitch(p, q)]
+                rb = pairs[0] if pairs else (min(first, key=lambda q: q.src_bbox[1]) if best[1] else
+                                             max(first, key=lambda q: q.src_bbox[1]))
+                if pairs and not same_pitch(ra, rb):
+                    ra = next(p for p in last if same_pitch(p, rb))
+                # 다음 줄 머리 반쪽(있으면 그 곡선도)
+                m_first = min(nxt_ms, key=lambda q: q.number)
+                bd2 = getattr(m_first, "_src_bounds", None)
+                bcx = rb.src_bbox[0] + rb.src_bbox[2] / 2.0
+                xs_ = max(0, int(bcx - 4.0 * il2))
+                if bd2 and bd2[0] < 1e8:
+                    xs_ = max(xs_, int(bd2[0]))
+                bcy = rb.src_bbox[1] + rb.src_bbox[3] / 2.0
+                ya2, yb2 = (bcy - 2.2 * il2, bcy - 0.1 * il2) if best[1] else (bcy + 0.1 * il2, bcy + 2.2 * il2)
+                span2 = int(bcx) - xs_
+                half_b = None
+                if span2 > 1.0 * il2:
+                    b2 = _scan_arc(gray, grp2, il2, xs_, int(bcx) + 1, ya2, yb2, best[1], [tuple(q.src_bbox) for q in first],
+                                   1.2 * il2, span2 - (rb.src_bbox[2] / 2.0 + 1.0 * il2), 0.8 * il2)
+                    if b2 is not None:
+                        half_b = b2[4]
+                if half_b is None:
+                    continue                   # 다음 줄 머리 반쪽이 원본에 안 보이면 넣지 않는다(기본 반쪽을 그리면 원본과 달라짐)
+                n_cross += add_arc(ra, rb, best, half=(best[4], half_b))
+    out = []
+    if n_in or n_cross:
+        out.append("원본의 붙임줄·이음줄을 더 찾아 넣었습니다: "
+                   + " · ".join(x for x in (f"화음·짧은 호 {n_in}개" if n_in else "",
+                                            f"줄을 넘는 호 {n_cross}개" if n_cross else "") if x))
+    return out
+
+
 def drop_notes_in_text(score, text_items, staff_groups):
     """[v4.00] PDF 글자(Fine·D.C.·빠르기말 등) 상자 안에 있는 '음표'는 글자를 음표로 잘못 읽은 것 → 지운다.
     (성가 465번 9마디: "Fine"의 F를 16분음표로). 오선에서 1.4칸 넘게 떨어진 머리만(오선 가까이는 진짜 음표일 수 있다)."""
@@ -3690,8 +4050,9 @@ def auto_sigimsae(score, gray, staff_groups, blobs):
     분명하게 읽는 것(0.9 이상)을 그 앞 음표에 원본 모양 그대로 붙인다. 퇴성·추성 같은 작은 곡선은 이음줄 조각과
     헷갈릴 수 있어 자동으로 넣지 않는다(붓으로). 서양 악보의 트릴 물결선은 건드리지 않는다. 반환: 넣은 수."""
     from omr_bridge import brush
-    if not (getattr(score, "_gugak_boxes", None) or not getattr(score, "time_sig_known", True)):
-        return 0
+    # [v8.30] 서양식 박자표가 있는 교과서 민요(진도아리랑·강강술래·사랑가 등)에도 요성 물결선이 음표 아래에 찍힌다 —
+    # 그런 곡은 오선 '아래'(맨 아랫줄보다 낮은) 물결선만 받는다(트릴 물결선은 오선 위에 'tr'과 함께라 건드리지 않음)
+    below_only = not (getattr(score, "_gugak_boxes", None) or not getattr(score, "time_sig_known", True))
     n_ = 0
     # 물결선은 물결 하나하나가 따로 떨어진 덩어리로 잡힌다(편수대엽: 0.8칸짜리 3개) — 같은 높이에 0.6칸 안으로
     # 이어진 낮은 덩어리들을 한 무리로 묶는다
@@ -3715,8 +4076,34 @@ def auto_sigimsae(score, gray, staff_groups, blobs):
         else:
             groups_.append({"line": b["line"], "box": [x0, y0, x1, y1], "cy": cyb, "members": [b],
                             "measure": b.get("measure")})
+    # [v8.30] 오선 아래(맨 아랫줄 0.3칸 아래 ~ 4.5칸)의 물결선은 '설명 안 된 잉크(blobs)' 목록에 들지 않는다(오선 띠 밖) —
+    # 원본에서 바로 찾는다: 가로 1.2칸 이상, 키 1.1칸 이하인 잉크 덩어리(붓이 요성 0.9 이상으로 읽을 때만 받음)
+    if gray is not None:
+        import cv2
+        Hh, Ww = gray.shape[:2]
+        seen = [tuple(G_["box"]) for G_ in groups_]
+        for line, grp_ in (staff_groups or {}).items():
+            for ys in grp_ or []:
+                il_ = (ys[4] - ys[0]) / 4.0
+                if il_ <= 2:
+                    continue
+                ya_, yb_ = int(ys[4] + 0.3 * il_), int(min(Hh, ys[4] + 4.5 * il_))
+                if yb_ - ya_ < il_:
+                    continue
+                band = (gray[ya_:yb_, :] < 140).astype(np.uint8)
+                nl_, lab_, st_, _c_ = cv2.connectedComponentsWithStats(band, 8)
+                for j in range(1, nl_):
+                    bx_, by_, bw_, bh_, ar_ = (int(v) for v in st_[j])
+                    if bw_ < 1.2 * il_ or bh_ > 1.1 * il_ or bh_ < 0.15 * il_ or by_ + bh_ >= band.shape[0] - 1:
+                        continue
+                    if ar_ > 0.75 * bw_ * bh_:
+                        continue                   # 꽉 찬 덩어리(빔·글자 획 뭉치)
+                    box_ = [float(bx_), float(ya_ + by_), float(bx_ + bw_), float(ya_ + by_ + bh_)]
+                    if any(not (box_[2] < q[0] or q[2] < box_[0] or box_[3] < q[1] or q[3] < box_[1]) for q in seen):
+                        continue
+                    groups_.append({"line": line, "box": box_, "cy": (box_[1] + box_[3]) / 2.0, "members": [],
+                                    "measure": None})
     for G in groups_:
-        b = G["members"][0]
         x0, y0, x1, y1 = G["box"]
         line = G["line"]
         grp = (staff_groups or {}).get(line) or []
@@ -3726,6 +4113,10 @@ def auto_sigimsae(score, gray, staff_groups, blobs):
         if il <= 2 or (x1 - x0) < 1.2 * il or (y1 - y0) > 1.3 * il:
             continue
         cy = (y0 + y1) / 2.0
+        if below_only:
+            # 어느 보표 맨 아랫줄보다 아래, 그 보표 아래 3칸 안(가사 줄 위)
+            if not any(g_[4] + 0.2 * il < y0 and cy < g_[4] + 4.5 * il for g_ in grp):
+                continue
         strokes = [[(x0, cy), (x1, cy)]]
         heads = []
         notes_ = []
@@ -3762,7 +4153,6 @@ def auto_sigimsae(score, gray, staff_groups, blobs):
         for q in G["members"]:
             q["kind"] = "done"
         n_ += 1
-        _ = m_
     return n_
 
 
