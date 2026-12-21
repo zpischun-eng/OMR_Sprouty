@@ -575,6 +575,83 @@ def analyze(gray, strokes, radius, staff_ys_all, heads, il):
                 sc["chuseong"], sc["toeseong"] = 0.84, 0.7
             else:
                 sc["toeseong"], sc["chuseong"] = 0.76, 0.74
+    # [v8.31] 갈고리+요성('C' 모양으로 꺾은 뒤 떠는 소리 — 교과서 진도아리랑·강강술래·사랑가): 왼쪽 갈고리 때문에
+    # 전체 키가 커서 위 조건에 안 든다 → 왼쪽 0.9칸을 뺀 꼬리 부분이 납작하고 세 번 이상 출렁이면 요성으로 본다
+    if len(xx) >= 6 and w >= 1.8 and h <= 2.4 and sc.get("yoseong", 0) < 0.9:
+        # 가장 넓은 한 덩어리(갈고리+물결)만 본다 — 위 음표·아래 가사 잉크가 섞이면 꼬리 키를 잘못 잰다
+        nk_, lk_, sk_, _ck = _ccs(ink, 8)
+        jbest = max(range(1, nk_), key=lambda j: sk_[j][2], default=0) if nk_ > 1 else 0
+        cols_s = []
+        if jbest:
+            # 가장 넓은 덩어리(물결)와, 그 왼쪽에 붙은(0.6칸 안) 같은 높이대 덩어리(갈고리)를 합친다
+            bxw, byw, bww, bhw = (int(v) for v in sk_[jbest][:4])
+            sel = [jbest]
+            for j in range(1, nk_):
+                if j == jbest or sk_[j][4] < 4:
+                    continue
+                jx, jy, jw, jh = (int(v) for v in sk_[j][:4])
+                if jx + jw >= bxw - 0.6 * il and jx < bxw + 0.3 * il and jy < byw + bhw + 0.6 * il \
+                        and jy + jh > byw - 0.9 * il and jh <= 1.9 * il:
+                    sel.append(j)
+            one = np.isin(lk_, sel)
+            yy_, xx_ = np.nonzero(one)
+            ox0, oy0, ow, oh = int(xx_.min()), int(yy_.min()), int(xx_.max() - xx_.min() + 1), int(yy_.max() - yy_.min() + 1)
+            cols_s = [(c, float(np.nonzero(one[oy0:oy0 + oh, c])[0].mean())) for c in range(ox0, ox0 + ow)
+                      if one[oy0:oy0 + oh, c].any()]
+    if len(xx) >= 6 and w >= 1.8 and h <= 2.4 and sc.get("yoseong", 0) < 0.9 and len(cols_s) >= 12:
+        bx0_, bx1_ = cols_s[0][0], cols_s[-1][0] + 1
+        # 꼬리 시작: 그 뒤로 모든 세로줄의 잉크 키가 0.75칸 이하인 첫 열
+        hts = {c: (lambda nz: (nz.max() - nz.min() + 1) if nz.size else 0)(np.nonzero(one[oy0:oy0 + oh, c])[0])
+               for c, _y in cols_s}
+        cut = bx1_
+        for c, _y in reversed(cols_s):
+            if hts[c] > 0.75 * il:
+                break
+            cut = c
+        tail = [(c, y) for c, y in cols_s if c >= cut]
+        if len(tail) >= 8 and (bx1_ - cut) >= 1.2 * il and (cut - bx0_) >= 0.3 * il:
+            ys_t = np.array([y for _c, y in tail])
+            tcols = [c for c, _y in tail]
+            th = float(max(np.nonzero(one[oy0:oy0 + oh, c])[0].max() for c in tcols)
+                       - min(np.nonzero(one[oy0:oy0 + oh, c])[0].min() for c in tcols)) / il
+            k_ = max(1, int(0.12 * il))
+            sm = np.convolve(ys_t, np.ones(2 * k_ + 1) / (2 * k_ + 1), mode="same")
+            ext, last, last_y = 0, 0, sm[0]
+            for v_ in sm[k_:len(sm) - k_]:
+                d_ = v_ - last_y
+                if abs(d_) >= 0.07 * il:
+                    dr = 1 if d_ > 0 else -1
+                    if dr != last:
+                        ext += 1
+                        last = dr
+                    last_y = v_
+            # 꼬리는 가는 선(세로줄마다 토막 둘 이하, 0.8칸 이하) — 굵은 글자 획 뭉치를 걸러낸다
+            one_run = 0
+            for c in tcols:
+                col_ = one[oy0:oy0 + oh, c].astype(np.int8)
+                runs_ = int((np.diff(np.concatenate([[0], col_, [0]])) == 1).sum())
+                if runs_ <= 2 and col_.sum() <= 0.8 * il:
+                    one_run += 1
+            thin_ok = one_run >= 0.8 * len(tcols)
+            if th <= 1.3 and ext >= 3 and thin_ok:
+                sc["yoseong"] = 0.92
+                # 그릴 모양은 갈고리의 세로 획까지 — 세로 획을 뺀 ink 대신 원래 잉크(raw)에서, 이 상자에 걸친 덩어리만
+                try:
+                    nr, lr, sr, _cr = _ccs(raw, 8)
+                    keep_r = np.zeros(raw.shape, np.uint8)
+                    for j in range(1, nr):
+                        rx, ry, rw, rh, _ra = (int(v) for v in sr[j])
+                        if rx < bx1_ and rx + rw > bx0_ and ry < oy0 + oh and ry + rh > oy0 and rh <= 2.6 * il:
+                            keep_r[lr == j] = 1
+                    cn_, _hh = cv2.findContours(keep_r, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                    shp = [[(float(X0 + p_[0][0]), float(Y0 + p_[0][1])) for p_ in c_]
+                           for c_ in cn_ if len(c_) >= 3 and cv2.contourArea(c_) >= 2]
+                    if shp:
+                        geom["shape"] = shp
+                except Exception:
+                    pass
+                for k in ("slur", "tie", "gliss", "tenuto", "trill", "mordent", "turn"):
+                    sc[k] = min(sc.get(k, 0.02), 0.6)
     keys = list(KINDS) + ["arpeggio", "ped_line", "gliss", "tuplet3"] + list(TIMESIGS.keys()) + list(TEMPLATES.keys()) + list(OTTAVA.keys()) + \
         list(TEXTS.keys()) + ["yoseong", "toeseong", "chuseong", "orn_shape"]
     cands = sorted(keys, key=lambda k: -sc.get(k, 0.02))

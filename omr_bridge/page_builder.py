@@ -550,7 +550,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             notes.append(f"인식되지 않은 음표 {len(rest)}개를 찾아 주황색 '제안 음표'로 표시했습니다 — "
                          "클릭한 뒤 Enter로 넣기, Delete로 무시: " + ", ".join(q["text"] for q in rest))
         try:                                                # [v6.70] 국악 악보의 요성(물결선) 자동으로 넣기
-            _ys = ik.auto_sigimsae(score, ik._gray(img, up), groups, blobs)
+            _ys = ik.auto_sigimsae(score, ik._gray(img, up), groups, blobs,
+                                     list(ctx.get("lyric_tokens") or []) + list(ctx.get("text_items") or []))
             if _ys:
                 notes.append(f"국악 시김새 요성(떠는 소리, 물결선) {_ys}개를 원본 모양 그대로 넣었습니다")
         except Exception:

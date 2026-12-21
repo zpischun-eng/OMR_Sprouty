@@ -4045,7 +4045,7 @@ def mark_text_blobs(blobs, text_items, lyric_tokens, lyric_bands=None):
     return n
 
 
-def auto_sigimsae(score, gray, staff_groups, blobs):
+def auto_sigimsae(score, gray, staff_groups, blobs, text_tokens=None):
     """[v6.70] 국악 악보(국악식 박자표를 찾았거나 박자표 없는 곡)에서 인식되지 않은 잉크 가운데 붓이 '요성'(물결선)으로
     분명하게 읽는 것(0.9 이상)을 그 앞 음표에 원본 모양 그대로 붙인다. 퇴성·추성 같은 작은 곡선은 이음줄 조각과
     헷갈릴 수 있어 자동으로 넣지 않는다(붓으로). 서양 악보의 트릴 물결선은 건드리지 않는다. 반환: 넣은 수."""
@@ -4082,6 +4082,16 @@ def auto_sigimsae(score, gray, staff_groups, blobs):
         import cv2
         Hh, Ww = gray.shape[:2]
         seen = [tuple(G_["box"]) for G_ in groups_]
+        # 가사·글자 상자(PDF 글자) — 겹치면 글자다
+        lyr_boxes = []
+        for t_ in text_tokens or []:
+            try:
+                tx0 = float(t_.get("x0", t_.get("x")))
+                tx1 = float(t_.get("x1", tx0 + float(t_.get("w") or 0)))
+                ty, th_ = float(t_["y"]), float(t_.get("h") or 0)
+                lyr_boxes.append((tx0, ty - 0.3 * th_, tx1, ty + 1.3 * th_))
+            except Exception:
+                pass
         for line, grp_ in (staff_groups or {}).items():
             for ys in grp_ or []:
                 il_ = (ys[4] - ys[0]) / 4.0
@@ -4094,12 +4104,22 @@ def auto_sigimsae(score, gray, staff_groups, blobs):
                 nl_, lab_, st_, _c_ = cv2.connectedComponentsWithStats(band, 8)
                 for j in range(1, nl_):
                     bx_, by_, bw_, bh_, ar_ = (int(v) for v in st_[j])
-                    if bw_ < 1.2 * il_ or bh_ > 1.1 * il_ or bh_ < 0.15 * il_ or by_ + bh_ >= band.shape[0] - 1:
+                    if bw_ < 1.2 * il_ or bh_ > 2.4 * il_ or bh_ < 0.15 * il_ or by_ + bh_ >= band.shape[0] - 1:
                         continue
                     if ar_ > 0.75 * bw_ * bh_:
                         continue                   # 꽉 찬 덩어리(빔·글자 획 뭉치)
                     box_ = [float(bx_), float(ya_ + by_), float(bx_ + bw_), float(ya_ + by_ + bh_)]
                     if any(not (box_[2] < q[0] or q[2] < box_[0] or box_[3] < q[1] or q[3] < box_[1]) for q in seen):
+                        continue
+                    # 요성은 음 머리 바로 아래(머리 아래 2칸 안, 왼쪽 끝이 머리 근처)에 붙는다 — 더 아래는 가사 글자
+                    if not any(e_h.kind == "note" and e_h.src_bbox and e_h.staff_no == grp_.index(ys) + 1
+                               and abs(e_h.src_bbox[0] + e_h.src_bbox[2] / 2.0 - box_[0]) <= 1.6 * il_
+                               and -0.5 * il_ <= box_[1] - (e_h.src_bbox[1] + e_h.src_bbox[3]) <= 2.0 * il_
+                               for m_h in score.measures if m_h.system == line for e_h in m_h.elements):
+                        continue
+                    # 가사 글자 자리(PDF 글자)와 겹치면 가사다
+                    if any(min(box_[2], b_[2]) - max(box_[0], b_[0]) > 0.3 * (box_[2] - box_[0])
+                           and min(box_[3], b_[3]) - max(box_[1], b_[1]) > 0.3 * (box_[3] - box_[1]) for b_ in lyr_boxes):
                         continue
                     groups_.append({"line": line, "box": box_, "cy": (box_[1] + box_[3]) / 2.0, "members": [],
                                     "measure": None})
@@ -4110,7 +4130,7 @@ def auto_sigimsae(score, gray, staff_groups, blobs):
         if not grp:
             continue
         il = (grp[0][4] - grp[0][0]) / 4.0
-        if il <= 2 or (x1 - x0) < 1.2 * il or (y1 - y0) > 1.3 * il:
+        if il <= 2 or (x1 - x0) < 1.2 * il or (y1 - y0) > 2.4 * il:
             continue
         cy = (y0 + y1) / 2.0
         if below_only:
