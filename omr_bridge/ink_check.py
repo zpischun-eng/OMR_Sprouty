@@ -2845,9 +2845,22 @@ def detect_system_time_signatures(score, gray, staff_groups):
             continue
         cap = d[0] * 4.0 / d[1]
         ms_ = [m for m in score.measures if m.system == line]
-        fit = sum(1 for m in ms_ if abs((m.target_capacity or 0) - cap) < 0.01
-                  or abs(max(list(m.quarter_sum_by_voice(cap).values()) or [0]) - cap) < 0.01)
-        if ms_ and fit >= max(2, 0.6 * len(ms_)):
+
+        def _fit(c):
+            return sum(1 for m in ms_ if abs((m.target_capacity or 0) - c) < 0.01
+                       or abs(max(list(m.quarter_sum_by_voice(c).values()) or [0]) - c) < 0.01)
+        fit = _fit(cap)
+        # [v8.26] 지금 흐름의 박자로는 거의 안 맞고 읽은 박자로 더 많이 맞으면 받아들인다 — 첫 줄은 못갖춘마디가 있고
+        # 꼬리 놓친 마디가 섞이면 60%를 못 채운다(교과서 첫사랑: Audiveris 6/8 ↔ 원본 12/8, 4마디 중 2마디만 6박)
+        cur = (score.beats, score.beat_type)
+        for q in sorted(score.measures, key=lambda q: q.number):
+            if q.number > ms_[0].number if ms_ else True:
+                break
+            if q.time_sig_change:
+                cur = tuple(q.time_sig_change)
+        cap0 = cur[0] * 4.0 / cur[1] if cur[0] and cur[1] else 0
+        better = abs(cap0 - cap) > 0.01 and fit >= 2 and fit >= 0.5 * len(ms_) and fit > _fit(cap0)
+        if ms_ and (fit >= max(2, 0.6 * len(ms_)) or better):
             out[line] = d
             _ts_head_x(score, line, {1: sc1[1]} if len(sc1) > 1 else {})
     return out
@@ -8798,8 +8811,11 @@ def recover_side_rests(score, omr_path, staff_groups, sheet=None):
             continue
         cap = ed._capacity_of(score, m)
         st_before = ed.measure_status(m, cap)
-        if st_before != "ok" and not (st_before == "under" and m.number == last_no):
-            continue                       # '부족'은 곡(장) 끝 못갖춘마디만
+        if st_before not in ("ok", "under"):
+            continue
+        # '부족'은 곡(장) 끝 못갖춘마디(부족한 채로 둘 수 있음)와, [v8.26] 넣어서 마디가 '맞음'이 되는 경우만
+        # (목동의 노래 16마디: 아래 성부 첫 8분쉼표를 Audiveris가 읽고도 내보내지 않아 아래 성부 0.5박 부족)
+        under_fix_only = st_before == "under" and m.number != last_no
         for sn in sorted({e.staff_no for e in m.elements}):
             if sn - 1 >= len(grp):
                 continue
@@ -8811,7 +8827,14 @@ def recover_side_rests(score, omr_path, staff_groups, sheet=None):
                 continue
             for (x, y, w, h), base in rests:
                 cx, cy = x + w / 2.0, y + h / 2.0
-                if not (bd[0] < cx < bd[1] and ys[0] - 1.2 * il <= cy <= ys[4] + 1.2 * il):
+                if not bd[0] < cx < bd[1]:
+                    continue
+                # 높이: 오선 위·아래 1.2칸 안, [v8.26] 또는 바로 위·아래 음 머리(오선 밖 덧줄 음)에서 1.5칸 안
+                # (목동의 노래 16마디: 오선 아래 D4 밑의 8분쉼표 — 오선에서 2.3칸)
+                near_col = [q for q in notes_ if abs(q.src_bbox[0] + q.src_bbox[2] / 2.0 - cx) < 1.6 * il]
+                lo_y = min([ys[0]] + [q.src_bbox[1] for q in near_col]) - (1.5 if near_col else 1.2) * il
+                hi_y = max([ys[4]] + [q.src_bbox[1] + q.src_bbox[3] for q in near_col]) + (1.5 if near_col else 1.2) * il
+                if not (max(lo_y, ys[0] - 3.0 * il) <= cy <= min(hi_y, ys[4] + 3.0 * il)):
                     continue
                 if w < 0.5 * il:
                     continue                   # 가는 세로 조각(마디선·기둥)을 쉼표로 읽은 것
@@ -8843,7 +8866,7 @@ def recover_side_rests(score, omr_path, staff_groups, sheet=None):
                         break
                 st_after = ed.measure_status(m, cap)
                 # 맞음이면 그대로, '부족'이던 마디(곡 끝 못갖춘마디 등)는 원래 성부 합이 그대로이고 새 성부가 넘치지 않을 때
-                keep = st_after == "ok" or (st_before == "under" and st_after == "under"
+                keep = st_after == "ok" or (st_before == "under" and not under_fix_only and st_after == "under"
                                             and m.quarter_sum_by_voice(cap).get((sn, v2), 0.0) <= cap + 1e-6
                                             and all(abs(m.quarter_sum_by_voice(cap).get(k_, 0.0) - v_) < 1e-6
                                                     for k_, v_ in sums_before.items()))
@@ -9411,6 +9434,10 @@ def drop_far_rests(score, staff_groups):
             others = [q for q in m.elements if q is not e and q.staff_no == e.staff_no and q.voice_no == e.voice_no
                       and q.kind == "rest"]
             if others:
+                continue
+            # 오선 밖 덧줄 음 바로 위·아래 쉼표(다성부)는 둔다
+            if any(q.kind == "note" and q.src_bbox and abs(q.src_bbox[0] + q.src_bbox[2] / 2.0 - (x + w / 2.0)) < 1.6 * il
+                   and abs(q.src_bbox[1] + q.src_bbox[3] / 2.0 - cy) < 2.2 * il for q in m.elements):
                 continue
             m.elements.remove(e)
             n += 1
