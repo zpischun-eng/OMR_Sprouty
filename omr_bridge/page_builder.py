@@ -450,6 +450,11 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             except Exception:
                 import traceback
                 traceback.print_exc()
+            try:
+                notes += ik.recover_arcs_trace(score, ik._gray(img, up), groups)         # [v9.00] 선 따라가기
+            except Exception:
+                import traceback
+                traceback.print_exc()
             _nct = ik.complete_chord_ties(score, ik._gray(img, up), groups)
             if _nct:
                 notes.append(f"화음 붙임줄의 빠진 가닥 {_nct}개를 원본에서 찾아 넣었습니다")
