@@ -125,6 +125,71 @@ def find_chords(gray, score, staff_groups, il, tess, scale=1.0):
     return items
 
 
+def find_text_boxes(gray, score, staff_groups, il):
+    """[v8.32] 글자 인식 도구(Tesseract)가 없는 PC: 코드 이름·빠르기 글자(♩=80) 같은 그림 글자를 읽지는 못하지만,
+    '글자가 있는 자리'는 모양으로 찾을 수 있다 — 오인식 표시·일괄 검증에서 음악 기호의 미인식으로 세지 않게(제1원칙:
+    오인식 표시는 음악 기호에만). 보표 맨 윗줄 5칸 위 ~ 0.3칸 위 띠에서 아는 기호를 지운 뒤, 글자만 한 조각(키 0.5~2.6칸)을
+    가로로 0.9칸 안이면 한 낱말로 묶는다. 한 조각짜리 낱말은 글자 비율(폭/키 0.35~1.3)일 때만 — 늘임표·악센트처럼 납작한
+    기호는 글자로 보지 않는다. 반환: [{x0, x1, y(가운데), h}] (gray 좌표)."""
+    out = []
+    if gray is None:
+        return out
+    H, W = gray.shape[:2]
+    for line, grp in (staff_groups or {}).items():
+        if not grp:
+            continue
+        ys = grp[0]
+        sil = (ys[4] - ys[0]) / 4.0
+        if sil <= 2:
+            continue
+        notes_x = [e.src_bbox[0] for m in score.measures if m.system == line for e in m.elements
+                   if e.src_bbox and e.staff_no == 1]
+        x_min = (min(notes_x) - 1.5 * sil) if notes_x else 0
+        y0, y1 = int(max(0, ys[0] - 5.0 * sil)), int(max(0, ys[0] - 0.3 * sil))
+        if y1 - y0 < 2 * sil:
+            continue
+        band = _mask_known(gray[y0:y1], score, y0, y1, sil)
+        bw_ = (band < 140).astype(np.uint8)
+        if bw_.mean() < 0.002:
+            continue
+        n, lab, st, _c = cv2.connectedComponentsWithStats(bw_, connectivity=8)
+        comps = []
+        for j in range(1, n):
+            x, y, w, h, ar = (int(v) for v in st[j])
+            if ar < 4 or w > 3.5 * sil or x + w < x_min:
+                continue
+            if h > 2.6 * sil and not (h <= 3.8 * sil and w <= 1.3 * sil):
+                continue                                  # (빠르기 글자의 ♩처럼 좁고 긴 것은 3.8칸까지)
+            comps.append([x, y, w, h])
+        comps.sort()
+        # 납작한 호(늘임표의 활 등 — 폭이 키의 1.7배 넘는 0.5칸 이상 덩어리)는 글자가 아니다: 그 덩어리가 낀 낱말은 버린다
+        arcs_ = [c for c in comps if c[3] >= 0.5 * sil and c[2] >= 1.7 * c[3]]
+        words = []
+        for c in comps:
+            if words:
+                wx0, wy0, wx1, wy1, k = words[-1]
+                if c[0] - wx1 <= 0.9 * sil and c[1] < wy1 + 0.3 * sil and c[1] + c[3] > wy0 - 0.3 * sil:
+                    words[-1] = [wx0, min(wy0, c[1]), max(wx1, c[0] + c[2]), max(wy1, c[1] + c[3]), k + 1]
+                    continue
+            words.append([c[0], c[1], c[0] + c[2], c[1] + c[3], 1])
+        for wx0, wy0, wx1, wy1, k in words:
+            ww, wh = wx1 - wx0, wy1 - wy0
+            if not (0.5 * sil <= wh <= 3.8 * sil) or ww < 0.4 * sil:
+                continue
+            if k == 1 and not (0.35 <= ww / max(1, wh) <= 1.3):
+                continue
+            if any(wx0 <= c[0] and c[0] + c[2] <= wx1 and wy0 <= c[1] and c[1] + c[3] <= wy1 for c in arcs_):
+                continue
+            # '=' (짧고 얇은 가로 막대 둘이 위아래로) 가 든 낱말은 빠르기 글자(♩=80) — 확실한 글자
+            inw = [c for c in comps if wx0 <= c[0] and c[0] + c[2] <= wx1 and wy0 <= c[1] and c[1] + c[3] <= wy1]
+            bars = [c for c in inw if 0.3 * sil <= c[2] <= 1.4 * sil and c[3] <= 0.3 * sil]
+            eq = any(abs(p_[0] - q_[0]) <= 0.3 * sil and 0.15 * sil <= q_[1] - p_[1] <= 0.8 * sil
+                     for p_ in bars for q_ in bars if q_ is not p_)
+            out.append({"x0": float(wx0), "x1": float(wx1), "y": float(y0 + (wy0 + wy1) / 2.0), "h": float(wh),
+                        "tempo": bool(eq)})
+    return out
+
+
 class _ScaledScore:
     """인식 좌표의 악보 기하를 그림 좌표로(배율이 1이 아닐 때)."""
 

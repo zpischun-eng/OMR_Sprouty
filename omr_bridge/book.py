@@ -443,6 +443,9 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
             b["measure"] += M
     for it in pm.header_items:
         it["y"] = it["y"] + dy
+    _ut = list(getattr(sc, "unread_text", None) or [])        # [v8.32] 못 읽은 그림 글자 자리도 곡 좌표로
+    for it in _ut:
+        it["y"] = it["y"] + dy
     # [v6.60] 줄 번호로 적어 둔 것들(대괄호 줄·줄머리 세로줄)도 곡 전체 줄 번호로 옮겨 잇는다 — 예전에는 2쪽부터
     # 대괄호가 빠졌다(천 개의 바람이 되어·첫눈 오는 날 만나자)
     br_new = {int(l) + L for l in (getattr(sc, "bracket_systems", None) or ())}
@@ -466,6 +469,8 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
         p2["dy_song"] = float(p_.get("dy_song", 0.0)) + dy
         g_pc.append(p2)
     # ---- 곡에 잇기
+    if state.score is not None and state.score is not sc:
+        state.score.unread_text = list(getattr(state.score, "unread_text", None) or []) + _ut
     if state.score is None:
         state.score = sc
         state.score.arcs = list(sc.arcs)

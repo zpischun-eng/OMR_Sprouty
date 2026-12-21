@@ -551,6 +551,18 @@ def _harmony_boxes(score, il, sx, sy, dy, h, items=None):
             x, y = hm["x"] * sx, hm["y"] * sy - dy
             if -3 * il < y < h + 3 * il:
                 out.append((x - 2.0 * il, y - 1.6 * il, x + 4.5 * il, y + 1.6 * il))
+    # [v8.32] 글자 인식 도구가 없어 읽지 못한 그림 글자 자리 — 다섯째 값 "unread": 띠로 덮지 않고, 차이 덩어리 중
+    # 음악 기호로 알아보지 못한 것(모름·글자·확신 0.75 미만)만 글자로 뺀다(셋잇단 3·이음줄·음표는 그대로 센다)
+    for it in getattr(score, "unread_text", None) or []:
+        hh = (it.get("h") or il) * sy
+        y = it["y"] * sy - dy
+        if -3 * il < y < h + 3 * il:
+            if it.get("tempo"):                     # 빠르기 글자(♩=80): 확실한 글자 — 보통 글자 띠처럼 덮는다
+                out.append((it["x0"] * sx - 0.6 * il, y - 0.7 * hh - 0.3 * il, it["x1"] * sx + 0.6 * il,
+                            y + 0.7 * hh + 0.3 * il))
+            else:
+                out.append((it["x0"] * sx - 0.3 * il, y - 0.6 * hh - 0.2 * il, it["x1"] * sx + 0.3 * il,
+                            y + 0.6 * hh + 0.2 * il, "unread"))
     return out
 
 
@@ -844,7 +856,12 @@ def diff_page(pd):
     # 모두 글자로 본다. 2판은 차이 조각에서 찾아, 글꼴이 달라 조금씩 어긋난 글자 조각(5개 미만)이 남아
     # 성가 20곡의 '덩어리'의 대부분이 글자였다.
     band = _text_bands(a, pd.staves, il) | _text_bands(b, pd.staves, il)
-    for x0, y0, x1, y1 in pd.text_boxes:          # 코드 이름(띄엄띄엄 있어 글자 줄로 안 잡힌다 — 글꼴만 다름)
+    unread = []
+    for tb in pd.text_boxes:                       # 코드 이름(띄엄띄엄 있어 글자 줄로 안 잡힌다 — 글꼴만 다름)
+        if len(tb) > 4:
+            unread.append(tb[:4])
+            continue
+        x0, y0, x1, y1 = tb
         band[max(0, int(y0)):max(0, int(y1)), max(0, int(x0)):max(0, int(x1))] = True
     text_m = _find_text(miss, pd.staves, il) | (miss & (outside | band))
     text_r = _find_text(extra, pd.staves, il) | (extra & (outside | band))
@@ -917,6 +934,12 @@ def diff_page(pd):
                 ident, isc = _identify_red(win_ > 0, reg_, il, pd.staves)
             except Exception:
                 ident, isc = "unknown", 0.0
+        if unread and mp >= 2 * ep and (ident in ("", "unknown", "text") or float(isc or 0) < 0.75):
+            ox0, oy0, ox1, oy1 = x + (km - 1) / 2.0, y + (km - 1) / 2.0, x + bw - (km - 1) / 2.0, y + bh - (km - 1) / 2.0
+            area_ = max(1.0, (ox1 - ox0) * (oy1 - oy0))
+            if any(max(0.0, min(ox1, u1) - max(ox0, u0)) * max(0.0, min(oy1, v1) - max(oy0, v0)) >= 0.5 * area_
+                   for u0, v0, u1, v1 in unread):
+                continue                           # 못 읽은 그림 글자
         blobs.append({"page": pd.page_no, "x": int(x), "y": int(y), "w": int(bw), "h": int(bh),
                       "miss": mp, "extra": ep, "type": bt_,
                       "measure": meas, "staff_dist": round(dist / il, 2), "ident": ident, "ident_score": isc})

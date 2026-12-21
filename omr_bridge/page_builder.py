@@ -629,6 +629,18 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                 text_items = text_items + chord_ocr.find_chords(g_, score, ctx.get("staff_groups") or {}, il, tess)
             else:
                 score.ocr_missing = True       # [v4.30] 그림 악보인데 글자 인식 도구가 없다 → 화면에서 한 줄로 알린다
+                # [v8.32] 읽지는 못해도 글자 자리는 찾아 둔다 — 오인식 표시·일괄 검증에서 음악 기호로 세지 않게
+                g_ = ik_c._gray(img, ctx.get("_upscale_factor", 1.0) or 1.0)
+                score.unread_text = chord_ocr.find_text_boxes(g_, score, ctx.get("staff_groups") or {}, il)
+                for b_ in (locals().get("blobs") or []):
+                    bx0_, by0_, bx1_, by1_ = b_["box"]
+                    if any(bx0_ < t_["x1"] + 0.3 * il and bx1_ > t_["x0"] - 0.3 * il
+                           and by0_ < t_["y"] + 0.6 * t_["h"] and by1_ > t_["y"] - 0.6 * t_["h"]
+                           for t_ in score.unread_text):
+                        b_["kind"] = "text"
+                if score.unread_text:
+                    notes.append(f"그림 글자(코드 이름·빠르기 등) {len(score.unread_text)}곳은 글자 인식 도구가 없어 "
+                                 "읽지 못했습니다 — 오인식 표시에서는 뺐습니다")
         except Exception:
             import traceback
             traceback.print_exc()
