@@ -210,6 +210,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         from omr_bridge import ink_check as _ik
         _gq = _ik._gray(img, ctx.get("_upscale_factor") or 1.0)
         notes += _ik.demote_key_to_accidental(score, ctx.get("staff_groups") or {})      # [v9.42]
+        notes += _ik.shift_key_change_to_line_head(score, _gq, ctx.get("staff_groups") or {})    # [v9.44]
         notes += _ik.drop_backfilled_key(score, _gq, ctx.get("staff_groups") or {})      # [v9.43]
         if _ik.mark_absent_clefs(score, _gq, ctx.get("staff_groups") or {}):
             notes += _ik.recover_header_key(score, _gq, ctx.get("staff_groups") or {})
@@ -615,6 +616,10 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         try:                                                # [v9.30] 원본에서 잰 자리에 그리기
             notes += ik.link_unbeamed_pairs(score, ik._gray(img, up), groups)        # [v9.41]
             notes += ik.fix_flags_under_text(score, ik._gray(img, up), groups)       # [v9.42]
+            notes += ik.recover_covered_sharps(score, ik._gray(img, up), groups)     # [v9.44]
+            notes += ik.recover_trailing_rests(score, ik._gray(img, up), groups)     # [v9.44]
+            ik.refine_beam_lines(score, ik._gray(img, up), groups)                   # [v9.44]
+            ik.mark_key_cancellations(score, ik._gray(img, up), groups)              # [v9.44]
             ik.measure_time_sig_x(score, ik._gray(img, up), groups)
             ik.measure_tuplet_pos(score, ik._gray(img, up), groups)
             ik.measure_midline_ts_x(score, ik._gray(img, up), groups)
@@ -798,7 +803,10 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                     fy_ = e_.src_bbox[1] + e_.src_bbox[3] / 2.0 + e_.ferm_src[1]
                     _cov.append((fx_ - 1.6 * il, fy_ - 1.0 * il, fx_ + 1.6 * il, fy_ + 1.0 * il))
         _chb = [c_ for c_ in _chb if c_[0] and c_[0][0] in "ABCDEFG"]
-        _wd, _cd, _sy = _co.find_words(_gw, score, _sg, _od.find_tesseract(), _cov, _chb)
+        _wd, _cd, _sy = _co.find_words(
+            _gw, score, _sg, _od.find_tesseract(), _cov, _chb,
+            ds_boxes=[(i_["x0"], i_["y"] - i_["h"] / 2.0, i_["x1"], i_["y"] + i_["h"] / 2.0) for i_ in header_items
+                      if "D.S" in (i_.get("text") or "") and i_.get("h")])
         if _cd:
             _rest, _nc = attach_pdf_chords(score, _cd, _sg, il)
             if _nc:
@@ -998,6 +1006,10 @@ def absorb_volta_numbers(score, text_items, staff_groups, il):
             continue
         new = int(mt.group(1))
         old = ms[hit].ending
+        h_, y_ = it.get("h", il), cy
+        if h_ > 1.6 * il:                                 # 더 큰 코드 글자와 한 줄로 묶여 잰 높이(성가 429번 '2. Fm') → 윗선 기준으로
+            y_, h_ = cy - h_ / 2.0 + 0.5 * il, 1.3 * il
+        ms[hit].ending_src = {"text": t.strip(), "x0": x0, "x1": it.get("x1", x0), "y": y_, "h": h_}   # [v9.44]
         j = hit
         while j < len(ms) and ms[j].ending == old:
             ms[j].ending = new

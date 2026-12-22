@@ -63,6 +63,46 @@ def _step_octave_to_pitch_index(step: str, octave: int, pitch_names: list) -> in
     return None
 
 
+def _align_by_pitch(geo, slots, groups):
+    """[v9.44] 슬롯(.omr)과 화음 그룹(.mxl)의 수가 다르면 순서대로 짝지을 때 하나씩 밀려 음높이가 모두 틀린다
+    (성가 285번 7마디: 가사 글자를 꾸밈음으로 읽은 G3가 .mxl에만 있어 도·파·솔·솔이 솔·도·파·솔로). 머리의 세로 자리와
+    음이름의 간격이 가장 잘 맞도록 남는 쪽에서 골라 뺀다. 한 음짜리 슬롯만 견주고, 분명할 때만 바꾼다."""
+    from itertools import combinations
+    d = abs(len(slots) - len(groups))
+    if not d or d > 2 or min(len(slots), len(groups)) < 3 or max(len(slots), len(groups)) > 14:
+        return slots, groups
+    _stp = "CDEFGAB"
+    ys = []
+    for s in slots:
+        mb = chord_to_members(geo, s.chord_id)
+        ys.append((mb[0].y + mb[0].h / 2.0, mb[0].h) if len(mb) == 1 else None)
+    ds = [((g[0].octave or 0) * 7 + _stp.index(g[0].step)) if len(g) == 1 and g[0].kind == "note" and g[0].step else None
+          for g in groups]
+    hs = sorted(y[1] for y in ys if y)
+    if not hs:
+        return slots, groups
+    half = max(2.0, float(getattr(geo, "interline_px", 0) or hs[len(hs) // 2])) / 2.0
+    big, n = max(len(slots), len(groups)), min(len(slots), len(groups))
+    res = []
+    for drop in combinations(range(big), d):
+        keep = [i for i in range(big) if i not in drop]
+        pr = [(ys[keep[i]] if len(slots) == big else ys[i], ds[i] if len(slots) == big else ds[keep[i]]) for i in range(n)]
+        v = [y[0] / half + q for y, q in pr if y and q is not None]
+        miss = sum(1 for y, q in pr if (y is None) != (q is None))
+        if len(v) < 3:
+            continue
+        c = sorted(v)[len(v) // 2]
+        res.append((miss + sum(1 for t in v if abs(t - c) > 0.6), drop, keep))
+    if not res:
+        return slots, groups
+    res.sort(key=lambda t: t[0])
+    base = next((r[0] for r in res if r[1] == tuple(range(n, big))), 99)
+    if res[0][0] != 0 or base == 0:
+        return slots, groups
+    keep = res[0][2]
+    return ([slots[i] for i in keep], groups) if len(slots) == big else (slots, [groups[i] for i in keep])
+
+
 def _group_by_chord(events):
     """[Tier2] NoteEvent 리스트를 화음 단위로 그룹핑.
 
@@ -375,6 +415,7 @@ def build_ctx(omr_path: str, mxl_path: str, original_w: int, original_h: int,
                             f".omr 슬롯 {len(slot_entries)}개 vs .mxl 화음그룹 "
                             f"{len(mxl_groups)}개 — 개수 불일치(순서 매칭 위험)"
                         )
+                        slot_entries, mxl_groups = _align_by_pitch(geo, slot_entries, mxl_groups)      # [v9.44]
                     # [온마디 쉼표 — 실사용 검증] Audiveris가 MusicXML에는 '이 마디 전체 쉼표'를
                     # 적었지만 .omr에는 그 기호의 위치(슬롯)가 없는 경우가 있다("봄이 오면"
                     # 7~8마디 노래 보표). 위치는 그 마디 가운데(두 마디선 사이)로 정해 만든다.

@@ -368,6 +368,9 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
     for mb in layout.measure_boxes:
         m = mb.measure
         tsc = getattr(m, "time_sig_change", None)
+        if tsc is None and getattr(m, "ts_printed", None) and not getattr(m, "first_in_system", False) \
+                and m.number in (getattr(layout, "ts_x", None) or {}):
+            tsc = tuple(m.ts_printed[:2])                  # [v9.44] 값은 그대로인데 줄 가운데 찍힌 박자표
         if tsc is None or m.number in seen_ts_measures:
             continue
         seen_ts_measures.add(m.number)
@@ -1139,6 +1142,14 @@ def _draw_mark(d, mk, X, Y, ss, F):
         fnt = _font_header(ss * 1.6)
         d.text((X(mk["x"]), Y(mk["y"])), _MARK_TEXT[kind], font=fnt, fill=INK, anchor="mm")
         return
+    if kind == "bar_fermata":                           # [v9.44] 마디선 위의 늘임표
+        _smufl_center(d, "\uE4C0", X(mk["x"]), Y(mk["y"]), ss)
+        return
+    if kind == "lyric_dash":                            # [v9.44] 음표에 붙지 않는 가사 붙임표
+        hw = max(2.0, (mk.get("hw") or ss * 0.5) * F / 2.0)
+        d.line([X(mk["x"]) - hw, Y(mk["y"]), X(mk["x"]) + hw, Y(mk["y"])], fill=INK,
+               width=max(2, int(round((mk.get("h") or ss) * F * 0.07))))
+        return
     if kind in ("segno", "coda"):
         # [v9.40] 원본에서 잰 높이가 있으면 그 크기로(세뇨는 악보마다 크기가 달라 글꼴 기본 크기로는 어긋났다)
         base_ = 3.0 if kind == "segno" else 3.4
@@ -1214,12 +1225,22 @@ def _draw_ending(d, end, X, Y, ss, F):
     w = max(3, int(round(ss * 0.2)))     # [v2.54] 원본보다 얇아 보여 2배(0.1 → 0.2칸)
     hook_gap = ss * 0.35            # 인접 볼타 훅이 겹치지 않도록 안쪽으로 당기는 양
     lx = x1 + hook_gap
+    if getattr(end, "label", None):                       # [v9.44] 왼쪽 다리는 원본 번호 바로 왼쪽에
+        lx = min(lx, X(end.label["x"]) - ss * 0.5)
     # 가로선은 왼쪽 다리에서 시작하고(마디선 쪽으로 삐져나오지 않게), 열린 끝은 마디선 조금 앞에서 멈춘다
     rx = x2 - hook_gap if not end.open_end else x2 - ss * 0.6
     d.line([lx, y, rx, y], fill=INK, width=w)               # 가로선
     d.line([lx, y, lx, y + hook], fill=INK, width=w)         # 왼쪽 다리
     if not end.open_end:
         d.line([rx, y, rx, y + hook], fill=INK, width=w)     # 오른쪽 다리(닫힌 경우)
+    lb = getattr(end, "label", None)
+    if lb:                              # [v9.44] 원본 번호 글자를 그 자리에(굵은 명조처럼 — 가는 획을 조금 두껍게)
+        f0 = _font_header(100)
+        b0 = f0.getbbox(lb["text"][0])
+        f = _font_header(100.0 * lb["h"] * F * 0.92 / max(1.0, b0[3] - b0[1]))
+        d.text((X(lb["x"]), Y(lb["y"])), lb["text"], fill=INK, font=f, anchor="lm",
+               stroke_width=max(1, int(round(ss * 0.03))), stroke_fill=INK)
+        return
     f = _font_header(ss * 2.2)          # [v2.54] 10% 작게, 가는 명조(원본의 '1.'과 같은 세리프 숫자)
     d.text((lx + ss * 0.4, y + ss * 0.25), f"{end.number}.",
            fill=INK, font=f, anchor="lt")
@@ -1333,11 +1354,21 @@ def _draw_system(d, sysL, header, F, ss, xoff, skip_header=False, one_line=False
             key_gap = min(max(key_gap, ss * 0.62), ss * 1.0)
     if not sh_.get("nokey"):                             # [v9.41] 음자리표·조표 없이 찍힌 줄
         _draw_key_sig(d, kx, top, ss, fifths, clef_k, gap=key_gap)
+        if sh_.get("cancel_x") is not None and sh_.get("cancel_f"):      # [v9.44] 새 조표 앞의 제자리표
+            old_ = _key_positions(sh_["cancel_f"], clef_k)
+            gone_ = old_ if (sh_["cancel_f"] > 0) != (fifths > 0) else old_[n_acc:]
+            if gone_:
+                x_c = X(sh_["cancel_x"])
+                g_ = (X(sh_["key"]) - x_c) / len(gone_)
+                tref = sl.CLEF_DIA.get(clef_k, sl.CLEF_DIA["G"])[0]
+                for i_, (_k, dia_) in enumerate(gone_):
+                    _smufl(d, smufl.GLYPHS["accidentalNatural"], x_c + (i_ + 0.5) * g_,
+                           top + (tref - (dia_ - _KEY_SHIFT.get(clef_k, 0))) * (ss / 2), ss)
 
     # --- 박자표 (조표 오른쪽 / 첫 시스템, [v3.40] 원본이 줄 첫머리에 다시 찍은 줄) ---
     sys_ts = getattr(sysL, "time_sig", None)
     no_ts = not header.get("time_sig_known", True)       # [v3.63] 원본에 박자표가 없으면(자유 리듬) 그리지 않는다
-    if (sysL.index == 0 and not no_ts) or sys_ts:
+    if (sysL.index == 0 and not no_ts and not sh_.get("notime")) or sys_ts:
         # 조표가 없으면(다장조) 음자리표 바로 뒤에, 있으면 마지막 기호 뒤에 띄운다.
         last_acc = kx + max(0, n_acc - 1) * (key_gap if key_gap else acc_gap)
         tx = (last_acc + ss * 1.7) if n_acc else (clef_x + ss * 2.8)

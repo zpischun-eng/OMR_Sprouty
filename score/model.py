@@ -724,7 +724,7 @@ def attach_lyrics(score, tokens, interline):
             continue
         if prev is not None:
             leftover.append(prev["_tk"])
-        best.lyrics[tk["row"]] = {"text": tk["text"], "x": tk["x"], "y": tk["y"],
+        best.lyrics[tk["row"]] = {"text": tk["text"], "x": tk.get("x_src", tk["x"]), "y": tk["y"],
                                   "h": tk["h"], "d": best_d, "_tk": tk}
         if tk.get("hdy") is not None:
             best.lyrics[tk["row"]].update(hdy=tk["hdy"], hw=tk.get("hw"))
@@ -743,6 +743,13 @@ def attach_lyrics(score, tokens, interline):
         left = [e for e in cands if cx_(e) <= tk["x"]]
         right = [e for e in cands if cx_(e) > tk["x"]]
         if not left:
+            if tk["text"] == "-" and right:                # [v9.44] 줄 첫머리 붙임표(성가 194번)
+                b_ = min(right, key=cx_)
+                mb = next((m for m in score.measures if any(q is b_ for q in m.elements)), None)
+                if mb is not None:
+                    mb.nav = list(getattr(mb, "nav", None) or []) + [
+                        {"kind": "lyric_dash", "x": tk["x"], "y": tk["y"] + (tk.get("hdy") or 0.0), "h": tk["h"],
+                         "hw": tk.get("hw") or tk["h"] * 0.3, "symbol_only": True}]
             missed += 1
             continue
         a = max(left, key=cx_)
@@ -759,6 +766,14 @@ def attach_lyrics(score, tokens, interline):
         if near is not None:
             reci.setdefault((id(near[0]), tk["row"]), (near[0], []))[1].append(tk)
             attached += 1
+        elif tk["text"] == "-" and tk["row"] not in a.lyrics or tk["text"] == "-" and not (a.duration_base == 1 or gap > 6 * interline):
+            # [v9.44] 음표에 붙지 않는 붙임표(성가 223·111·287번 등)도 원본 자리에 그대로 긋는다
+            ma = next((m for m in score.measures if any(q is a for q in m.elements)), None)
+            if ma is not None:
+                ma.nav = list(getattr(ma, "nav", None) or []) + [
+                    {"kind": "lyric_dash", "x": tk["x"], "y": tk["y"] + (tk.get("hdy") or 0.0), "h": tk["h"],
+                     "hw": tk.get("hw") or tk["h"] * 0.3, "symbol_only": True}]
+            missed += 1
         elif (a.duration_base == 1 or gap > 6 * interline) and tk["x"] - cx_(a) < gap - 1.0 * interline \
                 and tk["row"] in a.lyrics:
             reci.setdefault((id(a), tk["row"]), (a, []))[1].append(tk)
@@ -767,7 +782,8 @@ def attach_lyrics(score, tokens, interline):
             missed += 1
     for (_k, row), (a, tks) in reci.items():
         base = a.lyrics[row].get("_tk")
-        allt = sorted(([base] if base else []) + tks, key=lambda t: t["x"])
+        allt = [dict(t, x=t.get("x_src", t["x"])) for t in ([base] if base else []) + tks]
+        allt.sort(key=lambda t: t["x"])
 
         def w_(t):
             return t["h"] * (0.95 if any("\uac00" <= c <= "\ud7a3" for c in t["text"]) else 0.55 * len(t["text"]))

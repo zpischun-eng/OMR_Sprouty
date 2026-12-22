@@ -331,6 +331,15 @@ def extract_lyric_tokens(pdf_path, page_index, dpi, crop_x0, crop_y0, staves, in
                     break
             else:
                 rows.append({"cy": cy, "c": [c]})
+        if not rows and any(c[4] in "-―" for c in small):  # [v9.44] 붙임표만 있는 가사 줄(성가 503번 23마디: 늘여 부르는 줄)
+            for c in sorted((c for c in small if c[4] in "-―"), key=lambda c: (c[0] + c[1]) / 2):
+                cy = (c[0] + c[1]) / 2
+                rw = next((r for r in rows if abs(r["cy"] - cy) < 0.7 * il), None)
+                if rw is None:
+                    rows.append({"cy": cy, "c": [c], "dash": True})
+                else:
+                    rw["c"].append(c)
+            small = []
         for c in small:
             if not rows:
                 break
@@ -346,7 +355,7 @@ def extract_lyric_tokens(pdf_path, page_index, dpi, crop_x0, crop_y0, staves, in
         ri = 0
         for rw in sorted(rows, key=lambda r: r["cy"]):
             cs = sorted(rw["c"], key=lambda c: c[2])
-            h = max(c[1] - c[0] for c in cs)
+            h = max(c[1] - c[0] for c in cs) if not rw.get("dash") else 1.5 * il
             words = []
             for c in cs:
                 ch = c[4]
@@ -367,7 +376,7 @@ def extract_lyric_tokens(pdf_path, page_index, dpi, crop_x0, crop_y0, staves, in
                     continue
                 if text.lower() in _NON_LYRIC_WORDS:
                     continue                     # 셈여림 글자 등
-                x_ = (w[0][2] + w[-1][3]) / 2
+                x_ = x_src = (w[0][2] + w[-1][3]) / 2
                 if verse_left is not None:
                     # [v3.62] "1.불"처럼 절 번호 뒤 첫 음절은 '절 번호+음절' 전체가 음표 아래 가운데에 온다
                     # (음절만의 가운데는 음표에서 1.6칸 넘게 오른쪽이라 붙지 못하고 빠졌다)
@@ -376,6 +385,8 @@ def extract_lyric_tokens(pdf_path, page_index, dpi, crop_x0, crop_y0, staves, in
                 tok = {"text": "-" if text == "―" else text,
                        "x": x_, "y": rw["cy"], "h": h,
                        "line": line_idx, "staff": staff_no, "row": ri}
+                if abs(x_src - x_) > 1.0:                     # [v9.44] 절 번호 뒤 첫 음절: 음에 붙일 때만 x_, 그리는 자리는 원본
+                    tok["x_src"] = x_src
                 if len(w) >= 2 and tok["text"] != "-":        # [v8.21] 글자마다 원본 가운데 x(여러 글자 가사를 원본 간격 그대로)
                     tok["cxs"] = [(c[2] + c[3]) / 2.0 for c in w]
                 if tok["text"] == "-" and len(w) == 1:        # [v3.71] 붙임표의 실제 높이·길이(원본 그대로 긋기)

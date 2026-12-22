@@ -98,6 +98,7 @@ class EndingShape:
     y: float                   # 브래킷 가로선의 y(세계좌표)
     number: int                # 표시할 번호(예: 1 → "1.")
     open_end: bool = True      # 오른쪽 끝을 닫는 훅 없이 열어 둘지
+    label: dict = None         # [v9.44] 원본 번호 글자와 자리 {"text","x","y","h"}
 
 
 @dataclass
@@ -438,6 +439,9 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                 bracket=(sid in (getattr(score, "bracket_systems", None) or ()) and len(part_count) > 1),
                 src_head={k: v * sx for k, v in
                           ((getattr(score, "header_x", None) or {}).get(sid, {}).get(sn, {}) or {}).items()} or None))
+            _sh = layout.systems[-1].src_head
+            if _sh and _sh.get("cancel_x") is not None and key_at and m_first_.number > 1:
+                _sh["cancel_f"] = key_at(m_first_.number - 1)      # [v9.44] 앞줄 조표(제자리표로 취소되는 것)
 
         # [v1.10 음자리표 변경] 보표마다 줄 머리 음자리표에서 시작해, clef_change가 붙은 요소의
         # 자리(마디 번호, x)부터 새 음자리표를 쓴다. 화음 구성음은 같은 x라 함께 바뀐다.
@@ -651,6 +655,9 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                 for y_ in ys_src:
                     layout.endings.append(EndingShape(
                         x1=x1, x2=x2, y=y_ * sy, number=num, open_end=open_end))
+                es_ = getattr(start_m, "ending_src", None)          # [v9.44] 원본에 찍힌 번호('1.2.' 등)와 그 자리
+                if es_ and len(ys_src) == 1:
+                    layout.endings[-1].label = {"text": es_["text"], "x": es_["x0"] * sx, "y": es_["y"] * sy, "h": es_["h"] * sy}
             else:
                 part_tops = {}
                 for s_ in sorted((s for s in layout.systems if s.index == start_m.system),
@@ -863,7 +870,8 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
             if nv.get("text_drawn"):
                 continue                            # [v9.40] 원본 글자(머리글 항목)로 이미 그려진다
             layout.marks.append({"kind": nv["kind"], "x": nv["x"] * sx, "y": nv["y"] * sy,
-                                 "h": nv["h"] * sy if nv.get("h") else None})
+                                 "h": nv["h"] * sy if nv.get("h") else None,
+                                 "hw": nv["hw"] * sx if nv.get("hw") else None})
     for ot in (getattr(score, "ottavas", None) or []):
         layout.marks.append({"kind": ot["kind"], "x1": ot["x1"] * sx, "x2": ot["x2"] * sx, "y": ot["y"] * sy})
     for pd in (getattr(score, "pedals", None) or []):
@@ -1256,7 +1264,8 @@ def page_view(layout, y0: float):
                             c1y=(a.c1y - y0) if a.c1y is not None else None,
                             c2y=(a.c2y - y0) if a.c2y is not None else None) for a in layout.arcs]
     out.y_shift = layout.y_shift + y0
-    out.endings = [_dc.replace(e, y=e.y - y0) for e in layout.endings]
+    out.endings = [_dc.replace(e, y=e.y - y0, label=(dict(e.label, y=e.label["y"] - y0) if e.label else None))
+                   for e in layout.endings]
     out.hairpins = [_dc.replace(h, y=h.y - y0) for h in layout.hairpins]
     out.marks = [{k: (v - y0 if k in ("y", "y1", "y2") and v is not None else v) for k, v in mk.items()}
                  for mk in getattr(layout, "marks", [])]

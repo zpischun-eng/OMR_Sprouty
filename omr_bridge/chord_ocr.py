@@ -350,6 +350,20 @@ def _word_boxes(gray, score, staff_groups, il0, covered):
                         break
                 else:
                     groups.append([c])
+            # [v9.44] 'D.S.'·코드 글자에 바로 붙은 세뇨(성가 284·497번): 세로로 겹치는 조각 묶음이 정사각형~세로 모양이고
+            # 키가 2.4칸을 넘으면 따로 떼어 둔다(모양은 find_words가 견준다)
+            if above:
+                for g in list(groups):
+                    big = [q for q in g if q[3] >= 2.0 * il]
+                    for q in big:
+                        near = [r for r in g if r[0] + r[2] > q[0] - 0.35 * il and r[0] < q[0] + q[2] + 0.35 * il
+                                and r[1] >= q[1] - 0.2 * il and r[1] + r[3] <= q[1] + q[3] + 0.2 * il
+                                and (r is q or r[3] <= 0.6 * il)]
+                        if len(near) >= 2 and len(near) < len(g):
+                            groups.append(near)
+                            rest_ = [r for r in g if r not in near]
+                            groups[groups.index(g)] = rest_
+                            break
             for g in groups:
                 gx0, gy0 = min(q[0] for q in g), min(q[1] for q in g)
                 gx1, gy1 = max(q[0] + q[2] for q in g), max(q[1] + q[3] for q in g)
@@ -380,7 +394,7 @@ def _ocr_lines(crops, exe, tdir):
     return [(t, (sum(c) / len(c)) if c else 0.0) for t, c in res]
 
 
-def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=110):
+def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=110, ds_boxes=()):
     """[v9.40] 그림으로만 찍힌 지시어(Fine·D.C.·rit. 등), 빠진 코드 이름(한 글자 C·F·G 포함), 세뇨·코다 기호.
     covered: 이미 읽은 글자 상자들, chord_boxes: [(글자, x0, y0, x1, y1)] 이미 읽은 코드(한 글자 코드의 본보기).
     반환 (words, chords, symbols): words [{key, text, x0, x1, y, h}], chords [{text, …}], symbols [{kind, x, y, h}]."""
@@ -406,7 +420,8 @@ def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=
                     if v > best[0]:
                         best = (v, kind)
             # 세뇨는 진짜도 0.66~0.70(획이 가늘어 어긋남) — 가사 한글('월' 0.67)과 가르려고 키 2.4칸 이상만
-            if (best[1] == "segno" and best[0] >= 0.62 and h >= 2.4 * il and n >= 2) \
+            ds_ = any(-0.6 * il <= x0 - q[2] <= 1.2 * il and min(y1, q[3]) - max(y0, q[1]) > 0.4 * h for q in ds_boxes)
+            if (best[1] == "segno" and best[0] >= (0.52 if ds_ else 0.62) and h >= 2.4 * il and n >= 2) \
                     or (best[1] == "coda" and best[0] >= 0.7):      # 셈여림 ff가 코다와 0.61
                 syms.append({"kind": best[1], "x": (x0 + x1) / 2.0, "y": (y0 + y1) / 2.0, "h": float(h), "line": line,
                              "score": round(float(best[0]), 2)})
