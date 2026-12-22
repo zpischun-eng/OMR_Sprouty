@@ -206,6 +206,14 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             notes.append("Audiveris가 놓친 박자표를 원본(줄 머리·마디 앞)에서 읽어 넣었습니다: " + ", ".join(_tsd))
     except Exception:
         pass
+    try:                                                   # [v9.41] 음자리표가 찍히지 않은 악보(성가 292번)와 그 조표
+        from omr_bridge import ink_check as _ik
+        _gq = _ik._gray(img, ctx.get("_upscale_factor") or 1.0)
+        if _ik.mark_absent_clefs(score, _gq, ctx.get("staff_groups") or {}):
+            notes += _ik.recover_header_key(score, _gq, ctx.get("staff_groups") or {})
+    except Exception:
+        import traceback
+        traceback.print_exc()
     if not getattr(score, "time_sig_known", True):
         imp = ed.infer_implied_meter(score)            # [v3.63] 박자표 없음: 숨은 박자 또는 자유 리듬
         notes.append(f"원본에 박자표가 없습니다 — 마디 길이가 대부분 {imp:g}박이라 그 길이로 검사합니다" if imp else
@@ -240,6 +248,19 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         pv = (rec_.get("time_printed") or {}).get(m_.number)
         if pv is not None and not (pdf_ts and getattr(m_, "ts_printed", None)):
             m_.ts_printed = (pv[0], pv[1], syms_.get(m_.number))
+    # [v9.41] 줄 가운데 찍힌 박자표가 '값이 같다'고 본 뒤에 앞쪽 박자 바뀜(3/4)이 들어오면 흐름이 어긋난다
+    # (성가 035번: 12마디 3/4 → 14마디 C). 원본에서 읽은 마디만 다시 견줘 바뀜으로 넣는다.
+    try:
+        _run = (score.beats, score.beat_type)
+        for m_ in sorted(score.measures, key=lambda q: q.number):
+            if m_.time_sig_change:
+                _run = tuple(m_.time_sig_change)
+            elif m_.number in (_mids or {}) and getattr(m_, "ts_printed", None) \
+                    and tuple(m_.ts_printed[:2]) != tuple(_run):
+                m_.time_sig_change = _run = tuple(m_.ts_printed[:2])
+                m_.target_capacity = None
+    except NameError:
+        pass
     if ts_added:
         notes.append("인식되지 않은 박자표를 마디 길이로 찾아 넣었습니다: " +
                      ", ".join(f"{n}마디 {b}/{bt}" for n, (b, bt) in ts_added))
@@ -589,6 +610,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             import traceback
             traceback.print_exc()
         try:                                                # [v9.30] 원본에서 잰 자리에 그리기
+            notes += ik.link_unbeamed_pairs(score, ik._gray(img, up), groups)        # [v9.41]
             ik.measure_time_sig_x(score, ik._gray(img, up), groups)
             ik.measure_tuplet_pos(score, ik._gray(img, up), groups)
             ik.measure_midline_ts_x(score, ik._gray(img, up), groups)

@@ -1302,7 +1302,9 @@ def _draw_system(d, sysL, header, F, ss, xoff, skip_header=False, one_line=False
     sh_ = getattr(sysL, "src_head", None) or {}
     if sh_.get("clef") is not None:
         clef_x = X(sh_["clef"])                          # [v2.30] 원본 음자리표 자리
-    if use_font:
+    if sh_.get("noclef"):
+        pass                                             # [v9.41] 원본에 음자리표가 찍히지 않은 줄
+    elif use_font:
         _draw_clef_glyph(d, clef_k, clef_x, lines, ss)
     elif is_bass:
         _draw_bass_clef(d, clef_x, sysL.staff_top * F, ss)
@@ -1329,7 +1331,8 @@ def _draw_system(d, sysL, header, F, ss, xoff, skip_header=False, one_line=False
             # [v3.20 조바꿈] 기호 수가 원본과 다르면(♭1 자리에 ♯4 등) 원본 상자에 끼우면 겹치거나 흩어진다
             # → 보통 간격 범위로
             key_gap = min(max(key_gap, ss * 0.62), ss * 1.0)
-    _draw_key_sig(d, kx, top, ss, fifths, clef_k, gap=key_gap)
+    if not sh_.get("nokey"):                             # [v9.41] 음자리표·조표 없이 찍힌 줄
+        _draw_key_sig(d, kx, top, ss, fifths, clef_k, gap=key_gap)
 
     # --- 박자표 (조표 오른쪽 / 첫 시스템, [v3.40] 원본이 줄 첫머리에 다시 찍은 줄) ---
     sys_ts = getattr(sysL, "time_sig", None)
