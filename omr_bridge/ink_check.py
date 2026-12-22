@@ -6134,6 +6134,181 @@ def recover_omr_events(score, omr_path, staff_groups, sheet=None, gray=None):
     return ["Audiveris가 찾고도 내보내지 않은 음표·쉼표를 넣었습니다: " + ", ".join(done)] if done else []
 
 
+def recover_accents_fit(score, gray, staff_groups, _dbg=None):
+    """[v9.02] 오선에 걸친 악센트, 음 아래 악센트, 기둥 끝에서 멀리(오선 밖) 적힌 악센트를 두 획 맞춤으로 찾는다.
+    recover_accents는 음 위쪽의 '혼자 떨어진 덩어리'만 봐서, 오선 줄에 닿으면 덩어리가 사라지거나 이어져 놓쳤다
+    (성가 023·231·289·324·327번). 여기서는 덩어리로 나누지 않고 '>' 두 획을 따라 잉크가 있고(95% 이상), 두 획 사이와
+    바깥 둘레는 비어 있는지(오선 줄은 빼고 잰다) 자리·크기를 바꿔 가며 확인한다. 반환: 알림 문구 목록."""
+    if gray is None:
+        return []
+    H, W = gray.shape[:2]
+    ink = (gray < 140).astype(np.uint8)
+    out = []
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        notes_all = [e for e in m.elements if e.kind == "note" and e.src_bbox]
+        have = []                                          # 이미 있는 악센트 자리
+        for e in notes_all:
+            for a in e.articulations or []:
+                if isinstance(a, dict) and a.get("kind") in ("accent", "marcato"):
+                    have.append((e, bool(a.get("above", True)), a.get("dx"), a.get("dy")))
+        slots = {}
+        for e in notes_all:
+            if e.is_grace or e.staff_no - 1 >= len(grp):
+                continue
+            cg = getattr(e, "chord_group", -1)
+            slots.setdefault((e.staff_no, e.voice_no, cg) if cg not in (-1, None) else id(e), []).append(e)
+        for g in slots.values():
+            ys = grp[g[0].staff_no - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            if il < 8:
+                continue
+            lines = np.zeros(H, bool)
+            lt = max(1, int(round(0.1 * il)))
+            for ly in ys:
+                lines[max(0, int(round(ly)) - lt):int(round(ly)) + lt + 1] = True
+            for above in (True, False):
+                e = min(g, key=lambda q: q.src_bbox[1]) if above else max(g, key=lambda q: q.src_bbox[1])
+                x, y, w, h = e.src_bbox
+                cx, cy = x + w / 2.0, y + h / 2.0
+                near = [q for q in have if q[0].staff_no == e.staff_no
+                        and abs(q[0].src_bbox[0] + q[0].src_bbox[2] / 2.0 - cx) < 0.8 * il]
+                if any(q[0] in g or q[1] == above for q in near):
+                    continue
+                st_ = getattr(e, "src_stem", None)
+                if above:
+                    tip = min(y, st_[1]) if st_ else y
+                    y_lo, y_hi = min(tip, ys[0]) - 2.4 * il, y - 0.35 * il
+                else:
+                    tip = max(y + h, st_[2]) if st_ else y + h
+                    y_lo, y_hi = y + h + 0.35 * il, max(tip, ys[4]) + 2.4 * il
+                pad = int(1.3 * il)
+                xa, xb = int(cx - 0.7 * il) - pad, int(cx + 0.7 * il) + pad
+                ya, yb = int(y_lo) - pad, int(y_hi) + pad
+                if xa < 0 or xb >= W or ya < 0 or yb >= H or yb - ya <= 2 * pad + 2:
+                    continue
+                reg = ink[ya:yb, xa:xb]
+                fat = cv2.dilate(reg, np.ones((3, 1), np.uint8)).astype(np.float32)
+                free = reg.copy()
+                free[lines[ya:yb], :] = 0                  # 빈 곳을 잴 때 오선 줄은 뺀다
+                free = free.astype(np.float32)
+                best = None
+                for fw in (1.05, 1.2, 1.35, 1.5):
+                    for fh in (0.7, 0.85, 1.0):
+                        hw_, hh_ = fw * il / 2.0, fh * il / 2.0
+                        kr = 2 * pad + 1
+
+                        def ker(pts):
+                            k_ = np.zeros((kr, kr), np.float32)
+                            for px, py in pts:
+                                k_[int(round(pad + py)), int(round(pad + px))] = 1
+                            return k_ / max(1.0, k_.sum())
+                        ts = np.linspace(0.04, 0.96, max(8, int(1.5 * hw_)))
+                        up_ = [(-hw_ + 2 * hw_ * t, -hh_ * (1 - t)) for t in ts]
+                        dn_ = [(px, -py) for px, py in up_]
+                        gap = 0.24 * il
+                        void = [(px, py - gap) for px, py in up_] + [(px, py + gap) for px, py in dn_]
+                        void += [(-hw_ + 2 * hw_ * t, 0.0) for t in np.linspace(0.0, 0.45, 8)]
+                        void += [(-hw_ - 0.2 * il, q * hh_) for q in np.linspace(-1, 1, 7)]
+                        void += [(hw_ + 0.25 * il, q * il) for q in np.linspace(-0.3, 0.3, 5)]
+                        f = lambda im, pts: cv2.filter2D(im, -1, ker(pts), borderType=cv2.BORDER_CONSTANT)[
+                            pad:-pad, pad:-pad]
+                        a_, b_, v_ = f(fat, up_), f(fat, dn_), f(free, void)
+                        ok = np.minimum(a_, b_)
+                        val = np.where((ok >= 0.95) & (v_ <= 0.05), ok - v_, -1.0)
+                        if val.size == 0:
+                            continue
+                        iy, ix = np.unravel_index(int(val.argmax()), val.shape)
+                        if val[iy, ix] > 0 and (best is None or val[iy, ix] > best[0]):
+                            best = (float(val[iy, ix]), xa + pad + ix, ya + pad + iy, fw, fh)
+                if best is None:
+                    continue
+                gx, gy = best[1], best[2]
+                if _dbg is not None:
+                    _dbg.append((m.number, above, gx, gy, round(best[0], 2), best[3], best[4]))
+                if any(q[2] is not None and q[3] is not None
+                       and abs(q[0].src_bbox[0] + q[0].src_bbox[2] / 2.0 + q[2] - gx) < 0.8 * il
+                       and abs(q[0].src_bbox[1] + q[0].src_bbox[3] / 2.0 + q[3] - gy) < 0.8 * il for q in have):
+                    continue                               # 이미 다른 음에 붙은 같은 악센트
+                e.articulations = list(e.articulations or []) + [
+                    {"kind": "accent", "above": above, "dx": float(gx - cx), "dy": float(gy - cy)}]
+                have.append((e, above, float(gx - cx), float(gy - cy)))
+                out.append(m.number)
+                break
+    return [f"오선에 걸치거나 음 아래 있는 악센트(>) {len(out)}개를 원본에서 찾아 넣었습니다: "
+            + ", ".join(str(n) for n in sorted(set(out))[:10]) + "마디"] if out else []
+
+
+def fix_pitch_by_ink(score, gray, staff_groups):
+    """[v9.02] 꽉 찬 음표 머리의 실제 높이를 원본에서 재서, 적힌 음과 꼭 한 칸(2도) 다르면 원본대로 고친다.
+    Audiveris가 덧줄에 걸린 머리를 한 칸 위로 읽는 일이 있다(나비야 3·7·15마디 도→레). 박은 맞으므로 검산으로는
+    드러나지 않는다. _repitch_by_ink는 특정 상황에서만 불렸다 — 여기서는 모든 꽉 찬 머리를 확인한다. 반환: 알림 문구."""
+    if gray is None:
+        return []
+    from score.model import _alter_map
+    H, W = gray.shape[:2]
+    out = []
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        by = {}
+        for e in m.elements:
+            if e.kind == "note" and e.src_bbox and e.staff_no - 1 < len(grp):
+                by.setdefault(e.staff_no, []).append(e)
+        for sn, ns in by.items():
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            if il < 8:
+                continue
+            # 음자리표 = 같은 보표·같은 줄 음들의 (음이름 − 자리) 가운뎃값
+            offs = []
+            for q in score.measures:
+                if q.system == m.system and abs(q.number - m.number) <= 2:
+                    for o in q.elements:
+                        if o.kind == "note" and o.src_bbox and o.staff_no == sn:
+                            offs.append(o.octave * 7 + _STEP.index(o.step)
+                                        - (ys[4] - (o.src_bbox[1] + o.src_bbox[3] / 2.0)) / (il / 2.0))
+            if len(offs) < 4:
+                continue
+            offs.sort()
+            base = int(round(offs[len(offs) // 2]))
+            for e in ns:
+                if e.is_grace or e.duration_base in (1, 2) or getattr(e, "chord_group", -1) not in (-1, None):
+                    continue
+                x0, y0, w, h = e.src_bbox
+                if any(o is not e and abs(o.src_bbox[0] - x0) < 1.3 * il and abs(o.src_bbox[1] - y0) < 1.6 * il
+                       for o in ns):
+                    continue                               # 붙어 있는 다른 머리
+                xa, xb = int(max(0, x0 - 0.3 * il)), int(min(W, x0 + w + 0.3 * il))
+                ya, yb = int(max(0, y0 - 0.9 * il)), int(min(H, y0 + h + 0.9 * il))
+                reg = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
+                k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE,
+                                              (max(3, int(0.7 * il)) | 1, max(3, int(0.55 * il)) | 1))
+                body = cv2.erode(reg, k, borderType=cv2.BORDER_CONSTANT, borderValue=0)
+                n, _lab, stt, cen = _ccs(body, 8)
+                if n != 2 or stt[1][4] < 3 or stt[1][3] > 0.6 * il or stt[1][2] > 0.9 * il:
+                    continue                               # 몸통이 꼭 하나이고 머리 크기일 때만
+                pos = (ys[4] - (ya + float(cen[1][1]))) / (il / 2.0)
+                if abs(pos - round(pos)) > 0.3:
+                    continue
+                dia = int(round(pos)) + base
+                cur = e.octave * 7 + _STEP.index(e.step)
+                if abs(dia - cur) != 1:
+                    continue
+                old = e.step
+                if e.accidental:
+                    continue                               # 임시표가 붙은 음은 건드리지 않는다
+                e.step, e.octave = _STEP[dia % 7], dia // 7
+                e.alter = _alter_map(score.key_at(m.number)).get(e.step, 0)
+                e.src_bbox = (x0, int(round(ya + float(cen[1][1]) - h / 2.0)), w, h)
+                for a in getattr(score, "arcs", []) or []:
+                    if (a.start is e or a.stop is e) and a.kind == "tie" and a.start.step != a.stop.step:
+                        a.kind = "slur"
+                        a.start.tie_start = a.stop.tie_stop = False
+                        a.start.slur_start = a.stop.slur_stop = True
+                out.append(f"{m.number}마디 {old}→{e.step}")
+    return ["원본의 머리 높이에 맞춰 음높이를 고쳤습니다: " + ", ".join(out[:10])] if out else []
+
+
 def recover_articulations_by_template(score, gray, staff_groups):
     """[v7.94] 같은 마디·보표의 다른 음에 붙은 악센트(테누토·스타카토 등) 그림을 원본에서 오려 본보기로 삼아,
     그 기호가 없는 음 위(또는 아래)에 같은 그림이 있는지 찾아 붙인다 — Audiveris가 한 줄로 늘어선 악센트 중

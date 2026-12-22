@@ -440,7 +440,17 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         try:
             notes += ik.recover_omr_rests(score, omr, groups, sheet)                   # [v7.92] 찾고도 버린 쉼표(.omr)
             notes += ik.recover_omr_events(score, omr, groups, sheet, ik._gray(img, up))                  # [v7.93] 찾고도 버린 음표·쉼표
+            try:
+                notes += ik.fix_pitch_by_ink(score, ik._gray(img, up), groups)           # [v9.02] 덧줄 음 한 칸
+            except Exception:
+                import traceback
+                traceback.print_exc()
             notes += ik.recover_articulations_by_template(score, ik._gray(img, up), groups)  # [v7.94] 놓친 악센트
+            try:
+                notes += ik.recover_accents_fit(score, ik._gray(img, up), groups)        # [v9.02] 오선에 걸친 악센트
+            except Exception:
+                import traceback
+                traceback.print_exc()
             ik.snap_rest_boxes(score, ik._gray(img, up), groups)                       # [v8.10] 네모 쉼표 높이
             notes += ik.normalize_side_rests(score, groups)                            # [v8.10] 겹친 쉼표만 다른 성부
             ik.tidy_hairpins(score, ik._gray(img, up), groups)                       # [v8.20] 겹친 쐐기·끝 늘리기
