@@ -272,7 +272,7 @@ def load_sheet_geometry(omr_path: str, sheet_index: int = 1) -> SheetGeometry:
         b = _parse_bounds(st_el)
         if b is not None and st_el.get("id"):
             stems[st_el.get("id")] = (b[0] + b[2] / 2.0, b[1], b[1] + b[3])
-    for bm_el in root.iter("beam"):
+    for bm_el in list(root.iter("beam")) + list(root.iter("beam-hook")):     # [v9.30] 반쪽 빔도
         med = bm_el.find("median")
         if med is None or not bm_el.get("id"):
             continue

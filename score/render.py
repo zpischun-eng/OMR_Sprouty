@@ -595,6 +595,12 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                                        (bot_note + STEM) if not stem_up else (bot_note + 0.6 * sp_w))
                         ty = Y(obstacle) + ss * (0.7 if beamed else 0.8)
                     tx = X(gx)
+                    _ts0 = getattr(group_els[0], "tup_src", None)      # [v9.30] 원본에서 잰 숫자 자리
+                    _g0 = glyph_by_el.get(id(group_els[0]))
+                    if _ts0 is not None and _g0 is not None and len(glyphs_in_group) == len(group_els):
+                        _ny = Y(_g0.y) + _ts0[1] * F
+                        above = _ny < Y(sum(g2.y for g2 in notes_g) / len(notes_g))
+                        tx, ty = tx + _ts0[0] * F, _ny
                     x0 = X(glyphs_in_group[0].x)
                     x1 = X(glyphs_in_group[-1].x)
                     bw = max(1, int(round(ss * _ENG.get("stem", 0.1) * 0.8)))
@@ -622,7 +628,11 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                     if _tf is not None:
                         # [v6.10] 악보 글꼴의 잇단음표 숫자(굵은 기울임 — 원본 조판과 같은 모양)
                         _txt = "".join(chr(0xE880 + int(c_)) for c_ in str(group_els[0].tup_actual))
-                        d.text((tx, ty), _txt, fill=_tup_col, font=_tf, anchor="mm")
+                        _tx, _ty = tx, ty
+                        if _ts0 is not None:                  # 글꼴 기준점이 아니라 잉크 가운데를 잰 자리에 맞춘다
+                            _b4 = _tf.getbbox(_txt, anchor="mm")
+                            _tx, _ty = tx - (_b4[0] + _b4[2]) / 2.0, ty - (_b4[1] + _b4[3]) / 2.0
+                        d.text((_tx, _ty), _txt, fill=_tup_col, font=_tf, anchor="mm")
                     else:
                         d.text((tx, ty), str(group_els[0].tup_actual), fill=_tup_col, font=tri_font, anchor="mm")
 
@@ -1037,6 +1047,8 @@ def _src_beam_line(anchors, members, stem_up, layout, F, xoff):
     if not heads_y:
         return None
     mean_b = lambda b: (b[1] + b[3]) / 2.0
+    wmax = max(abs(b[2] - b[0]) for b in beams)
+    beams = [b for b in beams if abs(b[2] - b[0]) >= 0.5 * wmax]     # [v9.30] 반쪽 빔은 바깥 빔이 아니다
     outer = min(beams, key=mean_b) if stem_up else max(beams, key=mean_b)
     if stem_up and mean_b(outer) > min(heads_y):
         return None
@@ -2119,16 +2131,35 @@ def _draw_group(d, gs, layout, F, ss, xoff=0):
     segs = sl.beam_segments(counts)
     thick = max(3, int(round(ss * 0.462)))        # [v2.32] 원본보다 얇아 보여 10% 더 굵게(0.42 → 0.462칸)
     gap = ss * 0.68
+    if src_line is not None:
+        # [v9.30] 겹빔 줄 간격도 원본대로: 같은 기둥에 붙은 바깥 빔과 그다음 빔의 가운데 거리
+        ds = []
+        for g in notes:
+            bs = sorted(getattr(g.element, "src_beams", None) or [], key=lambda b_: (b_[1] + b_[3]) / 2.0)
+            st_ = getattr(g.element, "src_stem", None)
+            if len(bs) >= 2 and st_:
+                ya_ = sorted((b_[1] + (b_[3] - b_[1]) * (st_[0] - b_[0]) / (b_[2] - b_[0])) if abs(b_[2] - b_[0]) > 1
+                             else (b_[1] + b_[3]) / 2.0 for b_ in bs)
+                ds += [q - p_ for p_, q in zip(ya_, ya_[1:])]
+        if ds:
+            g_ = sorted(ds)[len(ds) // 2] * F
+            if 0.55 * ss <= g_ <= 1.05 * ss:
+                gap = g_
     for level, spans in segs.items():
         # 위로는 빔이 아래로 쌓이고(+), 아래로는 위로 쌓인다(-)
         off = (level - 1) * gap * (1 if stem_up else -1)
         for (i, j) in spans:
             if i == j:
                 # [v2.32] 반쪽 빔: 이웃 음까지 거리의 45%(정확히 절반보다 조금 짧아야 자연스럽다)
+                # [v9.30] 원본에 반쪽 빔이 있으면 그 길이로
+                near_ = (xs[i] - xs[i - 1]) if i > 0 else (xs[i + 1] - xs[i]) if i < len(xs) - 1 else 0
+                hook = [abs(b_[2] - b_[0]) * F for b_ in (getattr(notes[i].element, "src_beams", None) or [])
+                        if 0.5 * ss <= abs(b_[2] - b_[0]) * F < 0.7 * near_] if src_line is not None else []
+                hl = min(hook) if hook else near_ * 0.45
                 if i > 0:
-                    a, b = xs[i] - (xs[i] - xs[i - 1]) * 0.45, xs[i]
+                    a, b = xs[i] - hl, xs[i]
                 elif i < len(xs) - 1:
-                    a, b = xs[i], xs[i] + (xs[i + 1] - xs[i]) * 0.45
+                    a, b = xs[i], xs[i] + hl
                 else:
                     a, b = xs[i] - ss * 0.7, xs[i]
             else:

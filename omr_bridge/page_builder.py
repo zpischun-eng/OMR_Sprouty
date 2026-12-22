@@ -519,6 +519,11 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             except Exception:
                 import traceback
                 traceback.print_exc()
+            try:
+                notes += ik.reread_voices(score, blobs, img, groups, up)    # [v9.30] 화음·두 성부·우연히 맞은 마디
+            except Exception:
+                import traceback
+                traceback.print_exc()
             notes += ik.refit_ok_measures(score, blobs, img, groups, up)    # [v7.00] 우연히 맞은 마디의 꼬리·빠진 음
             notes += ik.recount_flags_ok(score, ik._gray(img, up), groups)  # [v7.00] 우연히 맞은 마디의 꼬리 수
         except Exception:
@@ -566,6 +571,12 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         score.suggestions = [q for q in score.suggestions if not _taken(q)]
         try:
             notes += ik.complete_triplets_from_suggestions(score, ik._gray(img, up), groups)   # [v8.20]
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        try:                                                # [v9.30] 원본에서 잰 자리에 그리기
+            ik.measure_time_sig_x(score, ik._gray(img, up), groups)
+            ik.measure_tuplet_pos(score, ik._gray(img, up), groups)
         except Exception:
             import traceback
             traceback.print_exc()
