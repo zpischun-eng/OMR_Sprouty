@@ -325,8 +325,10 @@ def _word_boxes(gray, score, staff_groups, il0, covered):
         ptop, pbot = grp[0][0], grp[-1][4]
         ntop = staff_groups[lines[li + 1]][0][0] if li + 1 < len(lines) else H
         pb = staff_groups[lines[li - 1]][-1][4] if li else 0
-        for above, y0, y1 in ((True, max(pb + 0.4 * il, ptop - 6.0 * il), ptop - 0.3 * il),
-                              (False, pbot + 0.4 * il, min(ntop - 0.4 * il, pbot + 6.0 * il))):
+        # [v9.60] 큰보표 안 보표 사이(그대를 사랑해 32마디 dim.)도 — 코드·세뇨는 찾지 않는 '아래' 띠로
+        mids = [(False, a_[4] + 0.4 * il, b_[0] - 0.4 * il) for a_, b_ in zip(grp, grp[1:])]
+        for above, y0, y1 in [(True, max(pb + 0.4 * il, ptop - 6.0 * il), ptop - 0.3 * il),
+                              (False, pbot + 0.4 * il, min(ntop - 0.4 * il, pbot + 6.0 * il))] + mids:
             y0, y1 = int(max(0, y0)), int(min(H, y1))
             if y1 - y0 < 1.5 * il:
                 continue

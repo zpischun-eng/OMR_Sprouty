@@ -173,6 +173,33 @@ def render(layout, *a, **kw):
         _ENG = prev
 
 
+def _staff_scales(layout):
+    """[v9.60] 보표 종류(파트·보표 번호)마다의 크기 비율 — 피아노 보표를 노래 보표보다 작게(또는 크게) 찍은 악보.
+    쪽 평균 오선 간격과 4% 넘게 다를 때만 그 보표의 간격을 쓴다(재는 오차로 크기가 흔들리지 않게)."""
+    by = {}
+    for s in layout.systems:
+        by.setdefault((getattr(s, "part", 0), s.staff_no), []).append(s.staff_space)
+    base = layout.staff_space or 1.0
+    out = {}
+    for k, v in by.items():
+        r = sorted(v)[len(v) // 2] / base
+        out[k] = r if abs(r - 1.0) > 0.04 and 0.5 < r < 2.0 else 1.0
+    return out
+
+
+def _sk(layout, sysL):
+    """이 보표의 크기 비율(쪽 평균 = 1)."""
+    sc = getattr(layout, "_staff_scales", None)
+    return sc.get((getattr(sysL, "part", 0), sysL.staff_no), 1.0) if sc and sysL is not None else 1.0
+
+
+def _sk_near(layout, y):
+    """그 높이에 가장 가까운 보표의 크기 비율(셈여림처럼 보표 밖 기호)."""
+    if not layout.systems or not any(v != 1.0 for v in (getattr(layout, "_staff_scales", None) or {}).values()):
+        return 1.0
+    return _sk(layout, min(layout.systems, key=lambda s: max(s.lines_y[0] - y, y - s.lines_y[4], 0)))
+
+
 def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
             return_margin=False, lyric_y_off=0.0):
     """Layout(원본 좌표계) → PIL 이미지. selected=강조할 Element.
@@ -186,6 +213,7 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
     맞출 수 있게 한다.
     """
     header_strips = header_strips or {}
+    layout._staff_scales = _staff_scales(layout)
     ss0 = layout.staff_space
     # 헤더(음자리표·조표·박자표)는 이제 오선 '안쪽'에 그리므로 큰 좌측 여백이
     # 필요 없다. 다만 마디 번호가 오선 위 왼쪽에 붙고, 아래로 향한 기둥·꼬리가
@@ -211,7 +239,7 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
 
     # 시스템(오선 + 음자리표 + 조표 + 박자표)
     for sysL in layout.systems:
-        _draw_system(d, sysL, layout.header, F, ss, left_margin,
+        _draw_system(d, sysL, layout.header, F, ss * _sk(layout, sysL), left_margin,
                      skip_header=(sysL.index in header_strips) or one_line, one_line=one_line)
 
     # [Tier2] 브레이스(중괄호): brace_group이 같은 보표들(그랜드 스태프 등)을
@@ -228,7 +256,11 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
         y0 = members[0].lines_y[0] * F
         y1 = members[-1].lines_y[-1] * F
         x_brace = members[0].x_left * F + left_margin - ss * 0.55
-        _draw_brace(img, d, x_brace, y0, y1, ss)
+        _bh = getattr(members[0], "src_head", None) or {}
+        _bw = None
+        if _bh.get("brace_l") is not None and _bh.get("brace_r") is not None:      # [v9.60] 원본 중괄호의 좌우 끝
+            x_brace, _bw = X(_bh["brace_r"]), (_bh["brace_r"] - _bh["brace_l"]) * F
+        _draw_brace(img, d, x_brace, y0, y1, ss, _bw)
 
     # [v4.50] 대괄호: 파트가 둘 이상인 줄을 묶는 [ (메기는소리·받는소리, 합창) + 줄 머리 세로선
     bracket_sys = defaultdict(list)
@@ -418,16 +450,16 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
         for sm in sys_members:
             sm_lines = _sysline(sm, F)
             sm_top = sm.staff_top * F
-            _draw_time_sig_at(d, tx, sm_lines, sm_top, ss, beats_val, beat_type_val,
+            _draw_time_sig_at(d, tx, sm_lines, sm_top, ss * _sk(layout, sm), beats_val, beat_type_val,
                               (getattr(m, "ts_printed", None) or (0, 0, None))[2])   # [v3.40] C·₵ 기호
 
     for sid_c, x_c, ts_c, sym_c in getattr(layout, "ts_courtesy", []) or []:          # [v6.74] 줄 끝 예고 박자표
         for sm in systems_by_index.get(sid_c, []):
-            _draw_time_sig_at(d, X(x_c), _sysline(sm, F), sm.staff_top * F, ss, ts_c[0], ts_c[1], sym_c)
+            _draw_time_sig_at(d, X(x_c), _sysline(sm, F), sm.staff_top * F, ss * _sk(layout, sm), ts_c[0], ts_c[1], sym_c)
     # [v1.10 조표 바뀜] 줄 중간에서 바뀐 조표 — 그 줄의 모든 보표에(각 보표의 음자리표 기준)
     for km in getattr(layout, "key_marks", []):
         for sm in systems_by_index.get(km["sid"], []):
-            _draw_key_sig(d, X(km["x"]), sm.staff_top * F, ss, km["fifths"],
+            _draw_key_sig(d, X(km["x"]), sm.staff_top * F, ss * _sk(layout, sm), km["fifths"],
                           getattr(sm, "clef", "G"), prev=km["prev"])
     # [v1.10 음자리표 변경] 줄 중간의 음자리표 — 바뀌는 음 바로 앞에 작게(표준 관례 약 75%)
     for cm in getattr(layout, "clef_marks", []):
@@ -436,7 +468,7 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
         if sm is None or not smufl.font_available():
             continue
         cx = X(cm["x"]) - ss * (3.3 if cm.get("acc") else 2.3)
-        _draw_clef_glyph(d, cm["clef"], cx, _sysline(sm, F), ss * 0.75)
+        _draw_clef_glyph(d, cm["clef"], cx, _sysline(sm, F), ss * 0.75 * _sk(layout, sm))
 
     # 마디 번호: 각 보표(시스템)의 첫 마디 번호를 오선 위 왼쪽에 작게 표시.
     # 곡 전체의 첫 마디(=1번)는 관례상 생략한다.
@@ -454,6 +486,12 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
         sysL = next(s for s in layout.systems if s.index == m.system)
         nx = X(sysL.x_left) + ss * 0.3
         ny = Y(sysL.lines_y[0]) - ss * 1.3
+        _sn = getattr(m, "src_num", None)
+        if _sn == str(m.number):
+            continue                     # [v9.60] 원본에 찍힌 번호가 원본 자리에 그려진다
+        if _sn:                          # 원본 번호와 편집기의 마디 번호가 다르면(못갖춘마디 등) 편집기 번호를 흐리게 덧붙인다
+            d.text((nx + ss * 2.4, ny), f"({m.number})", fill=(150, 150, 150), font=num_font, anchor="lm")
+            continue
         d.text((nx, ny), str(m.number), fill=INK, font=num_font, anchor="lm")
 
     # 글리프(그룹/단독)
@@ -478,13 +516,14 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
             plain_singles.append(g)
 
     for g in plain_singles:
-        _draw_element(d, g, layout, F, ss, left_margin)
+        _draw_element(d, g, layout, F, ss * _sk(layout, _sys_of(layout, g)), left_margin)
 
     for members in chord_map.values():
         if len(members) == 1:
-            _draw_element(d, members[0], layout, F, ss, left_margin)
+            _draw_element(d, members[0], layout, F, ss * _sk(layout, _sys_of(layout, members[0])), left_margin)
             continue
         sysL0 = _sys_of(layout, members[0])
+        ssk = ss * _sk(layout, sysL0)
         mid0 = (sysL0.staff_top + 2 * sysL0.staff_space) * F
         # 오선 중심에서 가장 멀리 떨어진 멤버를 기준으로 방향 결정
         # (표준 규칙: 그 음이 중심보다 아래(y가 큼)면 기둥은 위로).
@@ -503,11 +542,11 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
         notes_c = [mg for mg in members if mg.element.kind == "note"]
         for g in members:
             if g.element.kind == "rest":
-                _draw_rest(d, g, layout, F, ss, left_margin)
+                _draw_rest(d, g, layout, F, ssk, left_margin)
         if notes_c:
             anchor = _chord_anchor(notes_c, chord_up, layout)
             n_fl = sl.beam_count(notes_c[0].element.duration_base)
-            st_len = ss * (3.5 + 0.35 * (n_fl - 1)) if n_fl >= 1 else ss * 3.5
+            st_len = ssk * (3.5 + 0.35 * (n_fl - 1)) if n_fl >= 1 else ssk * 3.5
             if chord_up:
                 tip_y = min(mg.y for mg in notes_c) * F - st_len
             else:
@@ -518,12 +557,12 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                     tip_y = st_
                     break
             for g in notes_c:
-                _draw_note(d, g, layout, F, ss, left_margin, stem_up=chord_up,
+                _draw_note(d, g, layout, F, ssk, left_margin, stem_up=chord_up,
                            draw_flags=(g is anchor), draw_stem=(g is anchor),
                            stem_tip_y=(tip_y if g is anchor else None))
 
     for gs in groups.values():
-        _draw_group(d, gs, layout, F, ss, left_margin)
+        _draw_group(d, gs, layout, F, ss * _sk(layout, _sys_of(layout, gs[0])), left_margin)
 
     # [잇단음표 "3" 표시] 이전에는 in_triplet 값이 계산에만 쓰이고 화면에
     # 아무 표시가 없어, 실제로 셋잇단음표로 정확히 인식된 경우에도
@@ -606,6 +645,9 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                         tx, ty = tx + _ts0[0] * F, _ny
                     x0 = X(glyphs_in_group[0].x)
                     x1 = X(glyphs_in_group[-1].x)
+                    _tx0 = getattr(group_els[0], "tup_ext", None)
+                    if _tx0 is not None and _ts0 is not None and len(glyphs_in_group) == len(group_els):
+                        x0, x1 = x0 + _tx0[0] * F, x1 + _tx0[1] * F      # [v9.60] 원본 괄호의 양 끝
                     bw = max(1, int(round(ss * _ENG.get("stem", 0.1) * 0.8)))
                     # 숫자 좌우로 선을 끊어줄 여백 — [v8.20] 실제 숫자 너비 + 양쪽 0.3칸(예전 0.9칸 고정이라 큰 글꼴의
                     # '3'과 괄호 선이 붙어 한 덩어리로 보였다 — 첫눈 오는 날 만나자 3마디)
@@ -732,7 +774,7 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
     for hp in getattr(layout, "hairpins", []):
         _draw_hairpin(d, hp, X, Y, ss, F)
     for dshape in getattr(layout, "dynamics", []):
-        _draw_dynamic(d, dshape, X, Y, ss)
+        _draw_dynamic(d, dshape, X, Y, ss * _sk_near(layout, dshape.y))
     for mk in getattr(layout, "marks", []):            # [v2.80] 이동·옥타브·페달 기호
         _draw_mark(d, mk, X, Y, ss, F)
 
@@ -755,7 +797,8 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                      and (gg is g or (cg != -1 and getattr(gg.element, "chord_group", -1) == cg))), None)
         if src_ is not None:
             gg, (dx_, dy_, ab_) = src_
-            _smufl_center(d, "\uE4C0" if ab_ else "\uE4C1", X(gg.x) + dx_ * F, Y(gg.y) + dy_ * F, ss)
+            _smufl_center(d, "\uE4C0" if ab_ else "\uE4C1", X(gg.x) + dx_ * F, Y(gg.y) + dy_ * F,
+                          ss * _sk(layout, _sys_of(layout, gg)))
             continue
         sysL = _sys_of(layout, g)
         mem = [gg for gg in layout.glyphs if cg != -1 and gg.measure is g.measure
@@ -1148,6 +1191,18 @@ def _draw_mark(d, mk, X, Y, ss, F):
         return
     if kind == "bar_fermata":                           # [v9.44] 마디선 위의 늘임표
         _smufl_center(d, "\uE4C0", X(mk["x"]), Y(mk["y"]), ss)
+        return
+    if kind == "clef8":                                 # [v9.60] 음자리표 위의 (8)
+        f0_ = _font_header(100)
+        b0_ = f0_.getbbox(mk["text"])
+        f_ = _font_header(100.0 * mk["h"] * F / max(1.0, b0_[3] - b0_[1]))
+        b_ = f_.getbbox(mk["text"])
+        d.text((X(mk["x"]) - (b_[0] + b_[2]) / 2.0, Y(mk["y"]) - (b_[1] + b_[3]) / 2.0), mk["text"], fill=INK, font=f_)
+        return
+    if kind == "src_arc":                               # [v9.60] 앞 음 없이 시작하는 반쪽 붙임줄(볼타 뒤)
+        r_ = mk["rel"]
+        p_ = [(X(mk["x"] + r_[i]), Y(mk["y"] + r_[i + 1])) for i in range(0, 8, 2)]
+        _tapered(d, _cubic_bezier_points(*p_, n=40), ss)
         return
     if kind == "lyric_text":                            # [v9.45] 음에 붙지 못한 가사 글자
         _lk = _ENG.get("lyric_font_user") or "auto"
@@ -1544,7 +1599,7 @@ def _cubic_bezier_points(p0, p1, p2, p3, n=24):
     return pts
 
 
-def _draw_brace(img, d, x, y0, y1, ss):
+def _draw_brace(img, d, x, y0, y1, ss, width=None):
     """왼쪽 중괄호({): 두 보표(그랜드 스태프)를 세로로 묶어 표시.
 
     [4차 재설계 — 실사용 검증] 3차 설계(anchor="mm" 중앙 정렬)로 실제
@@ -1576,7 +1631,7 @@ def _draw_brace(img, d, x, y0, y1, ss):
             cropped = tmp.crop(bbox)
             cw, ch = cropped.size
             scale = target_h / ch
-            new_w = max(1, int(cw * scale))
+            new_w = max(1, int(cw * scale if not width else min(1.8, max(0.6, width / (cw * scale))) * cw * scale))
             resized = cropped.resize((new_w, target_h), Image.LANCZOS)
             # 브레이스는 왼쪽으로 볼록한 모양 — 오른쪽 끝(뾰족한 첨점 쪽)이
             # 오선 시작 x(=여기 인자 x)에 맞닿도록 왼쪽으로 new_w만큼 당겨 붙인다.

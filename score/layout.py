@@ -404,8 +404,10 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                     _kx += space * (1.0 * (_n_cancel + abs(_nx.key_change)) + 1.2)
                     _drew = True
                 if getattr(_nx, "time_sig_change", None):
+                    _tsx = (((getattr(score, "header_x", None) or {}).get(sid) or {}).get(1) or {}).get("tail_ts")   # [v9.60]
+                    _tsx = _tsx * sx if _tsx is not None else None
                     layout.ts_courtesy = getattr(layout, "ts_courtesy", []) + [
-                        (sid, max(_kx + space * 0.6, (_st * sx) - space * 1.0), _nx.time_sig_change,
+                        (sid, _tsx if _tsx is not None else max(_kx + space * 0.6, (_st * sx) - space * 1.0), _nx.time_sig_change,
                          (getattr(_nx, "ts_printed", None) or (0, 0, None))[2])]
                     _drew = True
                 if _drew:
@@ -648,6 +650,10 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                     x1 = max(x1, min(xs_) - space * 1.2)
             # 오른쪽 다리: 되돌이(:|)로 끝나는 볼타만 닫고, 나머지(마지막 볼타·줄을 넘어가는 볼타)는 연다
             open_end = getattr(end_m, "end_barline", "normal") != "repeat_end"
+            _ee = getattr(end_m, "ending_end", None)       # [v9.60] 원본에서 잰 끝과 다리
+            if _ee:
+                open_end = not _ee[1]
+                x2 = _ee[0] * sx + (space * 0.6 if open_end else space * 0.35)      # _draw_ending이 안쪽으로 당기는 만큼
             # [v2.54] 파트마다 하나씩(원본처럼 합창 위에도, 피아노 위에도) — 각 파트 첫 보표 위 같은 높이
             ys_src = getattr(start_m, "ending_ys", None)
             if ys_src:
@@ -872,6 +878,8 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
             layout.marks.append({"kind": nv["kind"], "x": nv["x"] * sx, "y": nv["y"] * sy,
                                  "h": nv["h"] * sy if nv.get("h") else None,
                                  "hw": nv["hw"] * sx if nv.get("hw") else None, "text": nv.get("text")})
+            if nv.get("rel"):                       # [v9.60] 원본 곡선(시작점 기준 거리)
+                layout.marks[-1]["rel"] = [v * (sy if i_ % 2 else sx) for i_, v in enumerate(nv["rel"])]
     for ot in (getattr(score, "ottavas", None) or []):
         layout.marks.append({"kind": ot["kind"], "x1": ot["x1"] * sx, "x2": ot["x2"] * sx, "y": ot["y"] * sy})
     for pd in (getattr(score, "pedals", None) or []):

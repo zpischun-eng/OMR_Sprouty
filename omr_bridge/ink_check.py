@@ -3062,6 +3062,19 @@ def measure_tuplet_pos(score, gray, staff_groups):
                             sl.append(float(np.polyfit(ux[q], top[q], 1)[0]))
             if sl and max(sl) - min(sl) <= 0.06 and abs(sum(sl) / len(sl)) <= 0.6:
                 els[0].tup_slope = sum(sl) / len(sl)
+            # [v9.60] 괄호 양 끝의 원본 x(봄이 오면 15마디: 끝이 마지막 머리보다 오른쪽) — 첫 음·끝 음 머리 가운데 기준
+            ex = []
+            for a_, b_, right in ((int(max(0, xa - 1.2 * il)), int(best[1] - 0.6 * il), False),
+                                  (int(best[1] + 0.6 * il), int(min(W, xb + 1.2 * il)), True)):
+                y0_, y1_ = int(max(0, best[2] - 1.4 * il)), int(min(H, best[2] + 1.4 * il))
+                nn, _lb, stt, _c2 = _ccs((gray[y0_:y1_, a_:b_] < 140).astype(np.uint8), 8) if b_ - a_ > il else (0, None, [], None)
+                q = [stt[j] for j in range(1, nn) if stt[j][2] >= 0.8 * il and stt[j][3] <= 1.6 * il
+                     and stt[j][4] <= 0.35 * il * stt[j][2] and stt[j][0] > 0 and stt[j][0] + stt[j][2] < b_ - a_]
+                if len(q) == 1:
+                    o_ = max(els, key=lambda e: e.src_bbox[0]) if right else els[0]
+                    ex.append(float(a_ + (q[0][0] + q[0][2] - 1 if right else q[0][0]) - (o_.src_bbox[0] + o_.src_bbox[2] / 2.0)))
+            if len(ex) == 2 and all(abs(v) <= 1.6 * il for v in ex):
+                els[0].tup_ext = tuple(ex)
             n += 1
     return n
 
@@ -5644,6 +5657,9 @@ def reread_voices(score, blobs, img_bgr, staff_groups, scale=1.0, _dbg=None, onl
             b["measure"] = n_.number
     heads = {}
     for b in blobs or []:
+        if b.get("kind") == "head" and b["box"][2] - b["box"][0] < 0.9 * (b.get("il") or 0) \
+                and b["box"][3] - b["box"][1] < 0.75 * (b.get("il") or 0) and not b.get("hollow"):
+            continue                                       # [v9.60] 꾸밈음 크기의 작은 머리
         if b.get("kind") == "head" and b.get("measure") is not None and (
                 not b.get("small") or (b.get("hollow") and b["box"][2] - b["box"][0] >= 0.8 * (b.get("il") or 1e9))):   # 속 빈 머리는 꾸밈음이 아니다
             heads.setdefault((b["measure"], b.get("staff_no", 1)), []).append(b)
@@ -7550,6 +7566,10 @@ def recover_arcs_ink(score, gray, staff_groups, _dbg=None):
                                 edges.append(st_[1])
                             if not above and not up:
                                 edges.append(st_[2])
+                            # [v9.60] 기둥 옆 가운데에서 시작하는 호(산타 루치아 14마디: 화음 기둥과 다음 화음 윗음 사이)
+                            if left and up == above and st_[1] < py < st_[2] and -0.3 * il < px - st_[0] < 0.7 * il and span < 4.0 * il:
+                                r.append((0.8 * il, e))
+                                continue
                         dy = min((abs(((ed - py) if above else (py - ed)) - 0.3 * il)
                                   for k_, ed in enumerate(edges)
                                   if -0.9 * il <= ((ed - py) if above else (py - ed)) <= (1.7 if k_ else 0.95) * il),
@@ -7579,6 +7599,14 @@ def recover_arcs_ink(score, gray, staff_groups, _dbg=None):
                         rights.append((sid, sn, above, la[0][1], curve))
                     elif lb and not la and gx1 < nx0 and lb[0][1] in first_last(sid, sn, False) and span > 0.9 * il:
                         lefts.append((sid, sn, above, lb[0][1], curve))
+                    elif lb and not la and 0.9 * il < span < 4.0 * il and any(
+                            b and abs(gx1 - b[0]) < 1.2 * il for b in bds):
+                        # [v9.60] 볼타·도돌이표 바로 뒤에서 시작하는 반쪽 붙임줄(통일송 33마디) — 앞 음은 떨어져 있어 잇지 않고 그대로 그린다
+                        m_ = next(q for q in ms if getattr(q, "_src_bounds", None) and abs(gx1 - q._src_bounds[0]) < 1.2 * il)
+                        m_.nav = list(getattr(m_, "nav", None) or []) + [
+                            {"kind": "src_arc", "x": float(gx1), "y": float(gy1), "symbol_only": True,
+                             "rel": [float(v) for k_ in range(0, 8, 2) for v in (curve[k_] - gx1, curve[k_ + 1] - gy1)]}]
+                        drawn.append(bez(curve))
                     continue
                 _c0, A, B = best
                 old = pairs.get((id(A), id(B)))
@@ -7595,8 +7623,8 @@ def recover_arcs_ink(score, gray, staff_groups, _dbg=None):
                         old.src_curve, old.src_above, old.above = curve, above, above   # 다른 호와 같은 곡선을 받은 것
                         n_snap += 1
                         continue
-                    if old.kind != "tie" or not oc:
-                        continue
+                    if not oc or (old.kind != "tie" and bool(getattr(old, "src_above", old.above)) == bool(above)):
+                        continue                           # [v9.60] 이음줄도 위·아래로 둘이면 둘 다(산타 루치아 14마디)
                     # 같은 두 음에 위·아래 호가 따로 있다 — 원본대로 하나 더 그린다
                     arc = Arc(start=A, stop=B, kind="slur", above=above)
                     arc.src_above, arc.src_curve, arc.auto_added = above, curve, True
@@ -9927,7 +9955,9 @@ def recover_fermatas(score, gray, staff_groups, _dbg=None):
             if not els:
                 continue
             for above in (True, False):
-                ya, yb = (int(max(0, ys[0] - 3.5 * il)), int(ys[0] - 0.1 * il)) if above else \
+                # [v9.60] 위로는 6칸까지(앞 보표에 닿지 않는 데까지) 보되 3.5칸 밖은 바로 아래에 음이 있을 때만(봄이 오면 21마디 왼손)
+                prev_b = max([g_[4] for v_ in staff_groups.values() for g_ in v_ if g_[4] < ys[0]] or [0]) + 0.3 * il
+                ya, yb = (int(max(0, min(ys[0] - 3.5 * il, max(ys[0] - 6.0 * il, prev_b)))), int(ys[0] - 0.1 * il)) if above else \
                     (int(ys[4] + 0.1 * il), int(min(H, ys[4] + 3.5 * il)))
                 if yb - ya < il:
                     continue
@@ -9980,6 +10010,10 @@ def recover_fermatas(score, gray, staff_groups, _dbg=None):
                     if f < 0.8 or f <= other:
                         continue
                     near = [e for e in els if abs(e.src_bbox[0] + e.src_bbox[2] / 2.0 - cx) <= 1.2 * il]
+                    if above and ya + y0 < ys[0] - 3.6 * il and not any(
+                            0 <= min([e.src_bbox[1]] + ([e.src_stem[1]] if getattr(e, "src_stem", None) else [])) - (ya + y1) < 2.0 * il
+                            for e in near):
+                        continue
                     if not near:
                         # [v9.44] 마디선 위의 늘임표(성가 222·365·402번) — 마디선이 1.2칸 안이면 그 마디의 끝에 붙인다
                         bm = [q for q in by_sys.get(sid, []) if getattr(q, "_src_bounds", None)
@@ -12418,7 +12452,11 @@ def recover_covered_sharps(score, gray, staff_groups):
             ys = grp[e.staff_no - 1]
             il = (ys[4] - ys[0]) / 4.0
             cy = e.src_bbox[1] + e.src_bbox[3] / 2.0
-            if cy < ys[4] + 0.4 * il:                      # 오선 아래(가사와 겹치는 자리)만
+            low = cy >= ys[4] + 0.4 * il                   # 오선 아래(가사와 겹치는 자리)
+            # [v9.60] 오선 안은 이음줄이 ♯을 가로지를 때만(강 건너 봄이 오듯 22마디) — 더 빈틈없이 덮여야 하고 위·아래가 모두 깨끗해야 한다
+            if not low and not any(getattr(a_, "src_curve", None) and a_.src_curve[0] < e.src_bbox[0] - 0.4 * il
+                                   and a_.src_curve[6] > e.src_bbox[0] - 1.0 * il
+                                   and abs(min(a_.src_curve[1::2], key=lambda v: abs(v - cy)) - cy) < 2.2 * il for a_ in score.arcs):
                 continue
             t = brush._template("\uE262", 4 * il)
             if t is None:
@@ -12436,13 +12474,22 @@ def recover_covered_sharps(score, gray, staff_groups):
                     cov = (cv2.dilate(r.astype(np.uint8), np.ones((3, 3), np.uint8))[t] > 0).mean()
                     if cov > best[0]:
                         best = (cov, x, y)
-            if best[0] < 0.93:
+            if best[0] < (0.93 if low else 0.96):
                 continue
             _c, x, y = best
             r = gray[y:y + th, x:x + tw] < 140
             far = ~cv2.dilate(t.astype(np.uint8), np.ones((max(3, int(0.2 * il)),) * 2, np.uint8)).astype(bool)
             up = far.copy()
             up[th // 2:] = False                           # 가사가 덮지 않는 위쪽 절반은 깨끗해야 한다
+            if not low:                                    # 오선 줄은 빼고 센다
+                for ly in ys:
+                    k_ = int(round(ly - y))
+                    if -2 <= k_ < th + 2:
+                        far[max(0, k_ - 2):max(0, k_ + 3)] = False
+                up &= far
+                strokes = [r[:, c_].mean() for c_ in range(tw)]
+                if sorted(strokes)[-2] < 0.7:
+                    continue
             if up.sum() and r[up].mean() > 0.12:
                 continue
             old = e.alter
@@ -13064,6 +13111,8 @@ def fix_flags_under_text(score, gray, staff_groups):
             s_ = list(e.src_stem)
             s_[1 if up else 2] += best[1] if up else -best[1]
             e.src_stem = tuple(s_)
+        if e.duration_base == 4 and not _flag_touches(gray, e, il):
+            continue                                       # [v9.60] 기둥 아래 늘임표를 꼬리로 본 것(봄이 오면 21마디)
         if e.duration_base == 4 and best[0] < 0.9:         # [v9.44] 점4분도(성가 259번 13마디: 꼬리에 mf가 겹침)
             continue
         if base is not None and base != e.duration_base:

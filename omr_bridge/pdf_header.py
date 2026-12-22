@@ -502,8 +502,14 @@ def extract_other_text(pdf_path, page_index, dpi, crop_x0, crop_y0, header_limit
             # 절 번호: 가사 줄 안 + 보표 시작선보다 충분히 안쪽(마디 번호는 시작선 근처 위쪽)
             in_lyric_run = any(lo < (run[0][0] + run[0][1]) / 2 < hi and run[0][2] > xl + 2.5 * il
                                for lo, hi, xl in lyric_zones)
-            if not text or (re.fullmatch(r"\d+", text) and not in_lyric_run):
-                continue                      # 마디 번호(가사 줄 안의 숫자는 절 번호라 남김)
+            if not text:
+                continue
+            if re.fullmatch(r"\d+", text) and not in_lyric_run:
+                if len(text) <= 3:            # [v9.60] 마디 번호 후보 — 줄 머리 자리인지는 place_measure_numbers가 가린다
+                    items.append({"text": text, "kind": "text", "mnum": True, "x0": run[0][2], "x1": run[-1][3],
+                                  "y": (min(c[0] for c in run) + max(c[1] for c in run)) / 2,
+                                  "h": max(c[1] - c[0] for c in run), "bold": False})
+                continue                      # (가사 줄 안의 숫자는 절 번호라 남김)
             if re.fullmatch(r"[.\-~=]+", text):
                 continue                      # 점·기호만 남은 조각
             items.append({"text": text, "kind": "text", "x0": run[0][2], "x1": run[-1][3],

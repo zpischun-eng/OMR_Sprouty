@@ -927,7 +927,10 @@ def build_ctx(omr_path: str, mxl_path: str, original_w: int, original_h: int,
         cands = [a for a in geo.alters if x - 3 * il <= a["x"] + a["w"] / 2.0 <= x + 0.2 * il
                  and abs(a["y"] + a["h"] / 2.0 - (y + h / 2.0)) <= 1.2 * il and a["grade"] >= 0.5]
         if cands:
-            a = min(cands, key=lambda a: abs(a["x"] + a["w"] / 2.0 - (x - 0.8 * il)))
+            # [v9.60] 화음 두 음의 임시표가 층층이 찍히면(산타 루치아 12마디 ♯·♮) 높이가 맞는 것부터 — 가로만 보면 둘 다 같은 것을 골랐다
+            a = min(cands, key=lambda a: (int(abs(a["y"] + a["h"] / 2.0 + (0.45 * il if "FLAT" in (a.get("shape") or "") else 0.0)
+                                                  - (y + h / 2.0)) / (0.4 * il)),
+                                          abs(a["x"] + a["w"] / 2.0 - (x - 0.8 * il))))
             acc_dx[e[16]] = (a["x"] + a["w"] / 2.0) - (x + w / 2.0)
 
     # [v2.03 아티큘레이션 — 실사용] 악센트(>)·스타카토 등을 화음 대표 음에 붙인다. Audiveris가 화음과

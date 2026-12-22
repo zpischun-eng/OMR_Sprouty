@@ -573,12 +573,19 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         try:
             try:
                 notes += ik.drop_stem_tip_heads(score, groups)              # [v9.43]
+                from omr_bridge import source_extras as _sx
+                _ngh = _sx.drop_grace_beam_halves(score, blobs, ik._gray(img, up), groups)           # [v9.60]
+                if _ngh:
+                    notes.append("꾸밈음 빔을 2분음표로 읽은 것을 지웠습니다: " + ", ".join(f"{q_}마디" for q_ in _ngh))
                 notes += ik.reread_measures(score, blobs, img, groups, up)  # [v9.20] 빠진 머리가 남은 마디 처음부터 다시
             except Exception:
                 import traceback
                 traceback.print_exc()
             try:
                 notes += ik.reread_with_rests(score, blobs, img, groups, up)     # [v9.50] 쉼표까지 빠진 마디
+                _nft = _sx.drop_false_triplets(score, blobs, img, groups, up)    # [v9.60]
+                if _nft:
+                    notes.append("원본에 3이 없는 셋잇단을 풀고 길이를 바로잡았습니다: " + ", ".join(f"{q_}마디" for q_ in _nft))
                 notes += ik.reread_voices(score, blobs, img, groups, up)    # [v9.30] 화음·두 성부·우연히 맞은 마디
             except Exception:
                 import traceback
@@ -645,6 +652,14 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             ik.measure_time_sig_x(score, ik._gray(img, up), groups)
             ik.measure_tuplet_pos(score, ik._gray(img, up), groups)
             ik.measure_midline_ts_x(score, ik._gray(img, up), groups)
+            _sx.dots_from_ink(score, ik._gray(img, up), groups)                      # [v9.60] 이하 원본 자리 재기
+            _sx.find_clef_eights(score, ik._gray(img, up), groups)
+            _sx.find_ink_lyric_dashes(score, ik._gray(img, up), groups, ctx.get("lyric_tokens"))
+            _sx.measure_volta_ends(score, ik._gray(img, up), groups)
+            _sx.measure_tail_ts(score, ik._gray(img, up), groups)
+            for _dm, _d0, _d1 in _sx.check_compound_dynamics(score, ik._gray(img, up), groups):
+                notes.append(f"{_dm}마디 셈여림을 원본대로 고쳤습니다: {_d0} → {_d1}")
+            _sx.measure_brace(score, ik._gray(img, up), groups, ctx.get("staff_left") or {}, ctx.get("staff_parts") or {})
         except Exception:
             import traceback
             traceback.print_exc()
@@ -672,6 +687,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             if _nla:
                 notes.append(f"코드 이름·가사 글자를 이음줄로 읽은 것 {_nla}개를 지웠습니다")
             ik.recover_short_ties(score, ik._gray(img, up), groups)                     # [v9.45]
+            _sx.split_bridged_arcs(score, ik._gray(img, up), groups)                    # [v9.60]
             notes += ik.recover_arcs_ink(score, ik._gray(img, up), groups)              # [v9.10] 남은 호 모양 선에서 출발
         except Exception:
             import traceback
@@ -789,6 +805,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     except Exception:
         import traceback
         traceback.print_exc()
+    text_items = place_measure_numbers(score, text_items, ctx.get("staff_groups") or {}, ctx.get("staff_left") or {}, il)
     header_items = list(ctx.get("header_items") or []) + (_ai["header_items"] if _ai else []) + text_items
     # [v7.13] 종류(kind)가 빠진 글자 항목이 있으면 그리기에서 죽었다(천재교육 그리운 금강산 — KeyError: 'kind').
     # 글자 위치가 없는 항목은 버리고, 종류가 없으면 보통 글자로 본다
@@ -875,6 +892,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             notes.append(f"오선 줄 토막을 이음줄로 잘못 읽은 {_n_sa}곳을 지웠습니다")
         notes += _ikf.fix_slurs_from_omr(score, ctx.get("_omr_path"), ctx.get("staff_groups") or {},
                                          getattr(score, "_omr_sheet", 1))               # [v5.00]
+        from omr_bridge import source_extras as _sxf
+        _sxf.split_bridged_arcs(score, _gf, ctx.get("staff_groups") or {})             # [v9.60] 위 단계가 되살린 것까지
         notes += _ikf.tidy_around_added_notes(score, ctx.get("staff_groups") or {}, score.ink_blobs)   # [v4.81]
         _n_ts = _ikf.drop_tiny_slurs(score, ctx.get("_omr_path"), ctx.get("staff_groups") or {},
                                      getattr(score, "_omr_sheet", 1))                 # [v4.54]
@@ -998,6 +1017,31 @@ def apply_pdf_time_signatures(score, sigs, staff_groups, barlines, il):
                 cur = tuple(m.time_sig_change)
         m.target_capacity = None if m.number >= min(placed) else m.target_capacity
     return out
+
+
+def place_measure_numbers(score, text_items, staff_groups, staff_left, il):
+    """[v9.60] 원본에 찍힌 줄 머리 마디 번호(중경고 교가·봄이 오면)를 원본 자리에 그린다. 숫자뿐인 글자 가운데 줄 머리 근처(보표 시작선
+    ±2.5칸), 첫 보표 위 0.8~4.5칸에 있는 것만 남기고 나머지 숫자는 전처럼 버린다. 줄 첫 마디에 src_num으로도 적어, 편집기가 따로
+    붙이던 번호와 겹치지 않게 한다."""
+    first = {}
+    for m in sorted(score.measures, key=lambda q: q.number):
+        first.setdefault(m.system, m)
+    keep, last = [], 0
+    for it in sorted(text_items, key=lambda q: q.get("y") or 0):
+        if not it.get("mnum"):
+            keep.append(it)
+            continue
+        for sid, grp in staff_groups.items():
+            m = first.get(sid)
+            if not grp or m is None or getattr(m, "src_num", None) or m.number == 1:
+                continue
+            v = int(it["text"])
+            if 0.8 * il <= grp[0][0] - it["y"] <= 4.5 * il and abs(it["x0"] - (staff_left.get(sid) or 0)) <= 2.5 * il \
+                    and last < v and abs(v - m.number) <= max(4, m.number // 4):
+                m.src_num, last = it["text"], v
+                keep.append(it)
+                break
+    return keep
 
 
 def absorb_volta_numbers(score, text_items, staff_groups, il):
