@@ -11916,6 +11916,176 @@ def recover_header_key(score, gray, staff_groups):
     return [f"음자리표가 없는 줄의 조표({'♯' if f > 0 else '♭'} {abs(f)}개)를 원본에서 읽어 음높이에 반영했습니다"]
 
 
+def demote_key_to_accidental(score, staff_groups):
+    """[v9.42] 줄 첫 음의 임시표를 Audiveris가 조표로 읽은 것을 되돌린다(성가 305번 12마디 시♭ → 앞 두 줄까지 ♭1 조표가 되어
+    시가 모두 시♭으로 나오고 박자표가 밀렸다). 조표 하나짜리 구간에서, 조표 잉크가 있는 줄이 딱 한 줄뿐이고 그 기호가
+    첫 음 바로 왼쪽(1.2칸 안)·같은 음이름이며, 앞이나 뒤 구간이 조표 없음일 때만. 반환: 알림 문구 목록."""
+    hx = getattr(score, "header_x", None) or {}
+    ms = sorted(score.measures, key=lambda q: q.number)
+    if not ms:
+        return []
+    regs, f = [], score.fifths                             # [조표, 마디들]
+    for m in ms:
+        if m.key_change is not None and regs and m.key_change != f:
+            f = m.key_change
+            regs.append([f, [m]])
+        elif regs:
+            regs[-1][1].append(m)
+        else:
+            f = m.key_change if m.key_change is not None else f
+            regs.append([f, [m]])
+    out = []
+    for i, (f, rm) in enumerate(regs):
+        if abs(f) != 1:
+            continue
+        near = regs[i - 1][0] if i else (regs[i + 1][0] if len(regs) > 1 else 0)
+        if near != 0:
+            continue
+        first = {}
+        for m in rm:
+            if m.first_in_system or m is ms[0]:
+                first.setdefault(m.system, m)
+        if len(first) < (1 if i else 2) or any(d.get("noclef") for ln in first for d in (hx.get(ln) or {}).values()):
+            continue
+        inked = [(ln, sn, d) for ln in first for sn, d in (hx.get(ln) or {}).items() if d.get("key") is not None]
+        if len(inked) != 1 or (len(first) == 1 and rm[0] is not first[inked[0][0]]):
+            continue
+        ln, sn, d = inked[0]
+        grp = (staff_groups or {}).get(ln) or []
+        els = sorted((e for e in first[ln].elements if e.src_bbox and e.staff_no == sn and not e.is_grace),
+                     key=lambda e: e.src_bbox[0])
+        if not els or sn - 1 >= len(grp) or els[0].kind != "note" or els[0].step != ("F" if f > 0 else "B"):
+            continue
+        n0 = els[0]
+        il = (grp[sn - 1][4] - grp[sn - 1][0]) / 4.0
+        right = d["key"] + (d.get("key_w") or il)
+        if not -0.4 * il <= n0.src_bbox[0] - right <= 1.2 * il:
+            continue
+        kind, alt = ("sharp", 1) if f > 0 else ("flat", -1)
+        n0.accidental, n0.alter = kind, alt
+        n0.acc_recovered = True
+        n0.acc_dx = float((d["key"] + right) / 2.0 - (n0.src_bbox[0] + n0.src_bbox[2] / 2.0))
+        d.pop("key", None)
+        d.pop("key_w", None)
+        if i == 0:
+            score.fifths = 0
+        rm[0].key_change = None
+        if i + 1 < len(regs) and regs[i + 1][0] == 0:
+            regs[i + 1][1][0].key_change = None
+        for m in rm:
+            seen = {}
+            for e in sorted((q for q in m.elements if q.kind == "note"), key=lambda q: q.src_x):
+                k = (e.staff_no, e.step, e.octave)
+                if e.accidental:
+                    seen[k] = e.alter
+                elif e.step == n0.step:
+                    e.alter = seen.get(k, 0)
+        out.append(f"{first[ln].number}마디 {n0.step}{'♯' if f > 0 else '♭'}")
+    return ["조표로 읽힌 첫 음의 임시표를 임시표로 되돌렸습니다: " + ", ".join(out)] if out else []
+
+
+def fix_flags_under_text(score, gray, staff_groups):
+    """[v9.42] 기둥 끝에 코드 글자가 겹친 음의 꼬리 수 — 글자를 꼬리로 세어 4분이 8분, 8분이 16·32분이 된 것(성가 278번).
+    같은 쪽의 깨끗한 8분음표들에서 꼬리 모양을 배워, 글자가 겹친 음에 그 모양이 실제로 찍혀 있는지 본다(글자가 가리지 않는
+    아래쪽까지 덮여야 한다). 박자 있는 마디는 맞던 것을 깨지 않고, 고쳐서 맞을 때만. 반환: 알림 문구 목록."""
+    from score import editing as ed
+    if gray is None:
+        return []
+    H, W = gray.shape[:2]
+    S = 20                                                 # 배운 모양의 한 칸 화소 수
+    th, tw = int(2.9 * S), int(1.15 * S)
+
+    def crop(sx, tip, up, il, dy=0.0, raw=False):
+        y0 = tip + dy - 0.1 * il if up else tip - dy - 2.8 * il
+        xa, xb, ya, yb = int(round(sx + 0.12 * il)), int(round(sx + 1.27 * il)), int(round(y0)), int(round(y0 + 2.9 * il))
+        if xa < 0 or ya < 0 or xb >= W or yb >= H or xb - xa < 4:
+            return None
+        r = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
+        if not raw:                                        # 오선(얇은 가로줄) 걷기
+            r = cv2.morphologyEx(r, cv2.MORPH_OPEN, np.ones((max(2, int(0.17 * il)), 1), np.uint8))
+        r = cv2.resize(r, (tw, th), interpolation=cv2.INTER_NEAREST)
+        return r if up else r[::-1]
+
+    todo, learn, lens = [], {True: [], False: []}, {True: [], False: []}
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        for e in m.elements:
+            if e.kind != "note" or e.is_grace or e.duration_base < 8 or not e.src_bbox or not getattr(e, "src_stem", None) \
+                    or e.staff_no - 1 >= len(grp) or getattr(e, "beam_group", -1) not in (-1, None):
+                continue
+            ys = grp[e.staff_no - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            sx, y0, y1 = e.src_stem
+            up = (e.src_bbox[1] + e.src_bbox[3] / 2.0) > (y0 + y1) / 2.0
+            tip = y0 if up else y1
+            a, b = (tip - 1.0 * il, tip - 0.12 * il) if up else (tip + 0.12 * il, tip + 1.0 * il)
+            out_ = gray[int(max(0, a)):int(max(0, b)), int(max(0, sx - 0.6 * il)):int(sx + 1.2 * il)] < 140
+            rows = out_.any(axis=1).sum() if out_.size else 0
+            on_text = rows > 0.35 * il
+            if on_text:
+                todo.append((m, e, il, sx, tip, up))
+            elif e.duration_base == 8 and _flag_strokes(gray, e, il) == 1:
+                c = crop(sx, tip, up, il)
+                if c is not None:
+                    learn[up].append(c)
+                    lens[up].append((y1 - y0) / il)
+    tmpl = {}
+    for up in (True, False):
+        if len(learn[up]) >= 4:
+            t = np.mean(learn[up], axis=0) >= 0.7
+            if t.sum() >= 0.35 * S * S:
+                tmpl[up] = t
+    per = {}
+    for m, e, il, sx, tip, up in todo:
+        t = tmpl.get(up)
+        if t is None:
+            continue
+        L = abs(e.src_stem[2] - e.src_stem[1]) / il
+        # 글자가 붙어 기둥이 길게 재졌을 수 있다 → 보통 길이까지 당겨 본다
+        span = max(0.0, L - float(np.median(lens[up]))) + 0.35
+
+        def cover(dy):
+            c = crop(sx, tip, up, il, dy, raw=True)
+            if c is None:
+                return 0.0
+            c = cv2.dilate(c, np.ones((3, 3), np.uint8))
+            low = np.zeros_like(t)
+            low[int(1.3 * S):] = t[int(1.3 * S):]          # 글자가 닿지 않는 아래쪽
+            return min((c[t] > 0).mean(), (c[low] > 0).mean() if low.sum() >= 10 else 1.0)
+        dys = np.arange(-0.2, span + 0.01, 0.1) * il
+        best = max(((cover(d), d) for d in dys), default=(0, 0))
+        if best[0] >= 0.85:
+            second = max(cover(best[1] + s * il) for s in (0.6, 0.7, 0.8, 0.9, 1.0))
+            base = 8 if second < 0.8 else None             # 꼬리 둘 이상이면 지금 값을 둔다
+        elif best[0] <= 0.65:
+            base = 4
+        else:
+            base = None
+        if base is not None and base != e.duration_base:
+            per.setdefault(m.number, (m, []))[1].append((e, base))
+    if not per:
+        return []
+    good = ("ok", "anacrusis", "time_change")
+    out = []
+    known = getattr(score, "time_sig_known", True)
+    for n in sorted(per):
+        m, ch = per[n]
+        free = getattr(m, "free_meter", False) or not known
+        saved = []
+        for e, b in ch:
+            mem = [e] if getattr(e, "chord_group", -1) in (-1, None) else \
+                [q for q in m.elements if q.chord_group == e.chord_group and q.staff_no == e.staff_no]
+            for q in mem:
+                saved.append((q, q.duration_base))
+                q.duration_base = b
+        if not free and (ed.validate(score).get(n) or ("",))[0] not in good:
+            for q, b in reversed(saved):
+                q.duration_base = b
+            continue
+        out.append(f"{n}마디({len(ch)})")
+    return ["코드 글자를 꼬리로 세어 짧아진 음의 길이를 원본 꼬리 모양으로 바로잡았습니다: " + ", ".join(out)] if out else []
+
+
 def _beam_between_tips(gray, a, b, il):
     """[v9.41] 기둥 끝에 글자가 붙어 끝을 너무 멀리 잰 쪽이 있으면 머리 쪽으로 2칸까지 당겨 가며 찾는다."""
     for da, db in [(0, 0)] + [p for k in range(1, 11) for p in ((0.2 * k, 0), (0, 0.2 * k))]:

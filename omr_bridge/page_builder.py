@@ -208,6 +208,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         pass
     try:                                                   # [v9.41] 음자리표가 찍히지 않은 악보(성가 292번)와 그 조표
         from omr_bridge import ink_check as _ik
+        notes += _ik.demote_key_to_accidental(score, ctx.get("staff_groups") or {})      # [v9.42]
         _gq = _ik._gray(img, ctx.get("_upscale_factor") or 1.0)
         if _ik.mark_absent_clefs(score, _gq, ctx.get("staff_groups") or {}):
             notes += _ik.recover_header_key(score, _gq, ctx.get("staff_groups") or {})
@@ -611,6 +612,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             traceback.print_exc()
         try:                                                # [v9.30] 원본에서 잰 자리에 그리기
             notes += ik.link_unbeamed_pairs(score, ik._gray(img, up), groups)        # [v9.41]
+            notes += ik.fix_flags_under_text(score, ik._gray(img, up), groups)       # [v9.42]
             ik.measure_time_sig_x(score, ik._gray(img, up), groups)
             ik.measure_tuplet_pos(score, ik._gray(img, up), groups)
             ik.measure_midline_ts_x(score, ik._gray(img, up), groups)
