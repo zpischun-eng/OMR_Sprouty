@@ -727,6 +727,18 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
         # (_draw_note의 stem 방향 판정과 동일한 기준을 그대로 재사용).
         staff_no = getattr(arc.start, "staff_no", 1)
         sysL = _find_sys_for_arc(g1.measure.system, staff_no)
+        # [v9.01] 화음의 붙임줄 가닥: 위 음은 위로, 아래 음은 아래로, 머리 옆에(기둥 끝으로 보내지 않는다) —
+        # 예전에는 '기둥 쪽' 규칙으로 아래 가닥을 기둥 끝(4칸 아래)에 그려 원본과 어긋났다(성가 111)
+        chord_tie = False
+        cg_ = getattr(arc.start, "chord_group", -1)
+        if arc.kind == "tie" and cg_ not in (-1, None):
+            mates = [g for g in layout.glyphs if g.measure is g1.measure
+                     and getattr(g.element, "chord_group", -1) == cg_
+                     and getattr(g.element, "voice_no", 1) == getattr(arc.start, "voice_no", 1)]
+            if len(mates) > 1:
+                chord_tie = True
+                ys_m = sorted(g.y for g in mates)
+                chord_above = g1.y <= (ys_m[0] + ys_m[-1]) / 2.0
         if getattr(arc, "src_above", None) is not None:
             arc_above = arc.src_above            # [v2.03] 원본 곡선이 휜 방향 그대로(Audiveris SLUR_ABOVE/BELOW)
         elif g1.stem_up is not None:              # [v1.10 다성부] 성부 쪽(기둥 쪽)으로
@@ -738,10 +750,22 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
             arc_above = not stem_up
         else:
             arc_above = arc.above
+        if chord_tie and getattr(arc, "src_above", None) is None:
+            arc_above = chord_above
+        if chord_tie:
+            # 화음 가닥은 머리 옆(점 뒤)에서 시작해 다음 머리 앞에서 끝난다 — 머리 높이에서 살짝 바깥쪽
+            dy_ = -ss * 0.45 if arc_above else ss * 0.45
+            x1_ = g1.x + ss * (1.9 if getattr(g1.element, "dotted", False) else 1.0)
+            x2_ = g2.x - ss * 0.9
+            if x2_ - x1_ < ss * 1.5:
+                x1_, x2_ = g1.x + ss * 0.6, g2.x - ss * 0.6
+            layout.arcs.append(ArcShape(x1=x1_, y1=g1.y + dy_, x2=x2_, y2=g2.y + dy_,
+                                        above=arc_above, kind=arc.kind))
+            continue
         off = -ss * 0.9 if arc_above else ss * 0.9      # 머리에서 위/아래로 띄움
         # [v2.31] 기둥 쪽에 그리면(다성부·사용자 뒤집기) 원본처럼 기둥 끝에 붙인다
         if g1.stem_up is not None and bool(g1.stem_up) == bool(arc_above) \
-                and g1.element.duration_base != 1:
+                and g1.element.duration_base != 1 and not chord_tie:
             off = -ss * 3.9 if arc_above else ss * 3.9
         layout.arcs.append(ArcShape(
             x1=g1.x, y1=g1.y + off, x2=g2.x, y2=g2.y + off,

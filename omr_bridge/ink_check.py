@@ -3838,8 +3838,6 @@ def recover_arcs_more(score, gray, staff_groups):
                 seq = slots_of(ms, sn, v)
                 # ── ①② 이웃한 두 자리 ──
                 for sa, sb in zip(seq, seq[1:]):
-                    if len(sa) > 1 or len(sb) > 1:
-                        continue                       # 화음 붙임줄은 complete_chord_ties(가닥 방향·자리 계산이 따로 있다)
                     acx = sum(q.src_bbox[0] + q.src_bbox[2] / 2.0 for q in sa) / len(sa)
                     bcx = sum(q.src_bbox[0] + q.src_bbox[2] / 2.0 for q in sb) / len(sb)
                     dx = bcx - acx
@@ -3858,6 +3856,9 @@ def recover_arcs_more(score, gray, staff_groups):
                     erase = [tuple(q.src_bbox) for q in sa + sb]
                     short = dx < 2.2 * il
                     found = None
+                    chord_both = (len(sa) > 1 or len(sb) > 1) and \
+                        len([1 for p in sa for q in sb if same_pitch(p, q)]) > 1
+                    founds = []
                     for above in (False, True):
                         ra = min(sa, key=lambda q: q.src_bbox[1]) if above else max(sa, key=lambda q: q.src_bbox[1])
                         rb = min(sb, key=lambda q: q.src_bbox[1]) if above else max(sb, key=lambda q: q.src_bbox[1])
@@ -3868,6 +3869,15 @@ def recover_arcs_more(score, gray, staff_groups):
                             pass
                         acy = ra.src_bbox[1] + ra.src_bbox[3] / 2.0
                         bcy = rb.src_bbox[1] + rb.src_bbox[3] / 2.0
+                        # [v9.01] 다른 성부 머리가 바깥쪽(호가 놓일 쪽)에 같이 서 있으면 그 호는 그 성부의 것이다
+                        def _blocked(r_, cx_, cy_):
+                            return any(o.kind == "note" and o.voice_no != v
+                                       and abs(o.src_bbox[0] + o.src_bbox[2] / 2.0 - cx_) < 0.8 * il
+                                       and ((o.src_bbox[1] + o.src_bbox[3] / 2.0 < cy_ - 0.3 * il) if above
+                                            else (o.src_bbox[1] + o.src_bbox[3] / 2.0 > cy_ + 0.3 * il))
+                                       for o in notes_sn)
+                        if _blocked(ra, acx, acy) or _blocked(rb, bcx, bcy):
+                            continue
                         if above:
                             ya_, yb_ = min(acy, bcy) - 2.6 * il, max(acy, bcy) - 0.15 * il
                         else:
@@ -3891,18 +3901,20 @@ def recover_arcs_more(score, gray, staff_groups):
                             continue
                         if _part_of_tall_glyph(gray, best[2], il, [ra, rb]):
                             continue
+                        founds.append((ra, rb, best))
                         if found is None or best[0] > found[2][0]:
                             found = (ra, rb, best)
                     if found is None:
                         continue
-                    ra, rb, best = found
+                    # [v9.01] 화음 붙임줄: 위·아래 가닥을 각각 원본 곡선 그대로(한 가닥만 넣으면 나머지를 기본 자리로 그려 어긋났다)
                     pairs = [(p, q) for p in sa for q in sb if same_pitch(p, q)]
-                    if pairs:
-                        cy_arc = best[2][1] + best[2][3] / 2.0
-                        ra, rb = min(pairs, key=lambda t: abs(t[0].src_bbox[1] + t[0].src_bbox[3] / 2.0 - cy_arc))
-                    if ra.tie_start and same_pitch(ra, rb):
-                        continue
-                    n_in += add_arc(ra, rb, best)
+                    for ra, rb, best in (founds if chord_both else [found]):
+                        if pairs:
+                            cy_arc = best[2][1] + best[2][3] / 2.0
+                            ra, rb = min(pairs, key=lambda t: abs(t[0].src_bbox[1] + t[0].src_bbox[3] / 2.0 - cy_arc))
+                        if ra.tie_start and same_pitch(ra, rb):
+                            continue
+                        n_in += add_arc(ra, rb, best)
                 # ── ③ 줄 끝 → 다음 줄 ──
                 if not seq or si + 1 >= len(systems):
                     continue
@@ -4036,7 +4048,7 @@ def recover_arcs_trace(score, gray, staff_groups):
     ① 각 음 머리 위·아래(기둥 쪽이면 기둥 끝)에서 가는 잉크 토막을 씨앗으로 잡고 ② 오른쪽으로 한 열씩 기울기를 이어
     따라가되, 기둥·빔처럼 굵은 곳은 내다본 높이로 건너가고 ③ 끝난 곳 가까이(1.5칸) 같은 보표의 다른 음 머리가 있으면
     ④ 휜 방향이 맞고(위 호는 가운데가 위로), 건너간 열이 40% 이하이며, 매끄러운(2차 곡선에서 0.15칸 안) 경우만 호로 본다.
-    여러 음을 건너는 긴 이음줄도 같은 방법으로 찾는다. 화음 음은 시작·끝으로 쓰지 않는다(가닥 그리기 문제 — v8.30 메모).
+    여러 음을 건너는 긴 이음줄도 같은 방법으로 찾는다. [v9.01] 화음은 맨 위·맨 아래 음만 시작·끝으로 쓰고, 곡선 없는 기존 호에는 따라간 곡선만 붙인다.
     반환: 알림 문구 목록."""
     from score.model import Arc
     if gray is None:
@@ -4045,6 +4057,14 @@ def recover_arcs_trace(score, gray, staff_groups):
     linked = {(id(a.start), id(a.stop)) for a in score.arcs}
     started = {id(a.start) for a in score.arcs}
     stopped = {id(a.stop) for a in score.arcs}
+    # [v9.01] 곡선 없이 들어온 호(Audiveris가 끝음만 알려 준 것 등)는 기본 자리에 그려져 원본과 어긋났다 —
+    #         같은 방법으로 원본 곡선을 따라가 찾으면 그 곡선을 붙인다(새 호는 넣지 않는다)
+    nocurve = {}
+    for a_ in score.arcs:
+        if getattr(a_, "src_curve", None) is None and getattr(a_, "src_curve_a", None) is None \
+                and not getattr(a_, "src_poly", None) and a_.start.src_bbox and a_.stop.src_bbox:
+            nocurve.setdefault(id(a_.start), a_)
+    n_snap = 0
     by_sys = {}
     for m in score.measures:
         by_sys.setdefault(m.system, []).append(m)
@@ -4077,8 +4097,8 @@ def recover_arcs_trace(score, gray, staff_groups):
             il = (ys[4] - ys[0]) / 4.0
             if il <= 2:
                 continue
-            notes = [e for m in ms for e in m.elements if e.kind == "note" and e.staff_no == sn and e.src_bbox
-                     and not e.is_grace]
+            # [v9.01] 꾸밈음도 호의 시작음으로 본다(끝음은 꾸밈음이 아닌 음)
+            notes = [e for m in ms for e in m.elements if e.kind == "note" and e.staff_no == sn and e.src_bbox]
             if len(notes) < 2:
                 continue
             ya, yb = int(max(0, ys[0] - 4.0 * il)), int(min(H, ys[4] + 4.0 * il))
@@ -4109,8 +4129,28 @@ def recover_arcs_trace(score, gray, staff_groups):
             thinmax = max(3, int(0.42 * il))
             notes.sort(key=lambda e: e.src_bbox[0])
             taken_ends = set()
+            # [v9.01] 화음은 맨 위 음(위 호)·맨 아래 음(아래 호)만 호의 끝이 된다
+            cg_top, cg_bot = {}, {}
+            mnum_ = {id(e): m.number for m in ms for e in m.elements}
+            for e in notes:
+                cg = getattr(e, "chord_group", -1)
+                if cg in (-1, None):
+                    continue
+                k = (mnum_.get(id(e)), e.voice_no, cg)
+                if k not in cg_top or e.src_bbox[1] < cg_top[k].src_bbox[1]:
+                    cg_top[k] = e
+                if k not in cg_bot or e.src_bbox[1] > cg_bot[k].src_bbox[1]:
+                    cg_bot[k] = e
+
+            def _end_ok(e, above):
+                cg = getattr(e, "chord_group", -1)
+                if cg in (-1, None):
+                    return True
+                k = (mnum_.get(id(e)), e.voice_no, cg)
+                return (cg_top.get(k) is e) if above else (cg_bot.get(k) is e)
             for A in notes:
-                if getattr(A, "chord_group", -1) not in (-1, None) or id(A) in started:
+                snap = nocurve.get(id(A))
+                if (id(A) in started and snap is None) or not (_end_ok(A, True) or _end_ok(A, False)):
                     continue
                 ax0, ay0, aw, ah = A.src_bbox
                 acx, acy = ax0 + aw / 2.0, ay0 + ah / 2.0
@@ -4120,17 +4160,25 @@ def recover_arcs_trace(score, gray, staff_groups):
                     stem_up = acy > (st_[1] + st_[2]) / 2.0
                 best = None
                 for above in (True, False):
+                    if not _end_ok(A, above):
+                        continue
+                    if snap is not None and getattr(snap, "src_above", None) is not None \
+                            and bool(snap.src_above) != above:
+                        continue
                     # 씨앗 상자: 머리 위(아래) 1.2칸, 기둥 쪽이면 기둥 끝 둘레
                     if above:
-                        sy0, sy1 = (st_[1] - 1.0 * il, st_[1] + 0.3 * il) if (st_ and stem_up) else (ay0 - 1.3 * il, ay0 + 0.1 * il)
+                        sy0, sy1 = (st_[1] - 1.0 * il, st_[1] + 1.8 * il) if (st_ and stem_up) else (ay0 - 1.3 * il, ay0 + 0.1 * il)
+                        fy0, fy1 = sy0 - 1.4 * il, sy0          # [v9.01] 기둥 쪽은 기둥 옆(끝에서 1.8칸 안)에서 시작하는 호도 본다. 먼 씨앗: 머리·기둥 끝보다 더 위에서 시작하는 이음줄
                     else:
-                        sy0, sy1 = (st_[2] - 0.3 * il, st_[2] + 1.0 * il) if (st_ and stem_up is False) else (ay0 + ah - 0.1 * il, ay0 + ah + 1.3 * il)
+                        sy0, sy1 = (st_[2] - 1.8 * il, st_[2] + 1.0 * il) if (st_ and stem_up is False) else (ay0 + ah - 0.1 * il, ay0 + ah + 1.3 * il)
+                        fy0, fy1 = sy1, sy1 + 1.4 * il
                     sx0, sx1 = acx - 0.2 * il, acx + aw / 2.0 + 1.2 * il
                     seeds = []
-                    for xx in range(int(sx0) - xa, int(sx1) - xa):
-                        if not (0 <= xx < reg.shape[1]) or len(seeds) >= 6:
+                    for xx, (by0_, by1_, cap_) in [(xx, b_) for b_ in ((sy0, sy1, 6), (fy0, fy1, 10))
+                                                   for xx in range(int(sx0) - xa, int(sx1) - xa)]:
+                        if not (0 <= xx < reg.shape[1]) or len(seeds) >= cap_:
                             continue
-                        lo, hi = int(max(0, sy0 - ya)), int(min(reg.shape[0], sy1 - ya))
+                        lo, hi = int(max(0, by0_ - ya)), int(min(reg.shape[0], by1_ - ya))
                         if hi <= lo:
                             continue
                         col = reg[lo:hi, xx]
@@ -4174,7 +4222,14 @@ def recover_arcs_trace(score, gray, staff_groups):
                     # 끝 가까이의 다른 음
                     cands = []
                     for B in notes:
-                        if B is A or getattr(B, "chord_group", -1) not in (-1, None) or id(B) in stopped:
+                        if snap is not None:
+                            if B is not snap.stop:
+                                continue
+                        elif B is A or B.is_grace or not _end_ok(B, above) or id(B) in stopped:
+                            continue
+                        if getattr(B, "chord_group", -1) not in (-1, None) and \
+                                getattr(B, "chord_group", -1) == getattr(A, "chord_group", -2) and \
+                                sys_of.get(id(B)) is sys_of.get(id(A)) and abs(B.src_bbox[0] - A.src_bbox[0]) < il:
                             continue
                         bx0, by0, bw_, bh_ = B.src_bbox
                         bcx = bx0 + bw_ / 2.0
@@ -4191,8 +4246,12 @@ def recover_arcs_trace(score, gray, staff_groups):
                             if not above and not b_up:
                                 ty = stb[2]
                         dy_ = (ty - ey) if above else (ey - ty)
-                        if -0.6 * il <= dy_ <= 1.6 * il:
+                        hy_ = by0 if above else by0 + bh_          # [v9.01] 기둥 쪽이어도 머리 옆에서 끝나는 호
+                        dh_ = (hy_ - ey) if above else (ey - hy_)
+                        if -0.6 * il <= dy_ <= 1.6 * il or -0.6 * il <= dh_ <= 1.6 * il:
                             cands.append((abs(bcx - ex), B))
+                    if not cands and snap is not None:
+                        continue
                     if not cands:
                         # 줄 끝까지 간 호: 다음 줄 첫 음(같은 보표·성부)으로 잇는다 — 다음 줄 반쪽이 원본에 없으면 그리지 않는다
                         x_end_staff = (bd_last[1] if bd_last and bd_last[1] < 1e8 else None)
@@ -4206,10 +4265,10 @@ def recover_arcs_trace(score, gray, staff_groups):
                             best = cand
                         continue
                     B = min(cands, key=lambda t: t[0])[1]
-                    if (id(A), id(B)) in linked:
+                    if (id(A), id(B)) in linked and snap is None:
                         continue
                     bcx = B.src_bbox[0] + B.src_bbox[2] / 2.0
-                    if any(s_ == sid and stn == sn and (sd_ is None or bool(sd_) == above)
+                    if snap is None and any(s_ == sid and stn == sn and (sd_ is None or bool(sd_) == above)
                            and min(x2_, bcx) - max(x1_, acx) > 0.6 * (bcx - acx) for s_, stn, x1_, x2_, sd_ in spans_x):
                         continue
                     cand = (span, above, B, xs + xa, yv + ya, cf)
@@ -4222,7 +4281,20 @@ def recover_arcs_trace(score, gray, staff_groups):
                 end_key = (sn, int(round(float(gx[-1]) / (0.5 * il))), int(round(float(gy[-1]) / (0.5 * il))))
                 if end_key in taken_ends:
                     continue
-                taken_ends.add(end_key)
+                if snap is None:
+                    taken_ends.add(end_key)          # 곡선만 맞춘 호는 다른 호의 끝을 막지 않는다
+                if snap is not None:
+                    x1g, x2g = float(gx[0]), float(gx[-1])
+                    y1g, y2g = float(gy[0]), float(gy[-1])
+                    ymid = float(np.polyval(cf, (gx[0] + gx[-1]) / 2.0 - xa) + ya)
+                    cyc = (ymid - 0.125 * (y1g + y2g)) / 0.75
+                    dxc = x2g - x1g
+                    snap.src_curve = (x1g, y1g, x1g + 0.25 * dxc, cyc, x2g - 0.25 * dxc, cyc, x2g, y2g)
+                    snap.src_above = above
+                    snap.above = above
+                    nocurve.pop(id(A), None)
+                    n_snap += 1
+                    continue
                 cross = sys_of.get(id(B)) != sid
                 same = (A.step == B.step and A.octave == B.octave and (A.alter or 0) == (B.alter or 0))
                 # 붙임줄은 바로 이웃한 같은 음만
@@ -4281,7 +4353,10 @@ def recover_arcs_trace(score, gray, staff_groups):
                     spans_x.append((sid, sn, A.src_bbox[0] + A.src_bbox[2] / 2.0,
                                     B.src_bbox[0] + B.src_bbox[2] / 2.0, above))
                 found += 1
-    return [f"원본 곡선을 따라가 붙임줄·이음줄 {found}개를 더 찾아 넣었습니다"] if found else []
+    out = [f"원본 곡선을 따라가 붙임줄·이음줄 {found}개를 더 찾아 넣었습니다"] if found else []
+    if n_snap:
+        out.append(f"곡선 없이 읽힌 붙임줄·이음줄 {n_snap}개에 원본 곡선을 따라가 모양을 맞췄습니다")
+    return out
 
 
 def drop_notes_in_text(score, text_items, staff_groups):
@@ -8554,7 +8629,7 @@ def fix_slurs_from_omr(score, omr_path, staff_groups, sheet=1):
         if w < 3 * il0 or g < 0.45:
             continue
         if any(min(x + w, b[2]) - max(x, b[0]) > 0.6 * min(w, b[2] - b[0]) and abs((y + h / 2.0) - (b[1] + b[3]) / 2.0) < 1.5 * il0
-               and (b[2] - b[0]) > 0.6 * w for b in boxes):
+               and 0.6 * w < (b[2] - b[0]) < 1.6 * w for b in boxes):   # [v9.01] 훨씬 긴 호(감싸는 이음줄)는 다른 호
             continue
         best = None
         for (sid, sn), ns in notes_by.items():

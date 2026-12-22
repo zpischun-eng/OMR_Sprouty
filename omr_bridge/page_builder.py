@@ -550,6 +550,18 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         except Exception:
             import traceback
             traceback.print_exc()
+        # [v9.01] 호 찾기 두 번째 차례 — 첫 차례 뒤에 되살린 음(놓친 음·꾸밈음)에 걸린 호를 찾는다
+        #         (3438 12마디: 점2분음을 나중에 되살려 첫 차례에는 붙임줄의 시작음이 없었다)
+        try:
+            _n_before = len(score.arcs)
+            ik.recover_arcs_more(score, ik._gray(img, up), groups)
+            ik.recover_arcs_trace(score, ik._gray(img, up), groups)
+            if len(score.arcs) > _n_before:
+                ik.complete_chord_ties(score, ik._gray(img, up), groups)
+                notes.append(f"나중에 되살린 음에 걸린 붙임줄·이음줄 {len(score.arcs) - _n_before}개를 원본에서 찾아 넣었습니다")
+        except Exception:
+            import traceback
+            traceback.print_exc()
         rest = [q for q in score.suggestions if q.get("kind") != "grace"]
         if rest:
             notes.append(f"인식되지 않은 음표 {len(rest)}개를 찾아 주황색 '제안 음표'로 표시했습니다 — "
