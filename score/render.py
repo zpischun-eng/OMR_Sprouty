@@ -1145,6 +1145,24 @@ def _draw_mark(d, mk, X, Y, ss, F):
     if kind == "bar_fermata":                           # [v9.44] 마디선 위의 늘임표
         _smufl_center(d, "\uE4C0", X(mk["x"]), Y(mk["y"]), ss)
         return
+    if kind == "lyric_text":                            # [v9.45] 음에 붙지 못한 가사 글자
+        _lk = _ENG.get("lyric_font_user") or "auto"
+        if _lk == "auto":
+            _lk = _ENG.get("lyric_font") or "gothic"
+        d.text((X(mk["x"]), Y(mk["y"])), mk["text"], fill=INK, anchor="mm",
+               font=(_font_header if _lk == "myeongjo" else _font_ko)(mk["h"] * F / KO_GLYPH_HEIGHT_RATIO))
+        return
+    if kind == "line_bar":                              # [v9.45] 줄 머리에 찍힌 마디선
+        d.line([X(mk["x"]), Y(mk["y"]), X(mk["x"]), Y(mk["y"] + mk["h"])], fill=INK, width=max(2, int(round((mk.get("hw") or 2) * F))))
+        return
+    if kind == "repeat_tail":                           # [v9.45] 줄 끝 도돌이 시작의 점 둘(과 닫는 세로줄)
+        r_ = ss * 0.2
+        for q_ in (1.5, 2.5):
+            y_ = Y(mk["y"] + mk["h"] * q_ / 4.0)
+            d.ellipse([X(mk["x"]) - r_, y_ - r_, X(mk["x"]) + r_, y_ + r_], fill=INK)
+        if mk.get("hw"):
+            d.line([X(mk["hw"]), Y(mk["y"]), X(mk["hw"]), Y(mk["y"] + mk["h"])], fill=INK, width=max(2, int(round(ss * 0.14))))
+        return
     if kind == "lyric_dash":                            # [v9.44] 음표에 붙지 않는 가사 붙임표
         hw = max(2.0, (mk.get("hw") or ss * 0.5) * F / 2.0)
         d.line([X(mk["x"]) - hw, Y(mk["y"]), X(mk["x"]) + hw, Y(mk["y"])], fill=INK,

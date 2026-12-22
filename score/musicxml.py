@@ -845,7 +845,7 @@ def _endings(measures):
 
 
 def _left_barline(m, measure, ending_num):
-    rep = getattr(measure, "start_repeat", False)
+    rep = getattr(measure, "start_repeat", False) or getattr(measure, "start_repeat_silent", False)
     if rep or ending_num is not None:
         bl = _sub(m, "barline", location="left")
         if rep:

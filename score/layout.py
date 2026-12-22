@@ -871,7 +871,7 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                 continue                            # [v9.40] 원본 글자(머리글 항목)로 이미 그려진다
             layout.marks.append({"kind": nv["kind"], "x": nv["x"] * sx, "y": nv["y"] * sy,
                                  "h": nv["h"] * sy if nv.get("h") else None,
-                                 "hw": nv["hw"] * sx if nv.get("hw") else None})
+                                 "hw": nv["hw"] * sx if nv.get("hw") else None, "text": nv.get("text")})
     for ot in (getattr(score, "ottavas", None) or []):
         layout.marks.append({"kind": ot["kind"], "x1": ot["x1"] * sx, "x2": ot["x2"] * sx, "y": ot["y"] * sy})
     for pd in (getattr(score, "pedals", None) or []):

@@ -620,6 +620,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             notes += ik.recover_trailing_rests(score, ik._gray(img, up), groups)     # [v9.44]
             ik.refine_beam_lines(score, ik._gray(img, up), groups)                   # [v9.44]
             ik.mark_key_cancellations(score, ik._gray(img, up), groups)              # [v9.44]
+            ik.find_line_edge_marks(score, ik._gray(img, up), groups)                # [v9.45]
+            _nfr = ik.drop_far_rests(score, groups)                                  # [v9.45] 나중 단계에서 들어온 가사 줄 쉼표
             ik.measure_time_sig_x(score, ik._gray(img, up), groups)
             ik.measure_tuplet_pos(score, ik._gray(img, up), groups)
             ik.measure_midline_ts_x(score, ik._gray(img, up), groups)
@@ -649,6 +651,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             _nla = ik.drop_letter_arcs(score, groups)                                    # [v9.10] 코드 글자를 읽은 가짜 호
             if _nla:
                 notes.append(f"코드 이름·가사 글자를 이음줄로 읽은 것 {_nla}개를 지웠습니다")
+            ik.recover_short_ties(score, ik._gray(img, up), groups)                     # [v9.45]
             notes += ik.recover_arcs_ink(score, ik._gray(img, up), groups)              # [v9.10] 남은 호 모양 선에서 출발
         except Exception:
             import traceback

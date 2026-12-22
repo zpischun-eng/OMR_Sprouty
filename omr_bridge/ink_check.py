@@ -5412,7 +5412,9 @@ def reread_measures(score, blobs, img_bgr, staff_groups, scale=1.0, _dbg=None):
         if tail:                                           # 새로 나뉜 빈 다음 마디의 음(음악사 14·15마디)은 넘친 음이 아니다
             bd_ = getattr(m, "_src_bounds", None)
             nx_ = next((q for q in score.measures if q.number == num + 1), None)
-            tail = not (nx_ is not None and not nx_.elements) and abs(total() / cap - round(total() / cap)) > 1e-6 and (
+            # [v9.45] 합이 박자의 정수 배여도(성가 430번 끝 낭송 마디: 마디선 없이 8박) 그 사이에 마디선이 없으면 받는다
+            mult_ = abs(total() / cap - round(total() / cap)) <= 1e-6
+            tail = not (nx_ is not None and not nx_.elements) and (not mult_ or (nx_ is None and bd_)) and (
                 not bd_ or all(el.src_bbox[0] + el.src_bbox[2] / 2.0 < bd_[1] for el, _q in added))
         if not ok and added and (st0[0] == "over" or tail) and same and not had_trip and not any(e.in_triplet for e in seq):
             ok = long_print = True                         # 원본이 박자보다 길게 인쇄됨 — 원본대로
@@ -11728,7 +11730,8 @@ def drop_far_rests(score, staff_groups):
                 continue
             others = [q for q in m.elements if q is not e and q.staff_no == e.staff_no and q.voice_no == e.voice_no
                       and q.kind == "rest"]
-            if others:
+            # [v9.45] 4.5칸 넘게 떨어진 것은 같은 성부에 다른 쉼표가 있어도 지운다(성가 414번 25마디: 앞줄 글자를 16분쉼표로)
+            if others and ys[0] - 4.5 * il <= cy <= ys[4] + 4.5 * il:
                 continue
             # 오선 밖 덧줄 음 바로 위·아래 쉼표(다성부)는 둔다
             if any(q.kind == "note" and q.src_bbox and abs(q.src_bbox[0] + q.src_bbox[2] / 2.0 - (x + w / 2.0)) < 1.6 * il
@@ -12248,6 +12251,156 @@ def _fit_beam_edge(gray, a, b, il, up):
     return float(k), float(c), ok.sum() / float(N), float(np.median(p[ok, 2]))
 
 
+def recover_short_ties(score, gray, staff_groups):
+    """[v9.45] 바짝 붙은 같은 음 사이의 짧고 볼록한 붙임줄(성가 430번 5마디: 폭 1.2칸·높이 1칸) — 너무 볼록해 다른 단계가
+    글자 획으로 보고 버렸다. 두 머리 사이(2.2칸 이하)에만 있고, 활 모양이며, 양 끝이 머리 높이일 때."""
+    from score.model import Arc
+    have = {(id(a.start), id(a.stop)) for a in score.arcs}
+    n = 0
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        rows = {}
+        for e in m.elements:
+            if e.src_bbox and not e.is_grace and e.staff_no - 1 < len(grp):
+                rows.setdefault((e.staff_no, e.voice_no), []).append(e)
+        for (sn, _v), es in rows.items():
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            es.sort(key=lambda e: e.src_bbox[0])
+            for a, b in zip(es, es[1:]):
+                if a.kind != "note" or b.kind != "note" or (a.step, a.octave, a.alter or 0) != (b.step, b.octave, b.alter or 0) \
+                        or a.tie_start or b.tie_stop or (id(a), id(b)) in have or b.accidental:
+                    continue
+                x0, x1 = a.src_bbox[0] + a.src_bbox[2], b.src_bbox[0]
+                g = x1 - x0
+                if not 0.7 * il <= g <= 2.2 * il:
+                    continue
+                cy = a.src_bbox[1] + a.src_bbox[3] / 2.0
+                for above in (True, False):
+                    ya, yb = (int(cy - 1.9 * il), int(cy + 0.25 * il)) if above else (int(cy - 0.25 * il), int(cy + 1.9 * il))
+                    xa, xb = int(x0 + 1), int(x1 - 1)
+                    if ya < 0 or yb >= gray.shape[0] or xb - xa < 5:
+                        continue
+                    reg = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
+                    lt = max(1, int(round(0.08 * il)))
+                    for ly in ys:                          # 오선 걷기(위아래에 잉크가 없는 열만)
+                        r0, r1 = int(round(ly)) - lt - ya, int(round(ly)) + lt - ya
+                        if r1 < 1 or r0 < 1 or r1 >= reg.shape[0] - 1:
+                            continue
+                        c = (reg[r0 - 1] == 0) & (reg[r1 + 1] == 0)
+                        reg[r0:r1 + 1, c] = 0
+                    nn, lab, st, _c = _ccs(reg, 8)
+                    js = [j for j in range(1, nn) if st[j][2] >= 0.7 * (xb - xa)]
+                    if len(js) != 1:
+                        continue
+                    yy, xx = np.nonzero(lab == js[0])
+                    ux = np.unique(xx)
+                    ym = np.array([yy[xx == q].mean() for q in ux])
+                    th = np.array([(xx == q).sum() for q in ux])
+                    mid = slice(int(0.25 * len(ux)), max(int(0.75 * len(ux)), int(0.25 * len(ux)) + 3))
+                    if np.median(th[mid]) > 0.3 * il:
+                        continue
+                    peak = ym[mid].min() if above else ym[mid].max()
+                    ends = (ym[:2].mean(), ym[-2:].mean())
+                    sag = (min(ends) - peak) if above else (peak - max(ends))
+                    if not 0.25 * il <= sag <= 1.5 * il or abs(ends[0] - ends[1]) > 0.5 * il:
+                        continue
+                    k = int(np.argmin(ym) if above else np.argmax(ym))
+                    if not 0.25 <= k / float(len(ux)) <= 0.75:
+                        continue
+                    gx1, gx2 = float(xa + ux[0]), float(xa + ux[-1])
+                    gy1, gy2 = float(ya + ends[0]), float(ya + ends[1])
+                    cyc = (peak + ya - 0.125 * (gy1 + gy2)) / 0.75
+                    d = gx2 - gx1
+                    arc = Arc(start=a, stop=b, kind="tie", above=above)
+                    arc.src_above, arc.auto_added = above, True
+                    arc.src_curve = (gx1, gy1, gx1 + 0.12 * d, cyc, gx2 - 0.12 * d, cyc, gx2, gy2)
+                    _mark_arc(arc)
+                    score.arcs.append(arc)
+                    n += 1
+                    break
+    return n
+
+
+def find_line_edge_marks(score, gray, staff_groups):
+    """[v9.45] 그리기만 하면 되는 줄 끝·줄 머리 세로줄을 원본 자리에 적는다(measure.nav, symbol_only).
+    · line_bar: 줄 머리 조표와 첫 음 사이에 찍힌 마디선(성가 186번 둘째 줄)
+    · repeat_tail: 줄 끝에 찍힌 도돌이 시작(굵은선·가는선·점 둘) — 성가 330번 둘째 줄. 다음 마디의 start_repeat_silent로
+      재생·MusicXML에도 반영한다(다음 줄 머리에는 그려져 있지 않으므로 그리지 않는다)."""
+    hx = getattr(score, "header_x", None) or {}
+    ms = sorted(score.measures, key=lambda q: q.number)
+    H, W = gray.shape[:2]
+    ink = gray < 140
+    n = 0
+    for i, m in enumerate(ms):
+        grp = (staff_groups or {}).get(m.system) or []
+        if len(grp) != 1:
+            continue
+        ys = grp[0]
+        il = (ys[4] - ys[0]) / 4.0
+        t, b = int(round(ys[0])), int(round(ys[4]))
+        if il < 8 or b >= H:
+            continue
+        bd = getattr(m, "_src_bounds", None)
+        if i == 0 or ms[i - 1].system != m.system:
+            d = (hx.get(m.system) or {}).get(1) or {}
+            fx = [e.src_bbox[0] for e in m.elements if e.src_bbox]
+            left = d["key"] + (d.get("key_w") or il) + 0.15 * il if d.get("key") is not None else \
+                d["clef"] + 1.7 * il if d.get("clef") is not None else None
+            if left is not None and fx and not getattr(m, "start_repeat", False) and d.get("time") is None \
+                    and min(fx) - left > 0.6 * il:
+                xa, xb = int(left), int(min(fx) - 0.3 * il)
+                cols = np.nonzero(ink[t:b + 1, xa:xb].mean(axis=0) >= 0.97)[0]
+                if len(cols) and cols[-1] - cols[0] <= 0.25 * il:
+                    x0, x1 = xa + cols[0], xa + cols[-1]
+                    up = ink[max(0, t - int(0.7 * il)):t - int(0.15 * il), x0:x1 + 1]
+                    dn = ink[b + int(0.15 * il) + 1:b + int(0.7 * il), x0:x1 + 1]
+                    side = [float(ink[int(ys[k] + 0.2 * il):int(ys[k + 1] - 0.2 * il), int(x1 + 2):int(x1 + 0.3 * il) + 1].mean())
+                            for k in range(4)]
+                    if not up.any() and not dn.any() and max(side) < 0.1:
+                        m.nav = list(getattr(m, "nav", None) or []) + [
+                            {"kind": "line_bar", "x": float((x0 + x1) / 2.0), "y": float(ys[0]), "h": float(ys[4] - ys[0]),
+                             "hw": float(x1 - x0 + 1), "symbol_only": True}]
+                        n += 1
+        if i + 1 < len(ms) and ms[i + 1].system != m.system and bd and bd[1] < 1e8 and m.end_barline != "repeat_end" \
+                and not getattr(ms[i + 1], "start_repeat", False):
+            xe = int(min(W - 1, bd[1] + 3.0 * il))
+            xs_ = int(max(0, bd[1] - 1.5 * il))
+            cy2, cy3 = (ys[1] + ys[2]) / 2.0, (ys[2] + ys[3]) / 2.0
+            nn, _l, st, cc = _ccs(ink[int(ys[1] + 0.12 * il):int(ys[3] - 0.12 * il), xs_:xe].astype(np.uint8), 8)
+            full = np.nonzero(ink[t:b + 1, xs_:xe].mean(axis=0) >= 0.97)[0]
+            runs = []
+            for c in full:
+                if runs and c - runs[-1][1] <= 1:
+                    runs[-1][1] = c
+                else:
+                    runs.append([c, c])
+            thick = [r for r in runs if r[1] - r[0] + 1 >= 0.35 * il]
+            thin = [r for r in runs if r[1] - r[0] + 1 < 0.3 * il]
+            if len(thick) != 1 or not any(0 < r[0] - thick[0][1] <= 0.8 * il for r in thin):
+                continue
+            tn = min((r for r in thin if r[0] > thick[0][1]), key=lambda r: r[0])
+            rows_ = []
+            for cy in (cy2, cy3):                          # 점 둘: 가는선 오른쪽 0.9칸 안, 둘째·셋째 칸 가운데
+                box = ink[int(cy - 0.35 * il):int(cy + 0.35 * il), xs_ + tn[1] + 2:xs_ + tn[1] + int(1.0 * il)]
+                cols = np.nonzero(box.sum(axis=0) >= 0.25 * il)[0]
+                rows_.append((cols, box.sum()))
+            top = ink[int(ys[0] + 0.2 * il):int(ys[1] - 0.2 * il), xs_ + tn[1] + 2:xs_ + tn[1] + int(1.0 * il)]
+            if any(len(c) < 0.15 * il for c, _s in rows_):
+                continue
+            free = [c for c in rows_[0][0] if c < top.shape[1] and not top[:, c].all()]
+            if len(free) < 0.12 * il:
+                continue
+            closing = [r for r in thin if r[0] > tn[1]]
+            c0, c1 = xs_ + tn[1] + 2 + free[0], xs_ + tn[1] + 2 + free[-1]
+            m.nav = list(getattr(m, "nav", None) or []) + [
+                {"kind": "repeat_tail", "x": float(c0 + 0.2 * il), "y": float(ys[0]), "h": float(ys[4] - ys[0]),
+                 "hw": float(xs_ + (closing[-1][0] + closing[-1][1]) / 2.0) if closing else None, "symbol_only": True}]
+            ms[i + 1].start_repeat_silent = True
+            n += 1
+    return n
+
+
 def recover_trailing_rests(score, gray, staff_groups):
     """[v9.44] 마디선 없이 두 마디가 이어 찍힌 끝 마디의 쉼표(성가 264번 32마디: 점2분·4분 뒤 4분쉼표 둘) — 박이 이미 넘쳐
     있어 '부족한 마디'만 보는 recover_rests가 보지 않았다. 마지막 음 뒤에 또렷한(0.78 이상) 쉼표가 있고, 넣은 합이
@@ -12261,7 +12414,8 @@ def recover_trailing_rests(score, gray, staff_groups):
         s = st.get(m.number)
         bd = getattr(m, "_src_bounds", None)
         grp = (staff_groups or {}).get(m.system) or []
-        if not s or s[0] != "over" or getattr(m, "free_meter", False) or not bd or len(grp) != 1:
+        last = m is max(score.measures, key=lambda q: q.number)      # [v9.45] 곡 끝 마디의 남는 쉼표(성가 405번 20마디)
+        if not s or (s[0] != "over" and not last) or getattr(m, "free_meter", False) or not bd or len(grp) != 1:
             continue
         mine = [e for e in m.elements if e.src_bbox and not e.is_grace]
         if not mine or len({e.voice_no for e in mine}) != 1:
@@ -12279,7 +12433,7 @@ def recover_trailing_rests(score, gray, staff_groups):
         thick = cv2.morphologyEx(reg, cv2.MORPH_OPEN, np.ones((max(2, int(0.28 * il)), 1), np.uint8))
         clean = cv2.morphologyEx(reg & ~(wide & ~thick & 1), cv2.MORPH_CLOSE, np.ones((3, 1), np.uint8))
         n, _l, stt, _c = _ccs(clean, 8)
-        found, other = [], False
+        found, other, low = [], False, 1.0
         for j in range(1, n):
             bx, by, bw, bh, ar = [int(v) for v in stt[j]]
             if ar < 0.15 * il * il or (bh >= 3.7 * il and bw <= 1.0 * il):      # 부스러기·끝 마디선
@@ -12294,10 +12448,11 @@ def recover_trailing_rests(score, gray, staff_groups):
             r = sorted(((v, k) for k, v in sc.items()), reverse=True)
             if r and r[0][0] >= 0.7 and (len(r) < 2 or r[0][0] - r[1][0] >= 0.1):
                 found.append((xa + bx, ya + by, bw, bh, r[0][1]))
+                low = min(low, r[0][0])
             elif bh >= 0.9 * il:
                 other = True
         tot = s[1] + sum(4.0 / f[4] for f in found)
-        if not found or other or abs(tot / s[2] - round(tot / s[2])) > 1e-6:
+        if not found or other or (abs(tot / s[2] - round(tot / s[2])) > 1e-6 and not (last and low >= 0.75)):
             continue
         for gx, gy, bw, bh, base in found:
             el = Element(kind="rest", duration_base=base, dotted=False, src_bbox=(gx, gy, bw, bh), src_x=gx,

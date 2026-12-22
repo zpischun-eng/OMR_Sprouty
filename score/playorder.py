@@ -20,7 +20,7 @@ def performance_order(score):
     n = len(ms)
     if n == 0:
         return []
-    has_any = any(getattr(m, "start_repeat", False) or getattr(m, "end_barline", "") == "repeat_end"
+    has_any = any((getattr(m, "start_repeat", False) or getattr(m, "start_repeat_silent", False)) or getattr(m, "end_barline", "") == "repeat_end"
                   or getattr(m, "ending", None) or _kinds(m) for m in ms)
     if not has_any:
         return list(ms)
@@ -50,7 +50,7 @@ def performance_order(score):
     while i < n and steps < 20 * n:
         steps += 1
         m = ms[i]
-        if getattr(m, "start_repeat", False) and rep_start != i and jumped is None:
+        if (getattr(m, "start_repeat", False) or getattr(m, "start_repeat_silent", False)) and rep_start != i and jumped is None:
             rep_start, pass_no = i, 1
         end_no = getattr(m, "ending", None)
         if end_no:

@@ -183,6 +183,7 @@ class Measure:
     end_barline: str = "normal"       # 이 마디를 닫는 마디선 종류
                                       # "normal"|"repeat_start"|"repeat_end"|"final"
     start_repeat: bool = False        # 이 마디가 도돌이 시작(:|| 다음)인가
+    start_repeat_silent: bool = False  # [v9.45] 도돌이 시작이 앞줄 끝에만 찍혀 이 마디 머리에는 그리지 않는다
     start_repeat_x: Optional[float] = None  # [v2.51] 줄 첫 마디 도돌이 시작의 원본 x(굵은 선 왼쪽 끝)
     ending: Optional[int] = None      # 볼타(1절/2절 등) 번호. 없으면 None.
     target_capacity: Optional[float] = None  # 이 마디가 속한 줄의 실효 박자
@@ -735,6 +736,14 @@ def attach_lyrics(score, tokens, interline):
     # 붙지 못한 음절이 온음표(또는 다음 음까지 6칸 넘게 빈 음) 오른쪽 빈자리에 있으면 그 음의 가사에 이어 붙인다.
     # 예전엔 음마다 가장 가까운 음절 하나만 남아 "그 스 와 함"처럼 나머지가 사라졌다.
     reci = {}
+
+    def _free_text(e_, tk_):
+        """[v9.45] 음에 붙지 못한 가사 글자('(후렴)'·'(교우)' — 성가 414·319번)도 원본 자리에 그대로 그린다"""
+        mm = next((m for m in score.measures if any(q is e_ for q in m.elements)), None)
+        if mm is not None and tk_["text"].strip():
+            mm.nav = list(getattr(mm, "nav", None) or []) + [
+                {"kind": "lyric_text", "text": tk_["text"], "x": tk_.get("x_src", tk_["x"]), "y": tk_["y"], "h": tk_["h"],
+                 "symbol_only": True}]
     for tk in leftover:
         cands = by_line.get((tk["line"], tk.get("staff", 1)), [])
 
@@ -750,6 +759,8 @@ def attach_lyrics(score, tokens, interline):
                     mb.nav = list(getattr(mb, "nav", None) or []) + [
                         {"kind": "lyric_dash", "x": tk["x"], "y": tk["y"] + (tk.get("hdy") or 0.0), "h": tk["h"],
                          "hw": tk.get("hw") or tk["h"] * 0.3, "symbol_only": True}]
+            elif right:
+                _free_text(min(right, key=cx_), tk)
             missed += 1
             continue
         a = max(left, key=cx_)
@@ -779,6 +790,7 @@ def attach_lyrics(score, tokens, interline):
             reci.setdefault((id(a), tk["row"]), (a, []))[1].append(tk)
             attached += 1
         else:
+            _free_text(a, tk)
             missed += 1
     for (_k, row), (a, tks) in reci.items():
         base = a.lyrics[row].get("_tk")
