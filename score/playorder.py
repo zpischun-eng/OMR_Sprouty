@@ -11,7 +11,8 @@
 
 
 def _kinds(m):
-    return {nv["kind"] for nv in (getattr(m, "nav", None) or [])}
+    # symbol_only: 'To Coda' 글자 옆에 함께 찍힌 코다 그림 — 그리기만 한다
+    return {nv["kind"] for nv in (getattr(m, "nav", None) or []) if not nv.get("symbol_only")}
 
 
 def performance_order(score):
@@ -73,7 +74,16 @@ def performance_order(score):
             continue
         jump = next((x for x in ("dc_al_fine", "dc_al_coda", "ds_al_fine", "ds_al_coda", "dc", "ds") if x in k), None)
         if jump and jumped is None:
-            jumped = "fine" if jump.endswith("al_fine") else ("coda" if jump.endswith("al_coda") else "end")
+            if jump.endswith("al_fine"):
+                jumped = "fine"
+            elif jump.endswith("al_coda"):
+                jumped = "coda"
+            elif any("fine" in _kinds(q) for q in ms):      # [v9.40] 'D.C.'만 찍혀 있어도 Fine이 있으면 거기서 끝난다
+                jumped = "fine"
+            elif to_coda is not None and coda_target is not None:
+                jumped = "coda"
+            else:
+                jumped = "end"
             i = 0 if jump.startswith("dc") else segno
             continue
         i += 1

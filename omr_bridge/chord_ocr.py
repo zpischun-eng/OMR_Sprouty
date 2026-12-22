@@ -220,3 +220,276 @@ class _ScaledScore:
             mm.elements = els
             out.append(mm)
         return out
+
+
+# ───────────────────────────── [v9.40] 그림 글자 지시어·한 글자 코드·세뇨/코다
+# 내부 키 → 화면 표기. 이동 기호(NAV)는 measure.nav에, 나머지는 보통 글자로 원본 자리에 그린다.
+NAV_TEXT = {"dc": "D.C.", "ds": "D.S.", "fine": "Fine", "dc_al_fine": "D.C. al Fine", "dc_al_coda": "D.C. al Coda",
+            "ds_al_fine": "D.S. al Fine", "ds_al_coda": "D.S. al Coda", "to_coda": "To Coda", "coda": "Coda"}
+WORD_TEXT = {"rit": "rit.", "rall": "rall.", "dim": "dim.", "cresc": "cresc.", "decresc": "decresc.",
+             "accel": "accel.", "a_tempo": "a tempo", "molto_rit": "molto rit.", "poco_rit": "poco rit.",
+             "poco_a_poco": "poco a poco", "ritard": "ritard.", "riten": "riten.", "allarg": "allarg.",
+             "al_fine": "al Fine", "al_coda": "al Coda",      # 'D.C.'과 떨어져 읽힌 뒷부분 — attach_nav가 합친다
+             "espress": "espress.", "dolce": "dolce", "legato": "legato", "cantabile": "cantabile"}
+
+
+def _key_letters(t):
+    return "".join(ch for ch in (t or "").lower() if ch.isalpha())
+
+
+_LETTERS = {_key_letters(v): k for k, v in list(NAV_TEXT.items()) + list(WORD_TEXT.items())}
+
+
+def nav_key(text):
+    """글자 → 이동 기호 내부 키(없으면 None). 'D.S. al Fine'·'D. C.'·'To Coda' 등."""
+    k = _LETTERS.get(_key_letters(text))
+    return k if k in NAV_TEXT else None
+
+
+def word_key(text):
+    """그림에서 읽은 글자 → 지시어 내부 키. 짧은 것(rit·dim·dc·ds)은 정확히 맞을 때만, 긴 것은 0.8 이상 닮으면."""
+    import difflib
+    raw = (text or "").strip()
+    t = _key_letters(raw)
+    if len(t) < 2:
+        return None
+    if t in _LETTERS:
+        k = _LETTERS[t]
+        if k in ("dc", "ds") and not ("D" in raw and any(c in raw for c in "CS")):
+            return None                                  # 소문자 'dc'·'ds'는 가사 조각
+        return k
+    best = max(((difflib.SequenceMatcher(None, t, q).ratio(), q) for q in _LETTERS), default=(0, ""))
+    return _LETTERS[best[1]] if best[0] >= 0.8 and len(best[1]) >= 4 and len(t) >= 4 else None
+
+
+def attach_nav(score, items, staff_groups, il):
+    """[v9.40] 글자로만 그려지던 Fine·D.C.·D.S.·To Coda·Coda를 마디의 이동 기호(measure.nav)로도 등록한다 — 재생
+    순서와 MusicXML이 이것을 쓴다. 'D.S.' 옆 'al Fine'처럼 나뉜 글자는 합친다. 글자는 이미 그려지므로 text_drawn 표시.
+    반환 [(마디 번호, 내부 키)]."""
+    its = sorted([dict(i) for i in items if (i.get("text") or "").strip() and i.get("x0") is not None],
+                 key=lambda i: (round(i["y"] / max(1.0, il)), i["x0"]))
+    used, done = set(), []
+    for a, it in enumerate(its):
+        if a in used:
+            continue
+        txt, x0, x1 = it["text"].strip(), it["x0"], it["x1"]
+        for b in range(len(its)):
+            q = its[b]
+            if b != a and b not in used and abs(q["y"] - it["y"]) <= 0.6 * il and -0.3 * il <= q["x0"] - x1 <= 3.5 * il \
+                    and nav_key(txt + " " + q["text"]):
+                txt, x1 = txt + " " + q["text"].strip(), q["x1"]
+                used.add(b)
+        k = nav_key(txt)
+        if not k:
+            continue
+        cx, cy = (x0 + x1) / 2.0, it["y"]
+        best = None
+        for line, grp in (staff_groups or {}).items():
+            top, bot = grp[0][0], grp[-1][4]
+            gap = top - cy if cy < top else cy - bot if cy > bot else 0.0
+            if gap <= 9.0 * il and (best is None or gap < best[0]):
+                best = (gap, line)
+        if best is None:
+            continue
+        ms = [m for m in score.measures if m.system == best[1] and getattr(m, "_src_bounds", None)]
+        if not ms:
+            continue
+        at_start = k == "coda"
+        m = None
+        for q in ms:
+            lo, hi = q._src_bounds[:2]
+            if lo <= cx < hi:
+                m = q
+                if not at_start and cx - lo < 2.0 * il:      # 마디선에 가운데를 맞춘 글자는 앞 마디 끝의 것
+                    m = next((p for p in ms if p.number == q.number - 1), q)
+        if m is None:
+            m = ms[-1] if cx >= ms[-1]._src_bounds[0] else ms[0]
+        nav = list(getattr(m, "nav", None) or [])
+        if any(n["kind"] == k for n in nav):
+            continue
+        m.nav = nav + [{"kind": k, "x": cx, "y": cy, "text_drawn": True}]
+        done.append((m.number, k))
+    return done
+
+
+def _word_boxes(gray, score, staff_groups, il0, covered):
+    """보표 위아래 6칸 띠에서 아는 기호·읽은 글자를 뺀 잉크를 낱말로 묶는다. [(x0,y0,x1,y1, 조각들, 위?, 줄)]"""
+    H, W = gray.shape[:2]
+    lines = sorted(staff_groups or {})
+    out = []
+    for li, line in enumerate(lines):
+        grp = staff_groups[line]
+        il = (grp[0][4] - grp[0][0]) / 4.0
+        if il < 8:
+            continue
+        ptop, pbot = grp[0][0], grp[-1][4]
+        ntop = staff_groups[lines[li + 1]][0][0] if li + 1 < len(lines) else H
+        pb = staff_groups[lines[li - 1]][-1][4] if li else 0
+        for above, y0, y1 in ((True, max(pb + 0.4 * il, ptop - 6.0 * il), ptop - 0.3 * il),
+                              (False, pbot + 0.4 * il, min(ntop - 0.4 * il, pbot + 6.0 * il))):
+            y0, y1 = int(max(0, y0)), int(min(H, y1))
+            if y1 - y0 < 1.5 * il:
+                continue
+            band = _mask_known(gray[y0:y1], score, y0, y1, il)
+            for bx0, by0, bx1, by1 in covered:
+                ya, yb = int(max(0, by0 - y0)), int(min(y1 - y0, by1 - y0))
+                if yb > ya:
+                    band[ya:yb, int(max(0, bx0)):int(min(W, bx1))] = 255
+            n, _lab, st, _c = cv2.connectedComponentsWithStats((band < 140).astype(np.uint8), connectivity=8)
+            cs = [tuple(int(v) for v in st[j][:4]) for j in range(1, n)
+                  if 0.12 * il <= st[j][3] <= 4.2 * il and st[j][2] <= 4.5 * il and st[j][4] >= 0.01 * il * il
+                  and st[j][1] > 0 and st[j][1] + st[j][3] < band.shape[0]]
+            cs.sort()
+            groups = []
+            for c in cs:
+                for g in groups:
+                    gx1 = max(q[0] + q[2] for q in g)
+                    gy0, gy1 = min(q[1] for q in g), max(q[1] + q[3] for q in g)
+                    if -2.0 * il <= c[0] - gx1 <= 0.75 * il and min(gy1, c[1] + c[3]) - max(gy0, c[1]) > -0.15 * il:
+                        g.append(c)
+                        break
+                else:
+                    groups.append([c])
+            for g in groups:
+                gx0, gy0 = min(q[0] for q in g), min(q[1] for q in g)
+                gx1, gy1 = max(q[0] + q[2] for q in g), max(q[1] + q[3] for q in g)
+                if 0.7 * il <= gy1 - gy0 <= 4.4 * il and 0.5 * il <= gx1 - gx0 <= 16 * il:
+                    out.append((gx0, y0 + gy0, gx1, y0 + gy1, len(g), above, line, il))
+    return out
+
+
+def _ocr_lines(crops, exe, tdir):
+    """낱말 그림 여러 개를 한 장에 한 줄씩 세워 Tesseract를 한 번만 부른다. [(글자, 확신도)]"""
+    if not crops:
+        return []
+    HH, pitch = 46, 96
+    ims = []
+    for c in crops:
+        h, w = c.shape[:2]
+        f = HH / float(h)
+        ims.append(cv2.resize(c, (max(8, int(w * f)), HH), interpolation=cv2.INTER_CUBIC if f > 1 else cv2.INTER_AREA))
+    page = np.full((pitch * len(ims) + 40, max(i.shape[1] for i in ims) + 80), 255, np.uint8)
+    for k, i in enumerate(ims):
+        page[20 + k * pitch + 25:20 + k * pitch + 25 + HH, 40:40 + i.shape[1]] = i
+    res = [["", []] for _ in ims]
+    for t, x, y, w, h, cf in _ocr(page, exe, tdir, "6"):
+        k = int((y + h / 2.0 - 20) // pitch)
+        if 0 <= k < len(res):
+            res[k][0] = (res[k][0] + " " + t).strip()
+            res[k][1].append(cf)
+    return [(t, (sum(c) / len(c)) if c else 0.0) for t, c in res]
+
+
+def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=110):
+    """[v9.40] 그림으로만 찍힌 지시어(Fine·D.C.·rit. 등), 빠진 코드 이름(한 글자 C·F·G 포함), 세뇨·코다 기호.
+    covered: 이미 읽은 글자 상자들, chord_boxes: [(글자, x0, y0, x1, y1)] 이미 읽은 코드(한 글자 코드의 본보기).
+    반환 (words, chords, symbols): words [{key, text, x0, x1, y, h}], chords [{text, …}], symbols [{kind, x, y, h}]."""
+    from omr_bridge import brush
+    from score import chords as _ch
+    il0 = 20.0
+    boxes = _word_boxes(gray, score, staff_groups, il0, covered)
+    words, chords, syms = [], [], []
+    left = []
+    for b in boxes:
+        x0, y0, x1, y1, n, above, line, il = b
+        w, h = x1 - x0, y1 - y0
+        # 세뇨·코다: 거의 정사각형~세로로 길쭉, 2~4.2칸
+        if above and 1.9 * il <= h <= 4.3 * il and 0.55 <= w / float(h) <= 1.25:
+            ink = gray[y0:y1, x0:x1] < 140
+            best = (0.0, None)
+            for kind, cp in (("segno", "\uE047"), ("coda", "\uE048")):
+                for f in np.arange(0.6, 1.45, 0.05):
+                    t = brush._template(cp, 4 * il * float(f))
+                    if t is None or not (0.85 <= t.shape[0] / float(h) <= 1.18):
+                        continue
+                    v = brush._iou_centered(ink, t)
+                    if v > best[0]:
+                        best = (v, kind)
+            # 세뇨는 진짜도 0.66~0.70(획이 가늘어 어긋남) — 가사 한글('월' 0.67)과 가르려고 키 2.4칸 이상만
+            if (best[1] == "segno" and best[0] >= 0.62 and h >= 2.4 * il and n >= 2) \
+                    or (best[1] == "coda" and best[0] >= 0.7):      # 셈여림 ff가 코다와 0.61
+                syms.append({"kind": best[1], "x": (x0 + x1) / 2.0, "y": (y0 + y1) / 2.0, "h": float(h), "line": line,
+                             "score": round(float(best[0]), 2)})
+                continue
+        if 0.7 * il <= h <= 2.9 * il:
+            left.append(b)
+    # 한 글자 코드: 같은 쪽에서 이미 읽은 코드의 첫 글자 모양과 견준다
+    tpl = {}
+    for txt, cx0, cy0, cx1, cy1 in chord_boxes:
+        a = gray[int(max(0, cy0)):int(cy1), int(max(0, cx0)):int(cx1)] < 140
+        if a.size == 0 or not a.any():
+            continue
+        n, lab, st, _c = cv2.connectedComponentsWithStats(a.astype(np.uint8), connectivity=8)
+        js = sorted((st[j][0], j) for j in range(1, n) if st[j][3] >= 0.6 * a.shape[0])
+        if js:
+            j = js[0][1]
+            tpl.setdefault(txt[0], []).append((lab[st[j][1]:st[j][1] + st[j][3], st[j][0]:st[j][0] + st[j][2]] == j))
+    hs = sorted(t.shape[0] for v in tpl.values() for t in v)
+    # 코드 줄의 높이(보표 맨 윗줄에서 몇 칸 위) — 앞 줄 가사 조각을 코드로 읽지 않게
+    tops = {ln: g[0][0] for ln, g in (staff_groups or {}).items()}
+    offs = []
+    for _t, _a, cy0, _b, cy1 in chord_boxes:
+        cy = (cy0 + cy1) / 2.0
+        d = [tp - cy for tp in tops.values() if tp > cy]
+        if d:
+            offs.append(min(d))
+    offs.sort()
+
+    def on_row(b, up=0.8):
+        if not offs:
+            return True
+        o = tops[b[6]] - (b[1] + b[3]) / 2.0
+        return offs[0] - 0.8 * b[7] <= o <= offs[-1] + up * b[7]
+
+    def right_mate(b):
+        """바로 오른쪽 0.9칸 안에 떨어져 읽힌 조각(B♭의 ♭ 등)"""
+        return next((q for q in left if q is not b and q[6] == b[6] and q[5] == b[5] and 0 <= q[0] - b[2] <= 0.9 * b[7]
+                     and min(q[3], b[3]) - max(q[1], b[1]) > 0.3 * (b[3] - b[1])), None)
+    rest = []
+    for b in left:
+        x0, y0, x1, y1, n, above, line, il = b
+        w, h = x1 - x0, y1 - y0
+        mate = right_mate(b) if above and n == 1 else None
+        if mate is None and above and n == 1:
+            # 앞 단계가 ♭ 조각만 따로 읽어 둔 것(B♭을 'B'로) — 합쳐서 다시 읽는다
+            c_ = next((c for c in covered if -0.1 * il <= c[0] - x1 <= 0.6 * il and c[2] - c[0] <= 0.9 * il
+                       and min(c[3], y1) - max(c[1], y0) > 0.3 * h), None)
+            if c_ is not None:
+                mate = (int(c_[0]), y0, int(c_[2]) + 1, y1, 1)
+        if mate is not None:
+            rest.append((x0, min(y0, mate[1]), mate[2], max(y1, mate[3]), n + mate[4], above, line, il))
+            continue
+        if above and n == 1 and on_row(b, 2.2) and 0.45 <= w / float(h) <= 1.3 and hs and 0.8 <= h / float(hs[len(hs) // 2]) <= 1.25:
+            ink = gray[y0:y1, x0:x1] < 140
+            sc = sorted(((max(brush._iou_centered(ink, t) for t in v), k) for k, v in tpl.items()), reverse=True)
+            if sc and sc[0][0] >= 0.8 and (len(sc) < 2 or sc[0][0] - sc[1][0] >= 0.08):
+                chords.append({"text": sc[0][1], "kind": "text", "x0": float(x0), "x1": float(x1),
+                               "y": (y0 + y1) / 2.0, "h": float(h), "src": "ocr"})
+                continue
+        if n >= 2 or above:
+            rest.append(b)
+    if not tess:
+        return words, chords, syms
+    # 가사 줄(같은 높이에 다섯 낱말 넘게 나란한 것)은 글자 인식에 넣지 않는다
+    todo = []
+    for b in rest:
+        row = sum(1 for q in rest if q[6] == b[6] and q[5] == b[5] and abs((q[1] + q[3]) - (b[1] + b[3])) <= 1.0 * b[7])
+        if row <= 5 or (offs and b[5] and on_row(b)):      # 코드 높이의 줄은 낱말이 많아도 코드 줄이다
+            todo.append(b)
+    todo = todo[:max_words]
+    pad = 3
+    H, W = gray.shape[:2]
+    crops = [gray[max(0, b[1] - pad):min(H, b[3] + pad), max(0, b[0] - pad):min(W, b[2] + pad)] for b in todo]
+    for b, (t, cf) in zip(todo, _ocr_lines(crops, *tess)):
+        x0, y0, x1, y1, n, above, line, il = b
+        k = word_key(t)
+        if k and cf >= 35:
+            words.append({"key": k, "text": NAV_TEXT.get(k) or WORD_TEXT[k], "kind": "text", "x0": float(x0), "x1": float(x1),
+                          "y": (y0 + y1) / 2.0, "h": float(y1 - y0), "src": "ocr"})
+            continue
+        q = _normalize(t.replace(" ", ""))
+        if above and q and q[0] in "ABCDEFG" and _ch.is_chord_text(q) and cf >= 60 and y1 - y0 <= 2.3 * il \
+                and (len(q) > 1 or (cf >= 80 and offs)) and on_row(b):      # 한 글자는 같은 쪽에 다른 코드가 있을 때만
+            chords.append({"text": q, "kind": "text", "x0": float(x0), "x1": float(x1), "y": (y0 + y1) / 2.0,
+                           "h": float(y1 - y0), "src": "ocr"})
+    return words, chords, syms

@@ -2945,6 +2945,48 @@ def measure_time_sig_x(score, gray, staff_groups):
     return n
 
 
+def measure_midline_ts_x(score, gray, staff_groups):
+    """[v9.40] 줄 가운데 박자표(C·2/4 등)의 원본 가운데 x. 자리를 모르면 기본 자리에 그려 0.3칸쯤 밀렸다(성가 030·365번).
+    마디선 오른쪽 0.25칸부터 첫 음 왼쪽까지에 박자표 크기 잉크 덩어리가 꼭 하나일 때만. 반환: 잰 수."""
+    H, W = gray.shape[:2]
+    n = 0
+    seen = set()
+    for m in sorted(score.measures, key=lambda q: q.number):
+        first = m.system not in seen
+        seen.add(m.system)
+        if first or getattr(m, "ts_src_x", None) is not None or not (m.time_sig_change or m.ts_printed):
+            continue
+        grp = (staff_groups or {}).get(m.system) or []
+        bd = getattr(m, "_src_bounds", None)
+        if not grp or not bd or bd[1] > 1e8:
+            continue
+        ys = grp[0]
+        il = (ys[4] - ys[0]) / 4.0
+        fx = [e.src_bbox[0] for e in m.elements if e.src_bbox and e.staff_no == 1]
+        xa, xb = int(bd[0] + 0.25 * il), int(min((min(fx) - 0.2 * il) if fx else bd[0] + 5 * il, bd[0] + 6.0 * il))
+        if xb - xa < 1.2 * il:
+            continue
+        rows = np.zeros(H, bool)
+        for k in range(4):
+            rows[int(ys[k] + 0.15 * il):int(ys[k + 1] - 0.15 * il)] = True
+        cols = (gray[rows][:, xa:min(W, xb)] < 140).any(axis=0)
+        runs, st = [], None
+        for c, v in enumerate(list(cols) + [False]):
+            if v and st is None:
+                st = c
+            elif not v and st is not None:
+                if runs and st - runs[-1][1] <= 0.3 * il:
+                    runs[-1][1] = c
+                else:
+                    runs.append([st, c])
+                st = None
+        big = [r for r in runs if r[1] - r[0] >= 0.9 * il]
+        if len(big) == 1 and big[0][1] - big[0][0] <= 3.4 * il and big[0][1] < len(cols):
+            m.ts_src_x = float(xa + (big[0][0] + big[0][1] - 1) / 2.0)
+            n += 1
+    return n
+
+
 def measure_tuplet_pos(score, gray, staff_groups):
     """[v9.30] 셋잇단 '3'의 원본 자리를 재어 첫 음에 적어 둔다(tup_src: 묶음 가운데 x 기준 dx, 숫자 가운데 y) —
     빔 바로 옆 기본 자리에 그려 원본보다 0.5칸쯤 가깝게 그려졌다(성가 312·474-1번). 반환: 잰 수."""
@@ -2980,8 +3022,141 @@ def measure_tuplet_pos(score, gray, staff_groups):
             gx = sum(e.src_bbox[0] + e.src_bbox[2] / 2.0 for e in els) / len(els)
             hy = els[0].src_bbox[1] + els[0].src_bbox[3] / 2.0
             els[0].tup_src = (float(best[1] - gx), float(best[2] - hy))
+            # [v9.40] 괄호의 기울기: 숫자 왼쪽·오른쪽의 납작한 선이 얼마나 기울었나(성가 214번 2마디)
+            sl = []
+            for a_, b_ in ((xa, best[1] - 0.8 * il), (best[1] + 0.8 * il, xb + 0.4 * il)):
+                a_, b_ = int(max(0, a_)), int(min(W, b_))
+                y0_, y1_ = int(max(0, best[2] - 1.4 * il)), int(min(H, best[2] + 1.4 * il))
+                if b_ - a_ < 0.8 * il or y1_ <= y0_:
+                    continue
+                nn, lab, stt, _c2 = _ccs((gray[y0_:y1_, a_:b_] < 140).astype(np.uint8), 8)
+                for j in range(1, nn):
+                    if stt[j][2] >= 0.6 * (b_ - a_) and stt[j][4] <= 0.45 * il * stt[j][2]:
+                        yy, xx = np.nonzero(lab == j)
+                        top = np.array([yy[xx == c].min() for c in np.unique(xx)], float) if best[2] < hy else \
+                            np.array([yy[xx == c].max() for c in np.unique(xx)], float)
+                        ux = np.unique(xx).astype(float)
+                        if len(ux) >= 8:
+                            q = slice(int(0.1 * len(ux)), max(int(0.9 * len(ux)), int(0.1 * len(ux)) + 4))
+                            sl.append(float(np.polyfit(ux[q], top[q], 1)[0]))
+            if sl and max(sl) - min(sl) <= 0.06 and abs(sum(sl) / len(sl)) <= 0.6:
+                els[0].tup_slope = sum(sl) / len(sl)
             n += 1
     return n
+
+
+def find_missed_barlines(score, gray, staff_groups):
+    """[v9.40] Audiveris가 놓친 마디선 — 두 마디가 하나로 합쳐져 박이 두 배가 되고, 넘친 음을 버려 '맞음'으로 보였다
+    (노래로 배우는 음악사 14마디, 10월의 어느 멋진 날에 31마디). 모든 보표에서 맨 윗줄~맨 아랫줄에 딱 맞게 이어진 세로획
+    (위아래로 더 뻗지 않음 = 기둥이 아님)이고, 양옆 칸에 머리·빔이 붙어 있지 않으며(이음줄이 스치는 한 칸은 허용), 굵기가
+    이 곡의 다른 마디선과 비슷한 것. 반환 [(마디 번호, 줄, x)]."""
+    H, W = gray.shape[:2]
+    ink = gray < 140
+    out = []
+
+    def width_at(x, ys):
+        """x 근처 세로획의 굵기(칸 가운데에서 잰 값의 중앙값)"""
+        ws = []
+        il = (ys[4] - ys[0]) / 4.0
+        for k in range(4):
+            y = int((ys[k] + ys[k + 1]) / 2.0)
+            row = ink[y, int(max(0, x - 0.6 * il)):int(min(W, x + 0.6 * il)) + 1]
+            ws.append(int(row.sum()))
+        return sorted(ws)[1]
+    ref = []
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        bd = getattr(m, "_src_bounds", None)
+        if grp and bd and bd[1] < 1e8 and m.end_barline == "normal":
+            ref.append(width_at(bd[1], grp[0]))
+    ref = sorted(w for w in ref if w > 0)
+    if not ref:
+        return []
+    ref_w = ref[len(ref) // 2]
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        bd = getattr(m, "_src_bounds", None)
+        if not grp or not bd or bd[1] > 1e8:
+            continue
+        il = (grp[0][4] - grp[0][0]) / 4.0
+        if il < 8:
+            continue
+        xs_e = [e.src_bbox[0] + e.src_bbox[2] / 2.0 for e in m.elements if e.src_bbox and not e.is_grace]
+        if not xs_e:
+            continue
+        cand = None
+        for ys in grp:
+            t, b = int(round(ys[0])), int(round(ys[4]))
+            xa, xb = int(max(bd[0] + 1.5 * il, min(xs_e) + 0.8 * il)), int(min(W - 3, bd[1] - 1.2 * il))
+            if xb <= xa:
+                cand = None
+                break
+            full = ink[t:b + 1, xa:xb].mean(axis=0) >= 0.97
+            xs = []
+            for x in (np.nonzero(full)[0] + xa):
+                if len(grp) == 1:
+                    up = ink[max(0, t - int(0.6 * il)):max(1, t - int(0.15 * il)), x - 1:x + 2].any(axis=1)
+                    dn = ink[b + int(0.15 * il) + 1:b + int(0.6 * il) + 1, x - 1:x + 2].any(axis=1)
+                    if (up.size and up.mean() > 0.65) or (dn.size and dn.mean() > 0.65):
+                        continue                           # 이음줄이 스치는 정도(반 넘게 비어 있음)는 기둥이 아니다
+                xs.append(int(x))
+            cand = set(xs) if cand is None else {x for x in cand if any(abs(x - y) <= 2 for y in xs)}
+            if not cand:
+                break
+        if not cand:
+            continue
+        runs = []
+        for x in sorted(cand):
+            if runs and x - runs[-1][1] <= 2:
+                runs[-1][1] = x
+            else:
+                runs.append([x, x])
+        for a, b_ in runs:
+            wd = b_ - a + 1
+            if wd > max(2.0 * ref_w, ref_w + 2) or wd < 0.4 * ref_w:
+                continue
+            ok = True
+            for ys in grp:
+                for side in ((int(a - 0.4 * il), a - 1), (b_ + 2, int(b_ + 0.4 * il) + 1)):
+                    v = [float(ink[int(ys[k] + 0.2 * il):int(ys[k + 1] - 0.2 * il), side[0]:side[1]].mean()) for k in range(4)]
+                    hit = [q for q in v if q > 0.1]
+                    if len(hit) > 1 or (hit and hit[0] > 0.4):
+                        ok = False
+            cx = (a + b_) / 2.0
+            if ok and any(x < cx - 0.6 * il for x in xs_e):
+                out.append((m.number, m.system, cx))
+    return out
+
+
+def insert_missed_barlines(ctx, barlines, found):
+    """[v9.40] 찾은 마디선을 줄의 마디선 목록에 넣고, 마디 번호로 적힌 정보(박자표·조표 바뀜 등)를 한 칸씩 민다."""
+    rec = ctx.get("recognition") or {}
+    mi = ctx.get("measure_info") or {}
+
+    def shift(d, k):
+        if not isinstance(d, dict):
+            return d
+        o = {}
+        for key, v in d.items():
+            if isinstance(key, tuple) and len(key) == 2 and isinstance(key[1], int):
+                o[(key[0], key[1] + 1 if key[1] > k else key[1])] = v
+            elif isinstance(key, int):
+                o[key + 1 if key > k else key] = v
+            else:
+                o[key] = v
+        return o
+    for num, line, x in sorted(found, key=lambda t: (-t[0], -t[2])):
+        barlines[line] = sorted(list(barlines.get(line) or []) + [float(x)])
+        for name in ("time_sig_changes", "key_changes", "time_printed", "time_symbols"):
+            if rec.get(name):
+                rec[name] = shift(rec[name], num)
+        if isinstance(rec.get("time_header_missing"), int) and rec["time_header_missing"] > num:
+            rec["time_header_missing"] += 1
+        sc = mi.get("sys_capacity")
+        if isinstance(sc, dict):
+            mi["sys_capacity"] = {(kk[0], kk[1] + 1) if isinstance(kk, tuple) and kk[1] > num else kk: v
+                                  for kk, v in sc.items()}
+    return len(found)
 
 
 def reconcile_barlines(score, barlines):
@@ -3104,6 +3279,10 @@ def apply_system_time_signatures(score, dets, printed=None, mids=None):
         if m.time_sig_change:
             cur = tuple(m.time_sig_change)
         flow[m.number] = cur
+    for n in (mids or {}):                                 # [v9.40] 값은 그대로인데 다시 찍힌 C·4/4(성가 035번 14마디)
+        mm = next((q for q in ms if q.number == n), None)
+        if mm is not None and n in mine and flow.get(n) == (mine[n][0], mine[n][1]) and not mm.time_sig_change:
+            mm.ts_printed = (mine[n][0], mine[n][1], mine[n][2])
     if all(flow.get(n) == (t[0], t[1]) for n, t in mine.items()):
         return []
     done, changed_lines = [], set()
@@ -3199,6 +3378,8 @@ def recover_accidentals(score, gray, staff_groups, _dbg=None):
                 if ar < 0.03 * il * il:
                     continue
                 if bx == 0 and bh > 1.2 * il and bw < 0.3 * il:      # 창 왼쪽 끝에 걸린 세로줄(마디선·앞 기둥)
+                    continue
+                if bh >= clean.shape[0] - 2 and bw < 0.35 * il:      # [v9.40] 창을 위아래로 꿰뚫는 세로줄 = 마디선
                     continue
                 if near_ and bx == 0:                       # [v7.43] 좁힌 창: 왼쪽 끝에 걸린 것은 앞 음표의 꼬리·머리
                     continue
@@ -4935,6 +5116,30 @@ def _ink_len(gray, e, il):
                and st[j][0] + st[j][2] < reg.shape[1] and st[j][1] + st[j][3] < reg.shape[0])
     return base, dots
 
+def _flag_touches(gray, e, il):
+    """[v9.40] 꼬리 잉크가 기둥에 실제로 붙어 있는가 — 기둥 끝 옆의 코드 글자를 꼬리로 센 일이 있다(성가 292번 6마디).
+    기둥 끝 0.15칸 안쪽부터 2.6칸까지에서, 오선처럼 얇은 가로줄을 걷은 뒤 기둥과 이어진 잉크가 오른쪽으로 0.5칸 넘게 뻗으면 참."""
+    st_ = getattr(e, "src_stem", None)
+    if not st_ or not e.src_bbox:
+        return False
+    H, W = gray.shape[:2]
+    sx, y0, y1 = st_
+    up = (e.src_bbox[1] + e.src_bbox[3] / 2.0) > (y0 + y1) / 2.0
+    if up:
+        ya, yb = int(y0 + 0.15 * il), int(min(y0 + 2.6 * il, e.src_bbox[1] - 0.1 * il))
+    else:
+        ya, yb = int(max(y1 - 2.6 * il, e.src_bbox[1] + e.src_bbox[3] + 0.1 * il)), int(y1 - 0.15 * il)
+    xa, xb = int(max(0, sx - 0.12 * il)), int(min(W, sx + 1.3 * il))
+    if yb - ya < 0.5 * il or xb - xa < 3:
+        return False
+    reg = (gray[max(0, ya):min(H, yb), xa:xb] < 140).astype(np.uint8)
+    thick = cv2.morphologyEx(reg, cv2.MORPH_OPEN, np.ones((max(2, int(0.17 * il)), 1), np.uint8))
+    n, lab, stt, _c = _ccs(thick, 8)
+    k = max(2, int(0.26 * il))
+    ids = {int(v) for v in np.unique(lab[:, :k]) if v}
+    return any(stt[j][0] + stt[j][2] - 0.12 * il >= 0.5 * il for j in ids)
+
+
 def _find_stem(gray, box, il):
     """머리 상자에 붙은 기둥 (x, 위 y, 아래 y) — 오른쪽 위로 또는 왼쪽 아래로 1.8칸 넘게 이어진 세로 잉크."""
     H, W = gray.shape[:2]
@@ -5194,6 +5399,21 @@ def reread_voices(score, blobs, img_bgr, staff_groups, scale=1.0, _dbg=None):
     good = ("ok", "anacrusis", "time_change")
     if not getattr(score, "time_sig_known", True):
         return []
+    # 빈 마디(놓친 마디선으로 새로 생김) 자리의 머리가 옆 마디 것으로 적혀 있으면 그 빈 마디로 옮긴다
+    vacant = [m for m in score.measures if not m.elements and getattr(m, "_src_bounds", None) and m._src_bounds[1] < 1e8]
+    by_no = {m.number: m for m in score.measures}
+    for b in blobs or []:
+        if vacant and b.get("kind") == "head" and b.get("measure") in by_no:
+            cx_ = (b["box"][0] + b["box"][2]) / 2.0
+            for v_ in vacant:
+                if v_.system == by_no[b["measure"]].system and v_._src_bounds[0] < cx_ < v_._src_bounds[1]:
+                    old = by_no[b["measure"]]
+                    if old is not v_ and getattr(old, "unexplained_heads", None):
+                        k_ = b.get("staff_no", 1)
+                        old.unexplained_heads[k_] = max(0, old.unexplained_heads.get(k_, 0) - 1)
+                        if not old.unexplained_heads[k_]:
+                            old.unexplained_heads.pop(k_)
+                    b["measure"] = v_.number
     heads = {}
     for b in blobs or []:
         if b.get("kind") == "head" and b.get("measure") is not None and not b.get("small"):
@@ -5210,7 +5430,8 @@ def reread_voices(score, blobs, img_bgr, staff_groups, scale=1.0, _dbg=None):
                 continue
             mine = [e for e in m.elements if e.staff_no == sn and not e.is_grace]
             hb = heads.get((m.number, sn), [])
-            if not mine or any(not e.src_bbox for e in mine) or not any(e.kind == "note" for e in mine):
+            empty = not mine and bool(hb)                  # 놓친 마디선으로 새로 생긴 빈 마디
+            if not empty and (not mine or any(not e.src_bbox for e in mine) or not any(e.kind == "note" for e in mine)):
                 continue
             st0 = (ed.validate(score).get(m.number) or ("ok",))[0]
             saved_el = list(m.elements)
@@ -5265,6 +5486,8 @@ def reread_voices(score, blobs, img_bgr, staff_groups, scale=1.0, _dbg=None):
                 elif el.src_stem is None:
                     fail = True
                     break
+                elif empty:
+                    el.voice_no = 1                        # 성부는 아래에서 기둥 방향으로 나눈다
                 elif len(voices) == 1:
                     el.voice_no = next(iter(voices))
                 else:
@@ -5284,6 +5507,14 @@ def reread_voices(score, blobs, img_bgr, staff_groups, scale=1.0, _dbg=None):
             if fail:
                 undo()
                 continue
+            if empty:
+                ups = [e for e in added if is_up(e)]
+                dns = [e for e in added if is_up(e) is False]
+                clash = any(abs(a_.src_bbox[0] - b_.src_bbox[0]) < 0.8 * il for a_ in ups for b_ in dns)
+                voices = {}
+                for e in added:
+                    e.voice_no = 2 if (clash and is_up(e) is False) else 1
+                    voices.setdefault(e.voice_no, []).append(e)
             cap = ed._capacity_of(score, m)
             changed, all_ok = bool(added), True
             for v, es in voices.items():
@@ -5310,6 +5541,9 @@ def reread_voices(score, blobs, img_bgr, staff_groups, scale=1.0, _dbg=None):
                     # 기둥 끝에서 먼 음에서 잰다(화음 머리가 꼬리 창에 걸리지 않게)
                     far = (max if u else min)(with_st, key=lambda e: e.src_bbox[1])
                     r_ = _ink_len(gray, far, il)
+                    if r_ and r_[0] and r_[0] > e0.duration_base and e0 not in added \
+                            and not _beam_at_stem(gray, far, il) and not _flag_touches(gray, far, il):
+                        r_ = (e0.duration_base, r_[1])      # 꼬리로 센 잉크가 기둥에 붙어 있지 않다(글자)
                     if r_ is None or r_[0] is None:
                         lens = None
                         break

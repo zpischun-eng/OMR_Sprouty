@@ -616,13 +616,15 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                         gap = ss * 1.6
                     tick = ss * 0.35 * (1 if above else -1)   # 양 끝 눈금은 음표 쪽으로 꺾인다
                     if len(glyphs_in_group) >= 2 and not beamed:
+                        _sl = (getattr(group_els[0], "tup_slope", None) or 0.0) if _ts0 is not None else 0.0
+                        _yl = lambda x_: ty + _sl * (x_ - tx)      # [v9.40] 원본 괄호의 기울기
                         if x1 - x0 > gap * 1.1:
-                            d.line([x0, ty, tx - gap / 2, ty], fill=INK, width=bw)
-                            d.line([tx + gap / 2, ty, x1, ty], fill=INK, width=bw)
+                            d.line([x0, _yl(x0), tx - gap / 2, _yl(tx - gap / 2)], fill=INK, width=bw)
+                            d.line([tx + gap / 2, _yl(tx + gap / 2), x1, _yl(x1)], fill=INK, width=bw)
                         else:
-                            d.line([x0, ty, x1, ty], fill=INK, width=bw)
-                        d.line([x0, ty, x0, ty + tick], fill=INK, width=bw)
-                        d.line([x1, ty, x1, ty + tick], fill=INK, width=bw)
+                            d.line([x0, _yl(x0), x1, _yl(x1)], fill=INK, width=bw)
+                        d.line([x0, _yl(x0), x0, _yl(x0) + tick], fill=INK, width=bw)
+                        d.line([x1, _yl(x1), x1, _yl(x1) + tick], fill=INK, width=bw)
                     _tup_col = INK if complete else (220, 60, 50)
                     _tf = smufl.get_font(int(round(ss * 2.9))) if smufl.font_available() else None
                     if _tf is not None:
@@ -1138,7 +1140,16 @@ def _draw_mark(d, mk, X, Y, ss, F):
         d.text((X(mk["x"]), Y(mk["y"])), _MARK_TEXT[kind], font=fnt, fill=INK, anchor="mm")
         return
     if kind in ("segno", "coda"):
-        _smufl_center(d, _MARK_GLYPH[kind], X(mk["x"]), Y(mk["y"]), ss)   # [v7.96]
+        # [v9.40] 원본에서 잰 높이가 있으면 그 크기로(세뇨는 악보마다 크기가 달라 글꼴 기본 크기로는 어긋났다)
+        base_ = 3.0 if kind == "segno" else 3.4
+        s_ = ss
+        if mk.get("h"):
+            try:
+                bb_ = smufl.get_font(smufl.size_for_staff_space(ss)).getbbox(_MARK_GLYPH[kind])
+                s_ = ss * min(1.6, max(0.5, mk["h"] * F / max(1.0, bb_[3] - bb_[1])))
+            except Exception:
+                s_ = ss * min(1.6, max(0.5, mk["h"] * F / (base_ * ss)))
+        _smufl_center(d, _MARK_GLYPH[kind], X(mk["x"]), Y(mk["y"]), s_)   # [v7.96]
         return
     if kind in ("8va", "8vb", "15ma"):
         x1, x2, y = X(mk["x1"]), X(mk["x2"]), Y(mk["y"])

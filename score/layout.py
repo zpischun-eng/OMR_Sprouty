@@ -860,7 +860,10 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
     # [v2.80] 이동 기호(마디)·옥타브·페달(곡) → world
     for m in score.measures:
         for nv in (getattr(m, "nav", None) or []):
-            layout.marks.append({"kind": nv["kind"], "x": nv["x"] * sx, "y": nv["y"] * sy})
+            if nv.get("text_drawn"):
+                continue                            # [v9.40] 원본 글자(머리글 항목)로 이미 그려진다
+            layout.marks.append({"kind": nv["kind"], "x": nv["x"] * sx, "y": nv["y"] * sy,
+                                 "h": nv["h"] * sy if nv.get("h") else None})
     for ot in (getattr(score, "ottavas", None) or []):
         layout.marks.append({"kind": ot["kind"], "x1": ot["x1"] * sx, "x2": ot["x2"] * sx, "y": ot["y"] * sy})
     for pd in (getattr(score, "pedals", None) or []):

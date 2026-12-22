@@ -577,6 +577,8 @@ _NAV_WORDS = {"dc": "D.C.", "ds": "D.S.", "fine": "Fine", "dc_al_fine": "D.C. al
 def _nav_directions(m, measure, at_start):
     """[v2.80] 이동 기호를 direction + sound(재생 프로그램이 실제로 뛰도록)로."""
     for nv in (getattr(measure, "nav", None) or []):
+        if nv.get("symbol_only"):
+            continue
         k = nv["kind"]
         if at_start and k in ("segno", "coda"):
             d = _sub(m, "direction", placement="above")

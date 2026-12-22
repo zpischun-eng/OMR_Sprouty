@@ -62,6 +62,20 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     barlines = ctx.get("barlines") or {}
     barline_types = ctx.get("barline_types") or {}
     score = score_model.build_from_context(ctx, barlines, barline_types)
+    try:                                               # [v9.40] Audiveris가 놓친 마디선 — 넣고 다시 조립한다
+        from omr_bridge import ink_check as _ikm
+        _miss_bl = [] if ctx.get("_missed_barlines_done") else _ikm.find_missed_barlines(
+            score, _ikm._gray(img, ctx.get("_upscale_factor") or 1.0), ctx.get("staff_groups") or {})
+        if _miss_bl:
+            ctx["_missed_barlines_done"] = True
+            _ikm.insert_missed_barlines(ctx, barlines, _miss_bl)
+            ctx["barlines"] = barlines
+            score = score_model.build_from_context(ctx, barlines, barline_types)
+            notes.append("Audiveris가 놓친 마디선을 원본에서 찾아 넣었습니다: "
+                         + ", ".join(f"{n_}마디 안" for n_, _l, _x in _miss_bl))
+    except Exception:
+        import traceback
+        traceback.print_exc()
     score._omr_sheet = sheet
     score.header_x = dict(ctx.get("header_x") or {})     # [v2.30] 줄 머리 기호 원본 x
     il = ctx["staves"][1] - ctx["staves"][0] if len(ctx.get("staves") or []) > 1 else 20.0
@@ -577,6 +591,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         try:                                                # [v9.30] 원본에서 잰 자리에 그리기
             ik.measure_time_sig_x(score, ik._gray(img, up), groups)
             ik.measure_tuplet_pos(score, ik._gray(img, up), groups)
+            ik.measure_midline_ts_x(score, ik._gray(img, up), groups)
         except Exception:
             import traceback
             traceback.print_exc()
@@ -727,6 +742,61 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                     if isinstance(it, dict) and all(k in it for k in ("x0", "x1", "y", "h"))]
     try:
         header_items = absorb_volta_numbers(score, header_items, ctx.get("staff_groups") or {}, il)   # [v6.72]
+    except Exception:
+        import traceback
+        traceback.print_exc()
+    # [v9.40] 그림으로만 찍힌 지시어(Fine·D.C.·rit.)·빠진 코드 이름·세뇨/코다를 찾고, 글자로 있는 이동 기호를 마디에 등록한다
+    try:
+        from omr_bridge import chord_ocr as _co, ink_check as _ikw, ocr_data as _od
+        _gw = _ikw._gray(img, ctx.get("_upscale_factor", 1.0) or 1.0)
+        _sg = ctx.get("staff_groups") or {}
+        _cov = [(t_["x0"] - 2, t_["y"] - 0.75 * t_["h"], t_["x1"] + 2, t_["y"] + 0.75 * t_["h"]) for t_ in header_items]
+        _cov += [(t_["x"] - 0.8 * t_["h"], t_["y"] - 0.8 * t_["h"], t_["x"] + 0.8 * t_["h"], t_["y"] + 0.8 * t_["h"])
+                 for t_ in (ctx.get("lyric_tokens") or []) if t_.get("h") and t_.get("x") is not None]
+        _chb = []
+        for m_ in score.measures:
+            for e_ in m_.elements:
+                h_ = getattr(e_, "harmony", None) or {}
+                if h_.get("x") is not None and h_.get("bw") and h_.get("bh"):
+                    b_ = (h_["x"] - h_["bw"] / 2.0 - 2, h_["y"] - 0.7 * h_["bh"], h_["x"] + h_["bw"] / 2.0 + 2,
+                          h_["y"] + 0.7 * h_["bh"])
+                    _cov.append(b_)
+                    _chb.append((h_.get("text") or h_.get("root") or "",) + b_)
+                d_ = getattr(e_, "dynamic", None) or {}
+                if d_.get("x") is not None and d_.get("y") is not None:
+                    n_ = max(1, len(str(d_.get("key") or "")))
+                    _cov.append((d_["x"] - (0.7 * n_ + 0.4) * il, d_["y"] - 1.3 * il,
+                                 d_["x"] + (0.7 * n_ + 0.4) * il, d_["y"] + 1.3 * il))
+                if getattr(e_, "ferm_src", None) and e_.src_bbox:
+                    fx_ = e_.src_bbox[0] + e_.src_bbox[2] / 2.0 + e_.ferm_src[0]
+                    fy_ = e_.src_bbox[1] + e_.src_bbox[3] / 2.0 + e_.ferm_src[1]
+                    _cov.append((fx_ - 1.6 * il, fy_ - 1.0 * il, fx_ + 1.6 * il, fy_ + 1.0 * il))
+        _chb = [c_ for c_ in _chb if c_[0] and c_[0][0] in "ABCDEFG"]
+        _wd, _cd, _sy = _co.find_words(_gw, score, _sg, _od.find_tesseract(), _cov, _chb)
+        if _cd:
+            _rest, _nc = attach_pdf_chords(score, _cd, _sg, il)
+            if _nc:
+                notes.append(f"그림에서 빠진 코드 이름 {_nc}개를 더 읽었습니다: " + ", ".join(c_["text"] for c_ in _cd[:8]))
+        if _wd:
+            header_items += [dict(w_) for w_ in _wd]
+            notes.append("그림 글자 지시어를 읽었습니다: " + ", ".join(w_["text"] for w_ in _wd[:8]))
+        _nav = _co.attach_nav(score, header_items, _sg, il)
+        for s_ in _sy:
+            ms_ = [m_ for m_ in score.measures if m_.system == s_["line"] and getattr(m_, "_src_bounds", None)]
+            m_ = next((q_ for q_ in ms_ if q_._src_bounds[0] - 1.5 * il <= s_["x"] < q_._src_bounds[1] - 1.5 * il), None) \
+                or (ms_[0] if ms_ else None)
+            # 글자('To Coda'·'Coda') 옆의 그림은 같은 뜻 — 기호는 그리되 이동 뜻은 글자를 따른다
+            if m_ is not None and not any(n_["kind"] == s_["kind"] and not n_.get("text_drawn")
+                                          and abs(n_["x"] - s_["x"]) < 2 * il for n_ in (getattr(m_, "nav", None) or [])):
+                near_to = (s_["kind"] == "coda" and any(k_ == "to_coda" and abs(n_ - m_.number) <= 1 for n_, k_ in _nav)) \
+                    or (s_["kind"] == "segno" and any(k_.startswith("ds") and abs(n_ - m_.number) <= 1 for n_, k_ in _nav))
+                m_.nav = list(getattr(m_, "nav", None) or []) + [
+                    {"kind": s_["kind"], "x": s_["x"], "y": s_["y"], "h": s_["h"], "symbol_only": near_to}]
+                _nav.append((m_.number, s_["kind"]))
+        if _nav:
+            notes.append("이동 기호를 마디에 등록했습니다(재생 순서·MusicXML에 쓰임): "
+                         + ", ".join(f"{n_}마디 {_co.NAV_TEXT.get(k_, k_)}" for n_, k_ in _nav[:8]))
+        ik.mark_text_blobs(getattr(score, "ink_blobs", None) or [], _wd + _cd, None) if (_wd or _cd) else None
     except Exception:
         import traceback
         traceback.print_exc()
