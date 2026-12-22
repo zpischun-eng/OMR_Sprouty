@@ -734,6 +734,14 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
         if key in seen_f:
             continue
         seen_f.add(key)
+        # [v9.20] 원본에서 잰 자리가 있으면(화음은 그 화음의 어느 음이든) 거기에 그대로 그린다
+        src_ = next(((gg, gg.element.ferm_src) for gg in layout.glyphs
+                     if getattr(gg.element, "ferm_src", None) and gg.measure is g.measure
+                     and (gg is g or (cg != -1 and getattr(gg.element, "chord_group", -1) == cg))), None)
+        if src_ is not None:
+            gg, (dx_, dy_, ab_) = src_
+            _smufl_center(d, "\uE4C0" if ab_ else "\uE4C1", X(gg.x) + dx_ * F, Y(gg.y) + dy_ * F, ss)
+            continue
         sysL = _sys_of(layout, g)
         mem = [gg for gg in layout.glyphs if cg != -1 and gg.measure is g.measure
                and getattr(gg.element, "chord_group", -1) == cg] or [g]

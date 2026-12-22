@@ -2866,6 +2866,43 @@ def detect_system_time_signatures(score, gray, staff_groups):
     return out
 
 
+def reconcile_barlines(score, barlines):
+    """[v9.20] 박자표 '12'의 '1' 같은 세로획을 마디선으로 읽으면 그 줄의 마디선 수가 마디 수보다 많아져, 줄 전체의
+    마디선이 기본 자리로 밀려 그려졌다(첫사랑 마지막 줄). 모든 마디의 끝과 짝이 맞는 마디선만 남기고, 그 가짜 마디선에서
+    시작하던 마디의 왼쪽 끝을 앞 마디 끝으로 당긴다. 반환: 뺀 마디선 수."""
+    if not isinstance(barlines, dict):
+        return 0
+    n = 0
+    by_sys = {}
+    for m in score.measures:
+        by_sys.setdefault(m.system, []).append(m)
+    for line, xs in list(barlines.items()):
+        ms = sorted(by_sys.get(line, []), key=lambda q: q.number)
+        if not xs or len(xs) <= len(ms) or not ms:
+            continue
+        ends = [getattr(m, "_src_bounds", None) for m in ms]
+        if any(b is None or b[1] > 1e8 for b in ends):
+            continue
+        keep = []
+        for b in ends:
+            x = min(xs, key=lambda v: abs(v - b[1]))
+            if abs(x - b[1]) > 4:
+                keep = None
+                break
+            keep.append(x)
+        if not keep or len(set(keep)) != len(ms):
+            continue
+        extra = [x for x in xs if x not in keep and x > keep[0]]
+        if len(xs) - len(keep) != len(extra):
+            continue                                       # 줄 머리 마디선은 그대로 둔다
+        for a, b in zip(ms, ms[1:]):
+            if any(abs(b._src_bounds[0] - x) <= 4 for x in extra):
+                b._src_bounds = (a._src_bounds[1],) + tuple(b._src_bounds[1:])
+        barlines[line] = keep
+        n += len(extra)
+    return n
+
+
 def detect_midline_time_signatures(score, gray, staff_groups):
     """[v8.20] 줄 가운데 마디 앞(마디선 바로 오른쪽 ~ 그 마디 첫 기호 왼쪽)에 찍힌 박자표를 원본에서 읽는다 —
     Audiveris가 줄 가운데 박자 바뀜(첫눈 오는 날 만나자 4마디 겹세로줄 뒤 6/4)을 놓치면 그 마디를 앞 박자로 보고
@@ -3049,7 +3086,7 @@ def recover_accidentals(score, gray, staff_groups, _dbg=None):
                     continue
                 if near_ and xa + bx >= x0 - 0.1 * il:      # 이 음 머리의 왼쪽 조각
                     continue
-                if bx == 0 and bw < 0.6 * il and bh < 1.6 * il:   # [v7.43] 창 왼쪽에 걸린 앞 음표 꼬리 끝(뭉게구름 14 ♮)
+                if bx == 0 and bw < 0.6 * il and bh < 2.1 * il:   # [v9.20: 1.6→2.1칸, 꼬리 끝에 ♯이 가려짐] [v7.43] 창 왼쪽에 걸린 앞 음표 꼬리 끝(뭉게구름 14 ♮)
                     continue
                 keep[lab == j] = 1
             yy, xx = np.nonzero(keep)
@@ -4748,6 +4785,274 @@ def refit_ok_measures(score, blobs, img_bgr, staff_groups, scale=1.0):
         m.unexplained_heads = saved_uh
         score.suggestions = saved_sugs
     return [f"꼬리를 다시 세어 길이를 고치고 빠진 음표·쉼표를 넣었습니다: {', '.join(str(n) for n in out)}마디"] if out else []
+
+
+def reread_measures(score, blobs, img_bgr, staff_groups, scale=1.0, _dbg=None):
+    """[v9.20] 마디 다시 읽기. 읽지 못한 머리가 남은 마디는, 빠진 음만큼 다른 음의 길이가 틀려 합이 우연히 맞기도 한다
+    (교과서 ac42540e 16마디: 16분·8분 다섯을 4분으로 읽어 4박, 뒤의 음 셋이 빠짐 / Reality 13·14·21마디: 셋잇단 3을 놓쳐
+    4.0박이 되고 마지막 8분음표가 빠짐). refit_ok_measures는 꼬리만 늘려 보아 이런 마디를 풀지 못했다.
+    남은 머리를 모두 넣고, 음마다 길이(꼬리·빔 줄 수·점)와 셋잇단(원본의 숫자 3)을 처음부터 원본에서 다시 재어
+    합이 박자와 정확히 맞을 때만 바꾼다. 원본이 박자보다 길게 인쇄된 마디(성가 469번 1·3마디)는 이미 읽힌 음의 길이가
+    모두 원본과 같을 때 빠진 음을 원본대로 넣는다. 한 성부·화음 없는 보표에서만. 반환: 알림 문구."""
+    from . import brush
+    from score import editing as ed
+    gray = _gray(img_bgr, scale)
+    H, W = gray.shape[:2]
+    good = ("ok", "anacrusis", "time_change")
+    heads = {}
+    for b in blobs or []:
+        if b.get("kind") == "head" and b.get("measure") is not None and not b.get("small"):
+            heads.setdefault(b["measure"], []).append(b)
+    # 빠진 머리가 없어도 박이 틀린 마디는 같은 방법으로 다시 읽어 본다(Reality 5마디 점16분, 18마디 놓친 꼬리+셋잇단)
+    for m in score.measures:
+        if (ed.validate(score).get(m.number) or ("ok",))[0] in ("over", "under"):
+            heads.setdefault(m.number, [])
+    done, longer = [], []
+
+    def ink_len(e, il):
+        """(길이, 점) — 원본에서 잰 값. 모르면 None."""
+        x0, y0, w, h = e.src_bbox
+        inner, _r = _head_ink(gray, (x0, y0, x0 + w, y0 + h))
+        st_ = getattr(e, "src_stem", None)
+        if not st_:
+            return None
+        if inner < 0.75 and e.duration_base in (1, 2):
+            base = e.duration_base
+        else:
+            lv = _beam_at_stem(gray, e, il)
+            if lv:
+                base = {1: 8, 2: 16}.get(lv, 32)
+            else:
+                base = _flag_base(gray, e, il)
+        cy = y0 + h / 2.0
+        xa, xb = int(x0 + w + 0.05 * il), int(min(W, x0 + w + 1.7 * il))
+        ya, yb = int(max(0, cy - 0.95 * il)), int(min(H, cy + 0.6 * il))
+        reg = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
+        n, _l, st, _c = _ccs(reg, 8)
+        dots = sum(1 for j in range(1, n)
+                   if 0.22 * il <= st[j][2] <= 0.6 * il and 0.22 * il <= st[j][3] <= 0.6 * il
+                   and abs(st[j][2] - st[j][3]) <= 0.15 * il and st[j][4] >= 0.6 * st[j][2] * st[j][3]
+                   and st[j][0] > 0 and st[j][1] > 0
+                   and st[j][0] + st[j][2] < reg.shape[1] and st[j][1] + st[j][3] < reg.shape[0])
+        return base, dots
+
+    def find_stem(box, il):
+        """머리 상자에 붙은 기둥 (x, 위 y, 아래 y) — 오른쪽 위로 또는 왼쪽 아래로 1.8칸 넘게 이어진 세로 잉크."""
+        x0, y0, w, h = box
+        cy = int(y0 + h / 2.0)
+        best = None
+        for up, xa, xb in ((True, x0 + w - 0.35 * il, x0 + w + 0.2 * il), (False, x0 - 0.2 * il, x0 + 0.35 * il)):
+            for x in range(int(xa), int(xb) + 1):
+                if not 0 <= x < W:
+                    continue
+                y, miss, end = cy, 0, cy
+                while 0 <= y < H and miss <= 2:
+                    if gray[y, x] < 140:
+                        end, miss = y, 0
+                    else:
+                        miss += 1
+                    y += -1 if up else 1
+                L = abs(end - cy)
+                if L >= 1.8 * il and (best is None or L > best[0]):
+                    best = (L, (x, end, cy) if up else (x, cy, end))
+        return best[1] if best else None
+
+    def new_note(hb, m, sn, ys, il):
+        from score.model import Element, _alter_map
+        x0, y0, x1, y1 = hb["box"]
+        offs = sorted(o.octave * 7 + _STEP.index(o.step) - (ys[4] - (o.src_bbox[1] + o.src_bbox[3] / 2.0)) / (il / 2.0)
+                      for q in score.measures if q.system == m.system for o in q.elements
+                      if o.kind == "note" and o.src_bbox and o.staff_no == sn)
+        if len(offs) < 4:
+            return None
+        pos = (ys[4] - (y0 + y1) / 2.0) / (il / 2.0)
+        dia = int(round(pos)) + int(round(offs[len(offs) // 2]))
+        step, octave = _STEP[dia % 7], dia // 7
+        return Element(kind="note", duration_base=2 if hb.get("hollow") else 4, dotted=False, step=step, octave=octave,
+                       alter=_alter_map(score.key_at(m.number)).get(step, 0),
+                       src_bbox=(int(x0), int(y0), int(x1 - x0), int(y1 - y0)), src_x=int(x0), staff_no=sn, synthetic=True)
+
+    for num in sorted(heads):
+        m = next((q for q in score.measures if q.number == num), None)
+        if m is None or getattr(m, "free_meter", False) or not getattr(score, "time_sig_known", True):
+            continue
+        grp = (staff_groups or {}).get(m.system) or []
+        sns = {b.get("staff_no", 1) for b in heads[num]} or {e.staff_no for e in m.elements}
+        if len(sns) != 1:
+            continue
+        sn = sns.pop()
+        if sn - 1 >= len(grp):
+            continue
+        ys = grp[sn - 1]
+        il = (ys[4] - ys[0]) / 4.0
+        mine = [e for e in m.elements if e.staff_no == sn and not e.is_grace]
+        if not mine or any(getattr(e, "chord_group", -1) not in (-1, None) or not e.src_bbox for e in mine) \
+                or len({e.voice_no for e in mine}) != 1:
+            continue
+        xs = sorted([e.src_bbox[0] + e.src_bbox[2] / 2.0 for e in mine if e.kind == "note"]
+                    + [(b["box"][0] + b["box"][2]) / 2.0 for b in heads[num]])
+        if any(b_ - a_ < 0.9 * il for a_, b_ in zip(xs, xs[1:])):
+            continue                                       # 겹친 머리(화음·다른 성부)
+        st0 = ed.validate(score).get(num) or ("",)
+        saved_el = list(m.elements)
+        saved = [(e, e.duration_base, e.dotted, e.double_dot, e.in_triplet, e.tup_actual, e.tup_normal, e.voice_no)
+                 for e in m.elements]
+        saved_uh = dict(getattr(m, "unexplained_heads", None) or {})
+        saved_sg = list(score.suggestions or [])
+        added = []
+        tsx = getattr(m, "ts_src_x", None)                 # 박자표 숫자(9 등)를 음표 머리로 읽은 것은 뺀다(첫사랑 25마디)
+        fake = [e for e in mine if tsx is not None and e.kind == "note"
+                and abs(e.src_bbox[0] + e.src_bbox[2] / 2.0 - tsx) < 0.9 * il]
+        if fake:
+            mine = [e for e in mine if e not in fake]
+            m.elements[:] = [e for e in m.elements if not any(e is q for q in fake)]
+            if not mine:
+                m.elements[:] = saved_el
+                continue
+        for hb in sorted(heads[num], key=lambda q: q["box"][0]):
+            hb["_refit"] = True
+            have = [q for q in (score.suggestions or []) if q.get("blob") is hb and q.get("kind") != "grace"]
+            try:
+                qs = have or [q for q in make_suggestions(score, [hb], img_bgr, staff_groups, scale)
+                              if q.get("kind") != "grace"]
+            except Exception:
+                qs = []
+            hb.pop("_refit", None)
+            if not qs or qs[0].get("chord_with") is not None:
+                el = new_note(hb, m, sn, ys, il)           # 제안은 지금 (틀린) 박자를 믿고 자리를 정해 못 만들 때가 있다
+                qs = [{"element": el}] if el is not None else []
+            for q in qs[:1]:
+                el = q["element"]
+                el.suggested = False
+                el.voice_no, el.chord_group = mine[0].voice_no, -1
+                if not getattr(el, "src_stem", None) and el.src_bbox:
+                    el.src_stem = find_stem(el.src_bbox, il)
+                m.elements.append(el)
+                added.append((el, q))
+
+        def undo():
+            m.elements[:] = saved_el
+            for e, d, dt, dd, tr, ta, tn, v in saved:
+                e.duration_base, e.dotted, e.double_dot, e.in_triplet = d, dt, dd, tr
+                e.tup_actual, e.tup_normal, e.voice_no = ta, tn, v
+            m.unexplained_heads = saved_uh
+            score.suggestions = saved_sg
+        if len(added) != len(heads[num]):
+            if _dbg is not None:
+                _dbg.append((num, "add", len(added), len(heads[num])))
+            undo()
+            for el, _q in added:
+                el.suggested = True
+            continue
+        seq = sorted(mine + [el for el, _q in added], key=lambda e: e.src_bbox[0])
+        lens, bad = {}, False
+        for e in seq:
+            if e.kind != "note":
+                continue
+            if not getattr(e, "src_stem", None) and e.duration_base != 1:
+                e.src_stem = find_stem(e.src_bbox, il)     # 앞 단계가 기둥 정보 없이 되살린 음
+            v = ink_len(e, il)
+            if v is None or v[0] is None or v[1] > 2:
+                bad = True
+                break
+            lens[id(e)] = v
+        if _dbg is not None:
+            _dbg.append((num, st0[0], bad, [(e.kind, e.duration_base, e.dotted, lens.get(id(e))) for e in seq]))
+        if bad:
+            undo()
+            for el, _q in added:
+                el.suggested = True
+            continue
+        same = all(lens[id(e)] == (e.duration_base, 2 if e.double_dot else 1 if e.dotted else 0)
+                   for e in mine if e.kind == "note")
+        had_trip = any(e.in_triplet for e in mine)
+        for e in seq:
+            if e.kind == "note":
+                e.duration_base = lens[id(e)][0]
+                e.dotted, e.double_dot = lens[id(e)][1] >= 1, lens[id(e)][1] == 2
+            e.in_triplet = False
+        cap = ed._capacity_of(score, m)
+
+        def total():
+            return sum(e.quarter_length() for e in seq)
+        ok = abs(total() - cap) < 1e-6
+        if not ok and seq[-1].kind == "note" and seq[-1].dotted and m.end_barline in ("repeat_end", "repeat_both"):
+            seq[-1].dotted = seq[-1].double_dot = False      # 끝 음 옆 도돌이표 점을 점음표로 본 것
+            ok = abs(total() - cap) < 1e-6
+            if not ok and total() < cap:
+                seq[-1].dotted = True
+        if not ok and total() > cap:
+            # 원본의 숫자 3 아래 이웃한 음들을 셋잇단으로
+            hits = []
+            for ya, yb in ((ys[0] - 4.5 * il, ys[0] - 0.1 * il), (ys[4] + 0.1 * il, ys[4] + 4.5 * il)):
+                ya, yb = int(max(0, ya)), int(min(H, yb))
+                for i in range(len(seq)):
+                    for k in (2, 3, 4):
+                        run = seq[i:i + k]
+                        if len(run) < k or any(e.dotted for e in run):
+                            continue
+                        T = sum(e.quarter_length() for e in run)
+                        if T not in (0.75, 1.5, 3.0) or max(e.duration_base for e in run) < 4:
+                            continue
+                        xa = int(max(0, run[0].src_bbox[0] - 0.3 * il))
+                        xb = int(min(W, run[-1].src_bbox[0] + run[-1].src_bbox[2] + 0.8 * il))
+                        tp = brush.find_tuplet3(gray[ya:yb, xa:xb] < 140, il) if yb - ya > il else None
+                        if tp is None or tp[0] < 0.75:
+                            continue
+                        off = abs(tp[1] - (xb - xa) / 2.0) / float(xb - xa)
+                        if off <= 0.2:
+                            hits.append((off, i, i + k, T, (round((xa + tp[1]) / il), ya)))
+            hits.sort(key=lambda t: t[0])
+            used, digits = set(), set()
+            for off, i, j, T, dg in hits:
+                if total() - cap < 1e-6:
+                    break
+                if used & set(range(i, j)) or any(abs(dg[0] - q[0]) <= 1 and dg[1] == q[1] for q in digits):
+                    continue
+                if T / 3.0 > total() - cap + 1e-6:
+                    continue
+                used |= set(range(i, j))
+                digits.add(dg)
+                for e in seq[i:j]:
+                    e.in_triplet, e.tup_actual, e.tup_normal = True, 3, 2
+            ok = abs(total() - cap) < 1e-6
+        if not ok and total() < cap:
+            for _k in range(3):                            # 길이를 바로잡으니 모자라면 빠진 쉼표도 찾는다
+                n0 = len(m.elements)
+                try:
+                    recover_rests(score, gray, staff_groups, only=num)
+                except Exception:
+                    break
+                if len(m.elements) == n0:
+                    break
+            seq = sorted((e for e in m.elements if e.staff_no == sn and not e.is_grace), key=lambda e: e.src_x or 0)
+            ok = abs(total() - cap) < 1e-6
+        if ok:
+            ok = (ed.validate(score).get(num) or ("",))[0] in good
+        long_print = False
+        if not ok and added and st0[0] == "over" and same and not had_trip and not any(e.in_triplet for e in seq):
+            ok = long_print = True                         # 원본이 박자보다 길게 인쇄됨 — 원본대로
+        if not ok:
+            undo()
+            for el, _q in added:
+                el.suggested = True
+            continue
+        for el, q in added:
+            el.auto_added = True
+            if q in (score.suggestions or []):
+                score.suggestions.remove(q)
+        for hb in heads[num]:
+            hb["kind"] = "done"
+        m.unexplained_heads = {}
+        (longer if long_print else done).append(num)
+    out = []
+    if done:
+        out.append("빠진 머리가 있던 마디의 길이·셋잇단을 원본에서 처음부터 다시 읽었습니다: "
+                   + ", ".join(str(n) for n in done) + "마디")
+    if longer:
+        out.append("원본이 박자보다 길게 인쇄된 마디에 빠진 음을 원본대로 넣었습니다: "
+                   + ", ".join(str(n) for n in longer) + "마디")
+    return out
 
 
 def refit_after_accept(score, m, gray, staff_groups):
@@ -8706,10 +9011,15 @@ def recover_fermatas(score, gray, staff_groups, _dbg=None):
                     if not near:
                         continue
                     e = min(near, key=lambda q: abs(q.src_bbox[0] + q.src_bbox[2] / 2.0 - cx))
-                    if any(getattr(q, "fermata", False) for q in near):
-                        continue
-                    e.fermata = True
-                    done += 1
+                    have_f = [q for q in near if getattr(q, "fermata", False)]
+                    if have_f:
+                        e = have_f[0]
+                    else:
+                        e.fermata = True
+                        done += 1
+                    # [v9.20] 원본에서 잰 자리(머리 가운데 기준)·방향 — 기둥이 아래인 음의 늘임표를 오선 아래에 거꾸로 그렸다
+                    e.ferm_src = (float(cx - (e.src_bbox[0] + e.src_bbox[2] / 2.0)),
+                                  float(ya + (y0 + y1) / 2.0 - (e.src_bbox[1] + e.src_bbox[3] / 2.0)), bool(above))
     return [f"Audiveris가 놓친 늘임표 {done}개를 원본에서 찾아 넣었습니다"] if done else []
 
 

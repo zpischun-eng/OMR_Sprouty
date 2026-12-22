@@ -175,6 +175,10 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     # [v7.92] 줄 머리마다 찍힌 박자표를 원본에서 읽어, Audiveris가 놓친 곡 머리·곡 가운데 박자표(12/8 등)를 넣는다
     try:
         from omr_bridge import ink_check as _ik
+        try:
+            _ik.reconcile_barlines(score, ctx.get("barlines"))            # [v9.20] '12'의 '1'을 읽은 가짜 마디선
+        except Exception:
+            pass
         _dets = _ik.detect_system_time_signatures(score, _ik._gray(img, ctx.get("_upscale_factor") or 1.0),
                                                   ctx.get("staff_groups") or {})
         try:
@@ -510,6 +514,11 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             import traceback
             traceback.print_exc()
         try:
+            try:
+                notes += ik.reread_measures(score, blobs, img, groups, up)  # [v9.20] 빠진 머리가 남은 마디 처음부터 다시
+            except Exception:
+                import traceback
+                traceback.print_exc()
             notes += ik.refit_ok_measures(score, blobs, img, groups, up)    # [v7.00] 우연히 맞은 마디의 꼬리·빠진 음
             notes += ik.recount_flags_ok(score, ik._gray(img, up), groups)  # [v7.00] 우연히 맞은 마디의 꼬리 수
         except Exception:
@@ -557,6 +566,13 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         score.suggestions = [q for q in score.suggestions if not _taken(q)]
         try:
             notes += ik.complete_triplets_from_suggestions(score, ik._gray(img, up), groups)   # [v8.20]
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        # [v9.20] 뒤에서 되살린 음의 임시표 — 첫 검사 때는 그 음이 없었다(교과서 72f28ed5 19·27마디 파♯)
+        try:
+            notes += ik.recover_accidentals(score, ik._gray(img, up), groups)
+            notes += ik.recover_fermatas(score, ik._gray(img, up), groups)
         except Exception:
             import traceback
             traceback.print_exc()
