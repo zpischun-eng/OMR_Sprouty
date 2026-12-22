@@ -40,7 +40,7 @@ def _ccs(img, conn=8, *a, **k):
 
 
 EXTS = (".pdf", ".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff")
-VERIFY_VERSION = "7"                    # 비교 방법이 바뀌면 올린다(예전 items 결과를 다시 계산)
+VERIFY_VERSION = "8"                    # 비교 방법이 바뀌면 올린다(예전 items 결과를 다시 계산)
 GOOD = ("ok", "anacrusis", "time_change")
 
 # 유형(내부 키) → 보고서 문구
@@ -318,6 +318,7 @@ def load_pages(path, progress=None, timeout_sec=900, ai_targets=None, ai_log=Non
                                                 staff_groups=st.staff_groups, staff_left_by_line=st.staff_left,
                                                 staff_clefs=st.staff_clefs, staff_parts=st.staff_parts)
             lay.header_items = st.header_items
+            st.score._omr_file = str(job.omr)
             pages = []
             for i, p in enumerate(st.pages):
                 w, h = st.page_sizes[i]
@@ -353,6 +354,7 @@ def load_pages(path, progress=None, timeout_sec=900, ai_targets=None, ai_log=Non
                                         staff_left_by_line=pm.staff_left, staff_clefs=pm.staff_clefs,
                                         staff_parts=pm.staff_parts)
     lay.header_items = pm.header_items
+    pm.score._omr_file = str(doc.ctx.get("_omr_path") or "")
     lay.no_measure_numbers = True
     oh, ow = doc.stacked_bgr.shape[:2]
     img, lm = sr.render(lay, ow, oh, F=1, return_margin=True)
@@ -1062,6 +1064,7 @@ def verify_file(path, out_dir, rel_name, progress=None, crops_per_file=10, timeo
             item["song_codes"] = _mr.song_level_codes(det, len(v))
         except Exception:
             item["bad_detail"] = []
+        item["omr_file"] = getattr(score, "_omr_file", "") or ""      # [v9.61] 보내기용 zip에 담을 Audiveris 인식 파일
         item["pages"] = len(pages)
         (out_dir / "pages").mkdir(parents=True, exist_ok=True)
         (out_dir / "crops").mkdir(parents=True, exist_ok=True)
@@ -1618,4 +1621,22 @@ def make_send_zip(out_dir, items, summary, per_type=70, per_file=2, max_mb=14):
                           "measure": b["measure"], "type": b["type"], "miss": b["miss"], "extra": b["extra"],
                           "ident": b.get("ident") or "", "ident_name": IDENT_NAMES.get(b.get("ident") or "", "")})
         z.writestr("crops_index.json", json.dumps(index, ensure_ascii=False, indent=1))
+        # [v9.61] 틀린 마디·확인할 마디가 있는 곡의 Audiveris 인식 파일(.omr). PC에 따라 다르게 읽혀 다른 곳에서 재현되지 않는
+        # 오류(첫사랑 25마디·10월의 어느 멋진 날에 25마디)를 그 PC의 인식 그대로 살펴보기 위해서다. 틀린 곡부터 12MB까지.
+        left, oidx = 12 * 1024 * 1024, []
+        need = [it for it in items if it["status"] == "ok" and (it.get("bad_measures") or it.get("suspect_measures"))]
+        for it in sorted(need, key=lambda q: (-len(q.get("bad_measures") or []), -len(q["blobs"]))):
+            fp = Path(it.get("omr_file") or "")
+            try:
+                if not it.get("omr_file") or not fp.is_file() or fp.stat().st_size > left:
+                    continue
+                for src in (fp, fp.with_suffix(".mxl")):
+                    if src.is_file():
+                        z.write(src, f"omr/{it['id']}{src.suffix}", compress_type=zipfile.ZIP_STORED)
+                        left -= src.stat().st_size
+                oidx.append({"omr": f"omr/{it['id']}.omr", "file": it["file"], "bad": it.get("bad_measures"),
+                             "suspect": it.get("suspect_measures"), "notes": it.get("notes"), "detail": it.get("bad_detail")})
+            except OSError:
+                continue
+        z.writestr("omr_index.json", json.dumps(oidx, ensure_ascii=False, indent=1, default=str))
     return zp
