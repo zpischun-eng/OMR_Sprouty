@@ -855,7 +855,7 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
             txt = _chd.display(h)
             if h.get("x") is not None and h.get("y") is not None:
                 layout.marks.append({"kind": "chord", "text": txt, "x": h["x"] * sx, "y": h["y"] * sy,
-                                     "orig": True, "el": id(g.element)})
+                                     "w": h["bw"] * sx if h.get("bw") else None, "orig": True, "el": id(g.element)})
             else:
                 st_tops = sorted(tops.get(g.measure.system, []))
                 k = (getattr(g.element, "staff_no", 1) or 1) - 1

@@ -209,6 +209,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     try:                                                   # [v9.41] 음자리표가 찍히지 않은 악보(성가 292번)와 그 조표
         from omr_bridge import ink_check as _ik
         _gq = _ik._gray(img, ctx.get("_upscale_factor") or 1.0)
+        _ik.drop_tall_rests(score, ctx.get("staff_groups") or {})                        # [v9.50]
         notes += _ik.demote_key_to_accidental(score, ctx.get("staff_groups") or {})      # [v9.42]
         notes += _ik.shift_key_change_to_line_head(score, _gq, ctx.get("staff_groups") or {})    # [v9.44]
         notes += _ik.drop_backfilled_key(score, _gq, ctx.get("staff_groups") or {})      # [v9.43]
@@ -251,6 +252,24 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         pv = (rec_.get("time_printed") or {}).get(m_.number)
         if pv is not None and not (pdf_ts and getattr(m_, "ts_printed", None)):
             m_.ts_printed = (pv[0], pv[1], syms_.get(m_.number))
+    # [v9.50] Audiveris가 줄 가운데 박자표를 잘못 읽은 것(첫사랑 25마디: 9/8 → 3/8, PC에 따라 다르게 읽힌다) —
+    # 원본 모양으로 읽은 값이 다르고, 읽힌 음이 Audiveris 값은 넘치고 원본 값 안에는 들 때만 바꾼다
+    try:
+        for m_ in score.measures:
+            d_ = (_mids or {}).get(m_.number)
+            if not d_ or not m_.time_sig_change or tuple(m_.time_sig_change[:2]) == (int(d_[0]), int(d_[1])):
+                continue
+            new_, old_ = 4.0 * d_[0] / d_[1], 4.0 * m_.time_sig_change[0] / m_.time_sig_change[1]
+            tot_ = max(m_.quarter_sum_by_voice(new_).values() or [0.0])
+            if old_ + 1e-6 < tot_ <= new_ + 1e-6 or (abs(tot_ - new_) < 1e-6 and abs(tot_ - old_) > 1e-6):
+                m_.time_sig_change = (int(d_[0]), int(d_[1]))
+                m_.ts_printed = (int(d_[0]), int(d_[1]), d_[2])
+                m_.target_capacity = None
+                if d_[3] is not None:
+                    m_.ts_src_x = float(d_[3])
+                notes.append(f"{m_.number}마디 박자표를 원본대로 {d_[0]}/{d_[1]}로 바로잡았습니다")
+    except NameError:
+        pass
     # [v9.41] 줄 가운데 찍힌 박자표가 '값이 같다'고 본 뒤에 앞쪽 박자 바뀜(3/4)이 들어오면 흐름이 어긋난다
     # (성가 035번: 12마디 3/4 → 14마디 C). 원본에서 읽은 마디만 다시 견줘 바뀜으로 넣는다.
     try:
@@ -559,6 +578,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                 import traceback
                 traceback.print_exc()
             try:
+                notes += ik.reread_with_rests(score, blobs, img, groups, up)     # [v9.50] 쉼표까지 빠진 마디
                 notes += ik.reread_voices(score, blobs, img, groups, up)    # [v9.30] 화음·두 성부·우연히 맞은 마디
             except Exception:
                 import traceback
@@ -845,6 +865,10 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     try:                                               # [v4.50] 꼬리 곡선 — 중간 단계(되돌리기 시험)가 되살린 것까지 마지막에
         from omr_bridge import ink_check as _ikf
         _ikf.drop_flag_arcs(score, ctx.get("staff_groups") or {})
+        _gf = _ikf._gray(img, ctx.get("_upscale_factor") or 1.0)
+        _ikf.drop_inkless_arcs(score, _gf, ctx.get("staff_groups") or {})             # [v9.50]
+        _ikf.mark_printed_rests(score, _gf)                                            # [v9.50]
+        _ikf.link_grace_beams(score, _gf, ctx.get("staff_groups") or {})              # [v9.50]
         _n_sa = _ikf.drop_staffline_arcs(score, _ikf._gray(img, ctx.get("_upscale_factor") or 1.0),
                                          ctx.get("staff_groups") or {})               # [v4.53]
         if _n_sa:
@@ -983,6 +1007,18 @@ def absorb_volta_numbers(score, text_items, staff_groups, il):
     num_re = _re.compile(r"^\s*(\d)\s*\.?(\s*,?\s*\d\s*\.?)*\s*$")
     ms = sorted(score.measures, key=lambda q: q.number)
     keep = []
+    if any(m.ending for m in ms):                          # [v9.50] '1.C'처럼 번호와 코드가 붙어 읽힌 것을 나눈다(성가 259번 9마디)
+        from score import chords as _chv
+        sp_ = []
+        for it in text_items:
+            q_ = _re.match(r"^\s*((?:\d\.\s*)+)([A-G]\S*)\s*$", it.get("text") or "")
+            if q_ and _chv.is_chord_text(q_.group(2)) and it.get("x0") is not None and it.get("x1") is not None:
+                n1, n2 = len(q_.group(1).strip()) * 0.42, 0.3 + 0.7 * len(q_.group(2))
+                cut = it["x0"] + (it["x1"] - it["x0"]) * n1 / (n1 + n2)
+                sp_ += [dict(it, text=q_.group(1).strip(), x1=cut), dict(it, text=q_.group(2), x0=cut)]
+            else:
+                sp_.append(it)
+        text_items = sp_
     for it in text_items:
         t = (it.get("text") or "")
         mt = num_re.match(t)

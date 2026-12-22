@@ -706,8 +706,8 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
         for e in els:
             counts[(e.staff_no, e.voice_no)] = counts.get((e.staff_no, e.voice_no), 0) + 1
         for e in els:
-            if e.kind != "rest" or counts[(e.staff_no, e.voice_no)] != 1:
-                continue
+            if e.kind != "rest" or counts[(e.staff_no, e.voice_no)] != 1 or getattr(e, "rest_in_print", False):
+                continue                                   # [v9.50] 원본에 또렷이 찍힌 쉼표는 유령이 아니다(오 내 사랑)
             others = [o for o in els if o.staff_no == e.staff_no and o.voice_no != e.voice_no
                       and o.kind == "note"]
             gg = ghost_by_el.get(id(e))
@@ -1105,7 +1105,11 @@ def _draw_mark(d, mk, X, Y, ss, F):
     kind = mk["kind"]
     if kind == "chord":                                 # [v3.00] 기타 코드
         anchor = "mm" if mk.get("orig") else "lm"
-        d.text((X(mk["x"]), Y(mk["y"])), mk["text"], font=_font_chord(ss * 1.55), fill=INK, anchor=anchor)
+        size_ = ss * 1.55
+        if mk.get("w") and mk.get("orig"):                # [v9.50] 원본 글자 너비에 맞춘다(기울어진 큰 글자는 30% 넓다)
+            w0_ = d.textlength(mk["text"], font=_font_chord(size_))
+            size_ *= min(1.3, max(0.9, mk["w"] * F / max(1.0, w0_)))
+        d.text((X(mk["x"]), Y(mk["y"])), mk["text"], font=_font_chord(size_), fill=INK, anchor=anchor)
         return
     if kind == "text":                                  # [v2.90] cresc. 같은 글자 셈여림(기울임 없는 명조)
         d.text((X(mk["x"]), Y(mk["y"])), mk["text"], font=_font_header(ss * 1.5), fill=INK, anchor="mm")
@@ -1931,7 +1935,7 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
     if beam_y is not None:                                 # 빔 그룹: 방향은 그룹이 결정
         xs = x + stem_rx if up else x - stem_rx
         d.line([xs, y_st, xs, beam_y], fill=INK, width=stem_w)
-        if getattr(e, "is_grace", False):
+        if getattr(e, "is_grace", False) and not getattr(e, "grace_plain", False):
             _draw_grace_slash(d, xs, y, up, ss)
     else:
         n = sl.beam_count(e.duration_base)
@@ -1952,7 +1956,7 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
             if st_ is not None:
                 tip = st_
         d.line([xs, y_st, xs, tip], fill=INK, width=stem_w)
-        if getattr(e, "is_grace", False):
+        if getattr(e, "is_grace", False) and not getattr(e, "grace_plain", False):
             _draw_grace_slash(d, xs, y, up, ss)
         if draw_flags:
             if use_font and n >= 1:
@@ -2194,6 +2198,8 @@ def _draw_group(d, gs, layout, F, ss, xoff=0):
     segs = sl.beam_segments(counts)
     thick = max(3, int(round(ss * 0.462)))        # [v2.32] 원본보다 얇아 보여 10% 더 굵게(0.42 → 0.462칸)
     gap = ss * 0.68
+    if all(getattr(g.element, "is_grace", False) for g in notes):          # [v9.50] 꾸밈음 빔은 작게
+        thick, gap = max(2, int(round(thick * 0.68))), gap * 0.7
     if src_line is not None:
         # [v9.30] 겹빔 줄 간격도 원본대로: 같은 기둥에 붙은 바깥 빔과 그다음 빔의 가운데 거리
         ds = []

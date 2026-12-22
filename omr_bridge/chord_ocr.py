@@ -421,7 +421,7 @@ def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=
                         best = (v, kind)
             # 세뇨는 진짜도 0.66~0.70(획이 가늘어 어긋남) — 가사 한글('월' 0.67)과 가르려고 키 2.4칸 이상만
             ds_ = any(-0.6 * il <= x0 - q[2] <= 1.2 * il and min(y1, q[3]) - max(y0, q[1]) > 0.4 * h for q in ds_boxes)
-            if (best[1] == "segno" and best[0] >= (0.52 if ds_ else 0.62) and h >= 2.4 * il and n >= 2) \
+            if (best[1] == "segno" and best[0] >= (0.52 if ds_ else 0.55 if n == 3 and h >= 2.6 * il else 0.62) and h >= 2.4 * il and n >= 2) \
                     or (best[1] == "coda" and best[0] >= 0.7):      # 셈여림 ff가 코다와 0.61
                 syms.append({"kind": best[1], "x": (x0 + x1) / 2.0, "y": (y0 + y1) / 2.0, "h": float(h), "line": line,
                              "score": round(float(best[0]), 2)})

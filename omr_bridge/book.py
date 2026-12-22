@@ -416,6 +416,10 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
     for m_ in sc.measures:                               # [v2.54] 볼타 원본 높이
         if getattr(m_, "ending_ys", None):
             m_.ending_ys = [y_ + dy for y_ in m_.ending_ys]
+        if getattr(m_, "ending_src", None):               # [v9.50] 볼타 번호·이동 기호·붙임표·가사 글자도 둘째 쪽부터 옮긴다
+            m_.ending_src = dict(m_.ending_src, y=m_.ending_src["y"] + dy)
+        if getattr(m_, "nav", None):
+            m_.nav = [dict(nv, y=nv["y"] + dy) if nv.get("y") is not None else nv for nv in m_.nav]
     for a in getattr(sc, "arcs", []):                    # [v2.30] 원본 곡선
         if getattr(a, "src_poly", None):
             a.src_poly = [(px, py + dy) for px, py in a.src_poly]
