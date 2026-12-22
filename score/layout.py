@@ -695,6 +695,8 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
             for gg, sysx, x_a, x_b, cv in (
                     (g1, s1, g1.x, s1.x_right - ss * 0.4, getattr(arc, "src_curve_a", None)),
                     (g2, s2, max(s2.x_left + ss * 1.0, g2.x - ss * 3.0), g2.x, getattr(arc, "src_curve_b", None))):
+                if gg is g1 and getattr(arc, "no_half_a", False):
+                    continue            # [v9.10] 원본에 앞 줄 끝 반쪽이 없다
                 if gg is g2 and getattr(arc, "no_half_b", False):
                     continue            # [v9.00] 원본에 다음 줄 머리 반쪽이 없다(줄 끝에서 끝나는 이음줄) — 그리지 않는다
                 if cv is not None and _pristine(gg.element):

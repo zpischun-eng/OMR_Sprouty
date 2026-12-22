@@ -572,6 +572,14 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         except Exception:
             import traceback
             traceback.print_exc()
+        try:
+            _nla = ik.drop_letter_arcs(score, groups)                                    # [v9.10] 코드 글자를 읽은 가짜 호
+            if _nla:
+                notes.append(f"코드 이름·가사 글자를 이음줄로 읽은 것 {_nla}개를 지웠습니다")
+            notes += ik.recover_arcs_ink(score, ik._gray(img, up), groups)              # [v9.10] 남은 호 모양 선에서 출발
+        except Exception:
+            import traceback
+            traceback.print_exc()
         rest = [q for q in score.suggestions if q.get("kind") != "grace"]
         if rest:
             notes.append(f"인식되지 않은 음표 {len(rest)}개를 찾아 주황색 '제안 음표'로 표시했습니다 — "
