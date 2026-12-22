@@ -5283,11 +5283,17 @@ def reread_measures(score, blobs, img_bgr, staff_groups, scale=1.0, _dbg=None):
                 continue
             if not getattr(e, "src_stem", None) and e.duration_base != 1:
                 e.src_stem = find_stem(e.src_bbox, il)     # 앞 단계가 기둥 정보 없이 되살린 음
-            v = ink_len(e, il)
+            if not getattr(e, "src_stem", None) and any(e is el for el, _q in added) and e.duration_base == 2:
+                e.duration_base = 1                        # [v9.43] 속 빈 머리에 기둥이 없으면 온음표(성가 420번 끝)
+            v = (1, 2 if e.double_dot else 1 if e.dotted else 0) if e.duration_base == 1 else ink_len(e, il)
             if v is None or v[0] is None or v[1] > 2:
                 bad = True
                 break
             lens[id(e)] = v
+        if not bad:                                        # [v9.43] 코드 글자에 가린 빔(성가 241번 16마디)
+            for k_, d_ in _paired_lengths(gray, seq, il).items():
+                if lens.get(k_, (0, 0))[0] in (4, 16) and d_ == 8:
+                    lens[k_] = (8, lens[k_][1])
         if _dbg is not None:
             _dbg.append((num, st0[0], bad, [(e.kind, e.duration_base, e.dotted, lens.get(id(e))) for e in seq]))
         if bad:
@@ -5362,7 +5368,15 @@ def reread_measures(score, blobs, img_bgr, staff_groups, scale=1.0, _dbg=None):
         if ok:
             ok = (ed.validate(score).get(num) or ("",))[0] in good
         long_print = False
-        if not ok and added and st0[0] == "over" and same and not had_trip and not any(e.in_triplet for e in seq):
+        # [v9.43] 넘친 만큼 Audiveris가 마디 끝 음들을 버려 '맞음'으로 보이는 마디(성가 076·319·420번: 원본이 5박·3박)
+        tail = st0[0] == "ok" and total() > cap and added and all(
+            el.src_bbox[0] > max(e.src_bbox[0] for e in mine) and lens[id(el)][1] == 0 for el, _q in added)
+        if tail:                                           # 새로 나뉜 빈 다음 마디의 음(음악사 14·15마디)은 넘친 음이 아니다
+            bd_ = getattr(m, "_src_bounds", None)
+            nx_ = next((q for q in score.measures if q.number == num + 1), None)
+            tail = not (nx_ is not None and not nx_.elements) and abs(total() / cap - round(total() / cap)) > 1e-6 and (
+                not bd_ or all(el.src_bbox[0] + el.src_bbox[2] / 2.0 < bd_[1] for el, _q in added))
+        if not ok and added and (st0[0] == "over" or tail) and same and not had_trip and not any(e.in_triplet for e in seq):
             ok = long_print = True                         # 원본이 박자보다 길게 인쇄됨 — 원본대로
         if not ok:
             undo()
@@ -5552,6 +5566,9 @@ def reread_voices(score, blobs, img_bgr, staff_groups, scale=1.0, _dbg=None):
                 if lens is None:
                     all_ok = False
                     break
+                if all(len(g) == 1 for g in seq):          # [v9.43] 코드 글자에 가린 빔(성가 303번 6마디)
+                    pl_ = _paired_lengths(gray, [g[0] for g in seq], il)
+                    lens = [(8, t[1]) if pl_.get(id(g[0])) == 8 and t[0] in (4, 16) else t for g, t in zip(seq, lens)]
 
                 def total():
                     return sum(g[0].quarter_length() for g in seq)
@@ -11916,6 +11933,115 @@ def recover_header_key(score, gray, staff_groups):
     return [f"음자리표가 없는 줄의 조표({'♯' if f > 0 else '♭'} {abs(f)}개)를 원본에서 읽어 음높이에 반영했습니다"]
 
 
+def drop_stem_tip_heads(score, staff_groups):
+    """[v9.43] 기둥 끝(머리 반대쪽)에 붙은 가짜 화음 음을 지운다 — 코드 글자와 빔이 겹친 덩어리를 머리로 읽은 것(성가 241번 16마디:
+    'Am'의 m과 빔). 화음이라도 기둥은 맨 끝 머리에서 2칸 넘게 더 뻗으므로, 0.8칸도 남지 않으면 머리가 아니다. 길이는 그대로다."""
+    out = []
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        by = {}
+        for e in m.elements:
+            if e.kind == "note" and not e.is_grace and e.src_bbox and getattr(e, "src_stem", None) \
+                    and getattr(e, "chord_group", -1) not in (-1, None) and e.staff_no - 1 < len(grp):
+                by.setdefault((e.staff_no, e.chord_group), []).append(e)
+        for (sn, _cg), g in by.items():
+            if len(g) < 2:
+                continue
+            il = (grp[sn - 1][4] - grp[sn - 1][0]) / 4.0
+            cy = lambda e: e.src_bbox[1] + e.src_bbox[3] / 2.0
+            top, bot = min(e.src_stem[1] for e in g), max(e.src_stem[2] for e in g)
+            hi, lo = min(g, key=cy), max(g, key=cy)
+            if cy(lo) - cy(hi) < 2.0 * il or max(abs(e.src_stem[0] - g[0].src_stem[0]) for e in g) > 0.3 * il:
+                continue
+            # 기둥이 두 머리 사이에만 있다 → 줄기 방향은 머리 옆면으로: 위 기둥이면 머리 오른쪽, 아래 기둥이면 왼쪽
+            sx = g[0].src_stem[0]
+            n_right = sum(1 for e in g if abs(e.src_bbox[0] + e.src_bbox[2] - sx) < abs(e.src_bbox[0] - sx))
+            if n_right == len(g) and cy(hi) - top < 0.8 * il:
+                bad = hi
+            elif n_right == 0 and bot - cy(lo) < 0.8 * il:
+                bad = lo
+            else:
+                continue
+            m.elements[:] = [e for e in m.elements if e is not bad]
+            rest = [e for e in g if e is not bad]
+            if len(rest) == 1:
+                rest[0].chord_group = -1
+            out.append(m.number)
+    return ["기둥 끝에 잘못 붙은 가짜 음(코드 글자와 빔이 겹친 것)을 지웠습니다: "
+            + ", ".join(f"{n}마디" for n in out)] if out else []
+
+
+def drop_backfilled_key(score, gray, staff_groups):
+    """[v9.43] 곡 가운데 줄부터 찍힌 조표를 Audiveris가 앞줄까지 거슬러 적용한 것을 되돌린다(성가 467번: 앞 두 줄은 조표 없는
+    가단조, 셋째 줄부터 ♯3개 — 앞줄의 도·파·솔이 모두 반음 올라가 나왔다). 첫 줄부터 이어지는 줄들에 음자리표는 읽혔는데 조표 자리가
+    없고, 음자리표와 첫 음(박자표) 사이에 임시표 모양도 없으며, 그다음 줄부터 조표가 읽힌 때만. 반환: 알림 문구 목록."""
+    from . import brush
+    from score.model import _alter_map
+    hx = getattr(score, "header_x", None) or {}
+    ms = sorted(score.measures, key=lambda q: q.number)
+    if gray is None or not ms or not score.fifths or ms[0].key_change is not None:
+        return []
+    H, W = gray.shape[:2]
+    lines, first = [], {}
+    for m in ms:
+        if m.system not in first:
+            first[m.system] = m
+            lines.append(m.system)
+    stop = None
+    for ln in lines:
+        m = first[ln]
+        d_ = hx.get(ln) or {}
+        if any(q.key_change is not None for q in ms if q.system == ln):
+            return []
+        if any(d.get("key") is not None for d in d_.values()):
+            stop = ln
+            break
+        grp = (staff_groups or {}).get(ln) or []
+        if not grp or not d_ or any(d.get("clef") is None for d in d_.values()):
+            return []
+        for sn, d in d_.items():
+            if sn - 1 >= len(grp):
+                return []
+            ys = grp[sn - 1]
+            il = (ys[4] - ys[0]) / 4.0
+            fx = [e.src_bbox[0] for e in m.elements if e.src_bbox and e.staff_no == sn]
+            if not fx:
+                return []
+            xa, xb = int(d["clef"] + 1.2 * il), int(min(fx) - 0.1 * il)
+            if d.get("time") is not None:
+                xb = int(min(xb, d["time"] - 0.8 * il))
+            ya, yb = int(max(0, ys[0] - 2.0 * il)), int(min(H, ys[4] + 1.0 * il))
+            if xb - xa < 0.5 * il:
+                continue
+            reg = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
+            wide = cv2.morphologyEx(reg, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(3, int(0.45 * il)), 1)))
+            thick = cv2.morphologyEx(reg, cv2.MORPH_OPEN, np.ones((max(2, int(0.28 * il)), 1), np.uint8))
+            n, _l, st, _c = _ccs(reg & ~(wide & ~thick & 1), 8)
+            for j in range(1, n):
+                bx, by, bw, bh = [int(v) for v in st[j][:4]]
+                if bh >= 1.7 * il and 0.5 * il <= bw <= 1.6 * il and xb - xa >= 0.9 * il:
+                    sc = brush.match_templates(reg[by:by + bh, bx:bx + bw].astype(bool), il)
+                    if max(sc.get(k, 0.0) for k in ("sharp", "flat", "natural")) >= 0.6:
+                        return []                          # 조표가 있는데 자리만 못 읽었다
+    if stop is None or stop == lines[0]:
+        return []
+    f = score.fifths
+    m1 = first[stop]
+    score.fifths, m1.key_change = 0, f
+    steps = {k for k, v in _alter_map(f).items() if v}
+    for m in ms:
+        if m.number >= m1.number:
+            break
+        seen = {}
+        for e in sorted((q for q in m.elements if q.kind == "note"), key=lambda q: q.src_x):
+            k = (e.staff_no, e.step, e.octave)
+            if e.accidental:
+                seen[k] = e.alter
+            elif e.step in steps:
+                e.alter = seen.get(k, 0)
+    return [f"1~{m1.number - 1}마디에는 조표가 찍혀 있지 않아 {m1.number}마디부터 적용했습니다({'♯' if f > 0 else '♭'} {abs(f)}개)"]
+
+
 def demote_key_to_accidental(score, staff_groups):
     """[v9.42] 줄 첫 음의 임시표를 Audiveris가 조표로 읽은 것을 되돌린다(성가 305번 12마디 시♭ → 앞 두 줄까지 ♭1 조표가 되어
     시가 모두 시♭으로 나오고 박자표가 밀렸다). 조표 하나짜리 구간에서, 조표 잉크가 있는 줄이 딱 한 줄뿐이고 그 기호가
@@ -12010,7 +12136,7 @@ def fix_flags_under_text(score, gray, staff_groups):
     for m in score.measures:
         grp = (staff_groups or {}).get(m.system) or []
         for e in m.elements:
-            if e.kind != "note" or e.is_grace or e.duration_base < 8 or not e.src_bbox or not getattr(e, "src_stem", None) \
+            if e.kind != "note" or e.is_grace or e.duration_base < 4 or not e.src_bbox or not getattr(e, "src_stem", None) \
                     or e.staff_no - 1 >= len(grp) or getattr(e, "beam_group", -1) not in (-1, None):
                 continue
             ys = grp[e.staff_no - 1]
@@ -12022,7 +12148,7 @@ def fix_flags_under_text(score, gray, staff_groups):
             out_ = gray[int(max(0, a)):int(max(0, b)), int(max(0, sx - 0.6 * il)):int(sx + 1.2 * il)] < 140
             rows = out_.any(axis=1).sum() if out_.size else 0
             on_text = rows > 0.35 * il
-            if on_text:
+            if on_text or e.duration_base == 4:            # [v9.43] 꼬리를 놓쳐 4분으로 둔 음도(성가 476번 13마디)
                 todo.append((m, e, il, sx, tip, up))
             elif e.duration_base == 8 and _flag_strokes(gray, e, il) == 1:
                 c = crop(sx, tip, up, il)
@@ -12061,6 +12187,8 @@ def fix_flags_under_text(score, gray, staff_groups):
             base = 4
         else:
             base = None
+        if e.duration_base == 4 and (best[0] < 0.9 or e.dotted):
+            continue
         if base is not None and base != e.duration_base:
             per.setdefault(m.number, (m, []))[1].append((e, base))
     if not per:
@@ -12092,6 +12220,33 @@ def _beam_between_tips(gray, a, b, il):
         if _beam_line_ok(gray, a, b, il, da * il, db * il):
             return True
     return False
+
+
+def _pair_beam_levels(gray, a, b, il):
+    """[v9.43] 이웃한 두 음의 기둥 끝을 잇는 빔 줄 수(0 = 없음). 코드 글자가 겹쳐 한쪽 기둥 옆만 보면 헷갈리는 빔을 두 기둥 사이
+    전체로 센다."""
+    if not (getattr(a, "src_stem", None) and getattr(b, "src_stem", None) and a.src_bbox and b.src_bbox):
+        return 0
+    for da, db in [(0, 0)] + [p for k in range(1, 11) for p in ((0.2 * k, 0), (0, 0.2 * k))]:
+        if _beam_line_ok(gray, a, b, il, da * il, db * il):
+            lv = 1
+            while lv < 3 and any(_beam_line_ok(gray, a, b, il, (da + s * lv) * il, (db + s * lv) * il) for s in (0.7, 0.8, 0.9)):
+                lv += 1
+            return lv
+    return 0
+
+
+def _paired_lengths(gray, seq, il):
+    """[v9.43] 차례로 놓인 음(4분보다 짧을 수 있는 음)에서 빔으로 이어진 짝을 찾아 {id(음): 길이}."""
+    out = {}
+    for a, b in zip(seq, seq[1:]):
+        if a.kind != "note" or b.kind != "note" or a.duration_base < 4 or b.duration_base < 4:
+            continue
+        lv = _pair_beam_levels(gray, a, b, il)
+        if lv:
+            for e in (a, b):
+                out[id(e)] = max(out.get(id(e), 0), 4 * 2 ** lv)
+    return out
 
 
 def _beam_line_ok(gray, a, b, il, da, db):
@@ -12132,6 +12287,60 @@ def _beam_line_ok(gray, a, b, il, da, db):
     return miss == 0 and clean >= 0.7 * n
 
 
+def _snap_tips_to_beam(gray, a, b, il):
+    """[v9.43] 두 기둥 끝을 원본 빔의 바깥 가장자리에 맞춘다 — 되살린 음·글자가 겹친 음은 기둥 끝을 0.3칸쯤 어긋나게 재어
+    빔이 원본보다 안쪽에 그려졌다. 글자가 겹치지 않은 열(굵기 0.28~0.75칸)로 직선을 맞춘다."""
+    H, W = gray.shape[:2]
+    up = (a.src_bbox[1] + a.src_bbox[3] / 2.0) > (a.src_stem[1] + a.src_stem[2]) / 2.0
+    i = 1 if up else 2
+    xa, xb, ta, tb = a.src_stem[0], b.src_stem[0], a.src_stem[i], b.src_stem[i]
+    px, py = [], []
+    for f in np.linspace(0.08, 0.92, 21):
+        x = int(round(xa + (xb - xa) * f))
+        yc = ta + (tb - ta) * f + (0.4 if up else -0.4) * il
+        y0, y1 = int(max(0, yc - 1.3 * il)), int(min(H, yc + 1.3 * il))
+        if not 1 <= x < W - 1 or y1 - y0 < 5:
+            return
+        col = (gray[y0:y1, x - 1:x + 2] < 140).all(axis=1)
+        runs, st = [], None
+        for k, v in enumerate(list(col) + [False]):
+            if v and st is None:
+                st = k
+            elif not v and st is not None:
+                if 0.28 * il <= k - st <= 0.75 * il:
+                    runs.append((st, k))
+                st = None
+        if runs:
+            r = min(runs, key=lambda q: abs((q[0] + q[1]) / 2.0 + y0 - yc))
+            px.append(x)
+            py.append(y0 + (r[0] if up else r[1]))
+    if len(px) < 8:
+        return
+    px, py = np.array(px, float), np.array(py, float)
+    for _k in range(3):
+        k_, c_ = np.polyfit(px, py, 1)
+        d = np.abs(py - (k_ * px + c_))
+        keep = d <= max(1.5, 0.08 * il)
+        if keep.all():
+            break
+        if keep.sum() < 7:
+            return
+        px, py = px[keep], py[keep]
+    for e in (a, b):
+        t = float(k_ * e.src_stem[0] + c_)
+        if abs(t - e.src_stem[i]) <= 1.6 * il:
+            s = list(e.src_stem)
+            s[i] = t
+            e.src_stem = tuple(s)
+    if abs(a.src_stem[i] - (k_ * a.src_stem[0] + c_)) < 1 and abs(b.src_stem[i] - (k_ * b.src_stem[0] + c_)) < 1:
+        h_ = 0.46 * il                                     # 빔 가운데 선(그리기는 여기서 반 두께 바깥을 가장자리로 쓴다)
+        off = h_ / 2.0 if up else -h_ / 2.0
+        bm = (float(a.src_stem[0]), float(a.src_stem[i] + off), float(b.src_stem[0]), float(b.src_stem[i] + off), float(h_))
+        if a.duration_base == b.duration_base == 8:
+            for e in (a, b):
+                e.src_beams = (list(getattr(e, "src_beams", None) or []) if e is a else []) + [bm]
+
+
 def link_unbeamed_pairs(score, gray, staff_groups):
     """[v9.41] 길이는 8분·16분으로 맞게 되살렸지만 빔 묶음이 없어 꼬리로 그리던 이웃 음 — 원본에 기둥 끝을 잇는 빔이 있으면 묶는다
     (성가 292번 6마디: 빔 왼쪽 끝에 코드 'Am/C'의 C가 겹쳐 Audiveris가 빔을 놓쳤다)."""
@@ -12152,8 +12361,19 @@ def link_unbeamed_pairs(score, gray, staff_groups):
             il = (ys[4] - ys[0]) / 4.0
             seq = sorted(slots.values(), key=lambda g: min(q.src_bbox[0] for q in g))
             for ga, gb in zip(seq, seq[1:]):
+                for q in ga + gb:                          # [v9.43] 되살린 음은 기둥 정보가 없다(성가 417번 13마디)
+                    if q.kind == "note" and q.duration_base >= 8 and not getattr(q, "src_stem", None):
+                        q.src_stem = _find_stem(gray, q.src_bbox, il)
                 a = next((q for q in ga if q.kind == "note" and getattr(q, "src_stem", None)), None)
                 b = next((q for q in gb if q.kind == "note" and getattr(q, "src_stem", None)), None)
+                if a is not None and b is not None and getattr(m, "free_meter", False) and len(ga) == len(gb) == 1 \
+                        and {a.duration_base, b.duration_base} == {8, 16} and not a.dotted and not b.dotted \
+                        and _pair_beam_levels(gray, a, b, il) == 1 and not any(
+                            q[0].beam_group == a.beam_group and q[0] is not a and q[0] is not b
+                            for q in seq if a.beam_group not in (-1, None) and q[0].kind == "note"):
+                    a.duration_base = b.duration_base = 8  # 박자 없는 마디: 글자를 둘째 빔으로 센 것(성가 223번)
+                    a.src_beams = b.src_beams = None
+                    _snap_tips_to_beam(gray, a, b, il)
                 if a is None or b is None or a.duration_base < 8 or b.duration_base < 8 \
                         or b.beam_group not in (-1, None) or not _beam_between_tips(gray, a, b, il):
                     continue
@@ -12162,6 +12382,8 @@ def link_unbeamed_pairs(score, gray, staff_groups):
                     g, nxt = nxt, nxt + 1
                 for q in ga + gb:
                     q.beam_group = g
+                if len(ga) == len(gb) == 1:
+                    _snap_tips_to_beam(gray, a, b, il)
                 if m.number not in out:
                     out.append(m.number)
     return ["Audiveris가 놓친 빔을 원본에서 찾아 묶었습니다: " + ", ".join(f"{n}마디" for n in out)] if out else []

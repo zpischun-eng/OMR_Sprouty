@@ -208,8 +208,9 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         pass
     try:                                                   # [v9.41] 음자리표가 찍히지 않은 악보(성가 292번)와 그 조표
         from omr_bridge import ink_check as _ik
-        notes += _ik.demote_key_to_accidental(score, ctx.get("staff_groups") or {})      # [v9.42]
         _gq = _ik._gray(img, ctx.get("_upscale_factor") or 1.0)
+        notes += _ik.demote_key_to_accidental(score, ctx.get("staff_groups") or {})      # [v9.42]
+        notes += _ik.drop_backfilled_key(score, _gq, ctx.get("staff_groups") or {})      # [v9.43]
         if _ik.mark_absent_clefs(score, _gq, ctx.get("staff_groups") or {}):
             notes += _ik.recover_header_key(score, _gq, ctx.get("staff_groups") or {})
     except Exception:
@@ -551,6 +552,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             traceback.print_exc()
         try:
             try:
+                notes += ik.drop_stem_tip_heads(score, groups)              # [v9.43]
                 notes += ik.reread_measures(score, blobs, img, groups, up)  # [v9.20] 빠진 머리가 남은 마디 처음부터 다시
             except Exception:
                 import traceback
