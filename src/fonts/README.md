@@ -36,3 +36,7 @@
 ## NanumGothic-Regular.ttf
 악보 제목·작사작곡·빠르기말 등 한글 텍스트를 편집 악보에 그리기 위한 글꼴(DejaVu Sans에는
 한글 글리프가 없다). SIL Open Font License 1.1 — 무료 재배포 가능(NAVER).
+
+## LiberationSerif-BoldItalic.ttf · -Bold.ttf · -Italic.ttf
+원본 PDF가 Times 갈래 글꼴로 찍은 코드 이름·영문 지시어(가톨릭 성가)를 같은 글자 폭으로 그리는 데 쓴다.
+SIL Open Font License 1.1 — 라이선스 `OFL_LiberationSerif.txt`.

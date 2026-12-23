@@ -651,7 +651,7 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
             # 오른쪽 다리: 되돌이(:|)로 끝나는 볼타만 닫고, 나머지(마지막 볼타·줄을 넘어가는 볼타)는 연다
             open_end = getattr(end_m, "end_barline", "normal") != "repeat_end"
             _ee = getattr(end_m, "ending_end", None)       # [v9.60] 원본에서 잰 끝과 다리
-            if _ee:
+            if _ee and not (not open_end and not _ee[1]):  # [v9.62] 도돌이로 끝나면 늘 닫힌다 — 옆 볼타까지 이어 잰 것은 버린다(행진 24마디)
                 open_end = not _ee[1]
                 x2 = _ee[0] * sx + (space * 0.6 if open_end else space * 0.35)      # _draw_ending이 안쪽으로 당기는 만큼
             # [v2.54] 파트마다 하나씩(원본처럼 합창 위에도, 피아노 위에도) — 각 파트 첫 보표 위 같은 높이
@@ -861,7 +861,10 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
             txt = _chd.display(h)
             if h.get("x") is not None and h.get("y") is not None:
                 layout.marks.append({"kind": "chord", "text": txt, "x": h["x"] * sx, "y": h["y"] * sy,
-                                     "w": h["bw"] * sx if h.get("bw") else None, "orig": True, "el": id(g.element)})
+                                     "w": h["bw"] * sx if h.get("bw") else None, "orig": True, "el": id(g.element),
+                                     "face": h.get("face")})
+                if h.get("raw") and h.get("raw_of") == txt:          # [v9.62] 코드를 고치지 않았으면 원본에 찍힌 글자 그대로
+                    layout.marks[-1]["text"] = h["raw"]
             else:
                 st_tops = sorted(tops.get(g.measure.system, []))
                 k = (getattr(g.element, "staff_no", 1) or 1) - 1

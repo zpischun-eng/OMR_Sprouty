@@ -3039,6 +3039,24 @@ def measure_tuplet_pos(score, gray, staff_groups):
                         and (best is None or tp[0] > best[0]):
                     best = (tp[0], xa + tp[1], ya + tp[2])
             if best is None:
+                # [v9.62] 양옆에 괄호 선이 있으면 조금 덜 닮은 숫자도 받는다(성가 057번 6마디: 기울어진 괄호와 큰 코드 글자 옆 0.68)
+                for ya, yb in ((min(tops) - 3.2 * il, min(tops) + 0.1 * il), (max(bots) - 0.1 * il, max(bots) + 3.2 * il)):
+                    ya, yb = int(max(0, ya)), int(min(H, yb))
+                    if yb - ya < il:
+                        continue
+                    ink_ = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
+                    tp = brush.find_tuplet3(ink_ > 0, il)
+                    if not tp or tp[0] < 0.62 or abs(tp[1] - (xb - xa) / 2.0) > 0.25 * (xb - xa):
+                        continue
+                    nn, _lb, stt, _c2 = _ccs(ink_, 8)
+                    ln = [stt[j] for j in range(1, nn) if stt[j][2] >= 0.6 * il and stt[j][3] <= 1.2 * il
+                          and stt[j][4] <= 0.32 * il * stt[j][2] and abs(stt[j][1] + stt[j][3] / 2.0 - tp[2]) < 1.2 * il]
+                    lf_ = any(0 <= tp[1] - (q[0] + q[2]) <= 1.6 * il for q in ln)
+                    rt_ = any(0 <= q[0] - tp[1] <= 1.6 * il for q in ln)
+                    if lf_ and rt_:
+                        best = (tp[0], xa + tp[1], ya + tp[2])
+                        break
+            if best is None:
                 continue
             gx = sum(e.src_bbox[0] + e.src_bbox[2] / 2.0 for e in els) / len(els)
             hy = els[0].src_bbox[1] + els[0].src_bbox[3] / 2.0
@@ -5701,11 +5719,31 @@ def reread_voices(score, blobs, img_bgr, staff_groups, scale=1.0, _dbg=None, onl
             for e in mine:
                 if e.kind == "note" and not getattr(e, "src_stem", None) and e.duration_base != 1:
                     e.src_stem = _find_stem(gray, e.src_bbox, il)
-            voices = {}
+            voices, loosed = {}, []
             for e in mine:
                 voices.setdefault(e.voice_no, []).append(e)
             if len(voices) > 2 and st0 not in good and all(is_up(e) is not None for e in mine if e.kind == "note" and e.duration_base != 1):
                 # [v9.50] 한 보표에 성부가 셋 이상으로 흩어져 틀린 마디(10월의 어느 멋진 날에 25마디) — 기둥 방향으로 두 성부로 모은다
+                # [v9.62] 위 성부 음과 화음으로 묶인 아래 성부 음(같은 마디 넷째 A4): 머리 왼쪽에서 아래로 뻗은 제 기둥이 있으면 푼다
+                for e in [q for q in mine if q.kind == "note" and q.chord_group not in (-1, None) and is_up(q)]:
+                    mem = [q for q in mine if q.chord_group == e.chord_group]
+                    if len(mem) != 2 or e.src_bbox[1] < max(q.src_bbox[1] for q in mem):
+                        continue
+                    x_, y_, w_, h_ = e.src_bbox
+                    best_ = None
+                    for c in range(int(max(0, x_ - 0.2 * il)), int(x_ + 0.3 * il) + 1):
+                        r = int(y_ + 0.75 * h_)
+                        r0_ = r
+                        while r < H and gray[r, c] < 140:
+                            r += 1
+                        if r - r0_ >= 2.0 * il and (best_ is None or r > best_[1]):
+                            best_ = (c, r)
+                    if best_ is None:
+                        continue
+                    for q in mem:
+                        q.chord_group = -1
+                    loosed.append(e)
+                    e.src_stem = (float(best_[0]), float(y_ + h_ / 2.0), float(best_[1]))
                 for e in mine:
                     if e.kind == "note" and is_up(e) is not None:
                         e.voice_no = 1 if is_up(e) else 2
@@ -5909,7 +5947,8 @@ def reread_voices(score, blobs, img_bgr, staff_groups, scale=1.0, _dbg=None, onl
                     break
             now = {id(e): (e.duration_base, e.dotted, e.double_dot, e.in_triplet) for e in m.elements}
             diff = [q for q in saved if now.get(id(q[0])) != (q[1], q[2], q[3], q[4])]
-            changed = changed or bool(diff)
+            # [v9.62] 틀린 마디는 길이가 그대로여도 성부만 바로잡아 맞으면 받는다(10월의 어느 멋진 날에 25마디)
+            changed = changed or bool(diff) or (st0 not in good and any(q[0].voice_no != q[7] or q[0].chord_group != q[8] for q in saved))
             if not all_ok or not changed or (ed.validate(score).get(m.number) or ("",))[0] not in good:
                 undo()
                 continue
@@ -5917,6 +5956,9 @@ def reread_voices(score, blobs, img_bgr, staff_groups, scale=1.0, _dbg=None, onl
                 _dbg.append((m.number, sn, "고침", st0, len(added), [(q[0].step, q[1], q[2], "→", now[id(q[0])][:2]) for q in diff]))
             for el in added:
                 el.auto_added = True
+            for el in loosed:
+                if not _beam_at_stem(gray, el, il):
+                    el.beam_group = -1
             for q in hb:
                 q["kind"] = "done"
             if hb:
@@ -12598,7 +12640,10 @@ def refine_beam_lines(score, gray, staff_groups):
                     and e.beam_group not in (-1, None) and getattr(e, "src_stem", None):
                 by.setdefault((e.staff_no, e.beam_group), []).append(e)
         for (sn, _g), g in by.items():
-            if any(e.duration_base != 8 for e in g) or any(e.chord_group not in (-1, None) for e in g):
+            if any(e.duration_base not in (8, 16) for e in g) or any(e.chord_group not in (-1, None) for e in g):
+                continue
+            mixed = any(e.duration_base != 8 for e in g)   # [v9.62] 점8분+16분(성가 503번 36마디: D7이 겹친 빔)도 바깥 빔을 다시 잰다
+            if mixed and all(e.duration_base == 16 for e in g):
                 continue
             g.sort(key=lambda e: e.src_stem[0])
             a, b = g[0], g[-1]
@@ -12623,8 +12668,15 @@ def refine_beam_lines(score, gray, staff_groups):
             xa, xb = a.src_stem[0], b.src_stem[0]
             off = th / 2.0 if up else -th / 2.0
             bm = (float(xa), float(k * xa + c + off), float(xb), float(k * xb + c + off), float(th))
+            inner = []
+            if mixed:
+                if not bms:
+                    continue
+                dy_ = (k * (q[0] + q[2]) / 2.0 + c) - ((q[1] + q[3]) / 2.0 + edge)
+                inner = [(id(e), [(t[0], t[1] + dy_, t[2], t[3] + dy_, t[4]) for t in (getattr(e, "src_beams", None) or [])
+                                  if t != q]) for e in g]
             for e in g:
-                e.src_beams = [bm]
+                e.src_beams = [bm] + next((v for i_, v in inner if i_ == id(e)), [])
                 s = list(e.src_stem)
                 s[1 if up else 2] = float(k * s[0] + c)
                 e.src_stem = tuple(s)

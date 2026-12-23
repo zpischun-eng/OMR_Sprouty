@@ -649,9 +649,19 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             ik.mark_key_cancellations(score, ik._gray(img, up), groups)              # [v9.44]
             ik.find_line_edge_marks(score, ik._gray(img, up), groups)                # [v9.45]
             _nfr = ik.drop_far_rests(score, groups)                                  # [v9.45] 나중 단계에서 들어온 가사 줄 쉼표
+            _npt = _sx.add_printed_triplets(score, ik._gray(img, up), groups)        # [v9.62]
+            if _npt:
+                notes.append("원본에 3이 찍힌 셋잇단을 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _npt))
             ik.measure_time_sig_x(score, ik._gray(img, up), groups)
             ik.measure_tuplet_pos(score, ik._gray(img, up), groups)
             ik.measure_midline_ts_x(score, ik._gray(img, up), groups)
+            _nbr, _ndy = _sx.breaths_from_pdf(score, ctx.get("pdf_breaths"), ik._gray(img, up), groups)      # [v9.62]
+            if _nbr:
+                notes.append(f"PDF 글자 층에서 빠진 숨표(,) {_nbr}개를 넣었습니다")
+            notes += [f"{q_}마디 숨표와 붙은 셈여림 {k_}를 넣었습니다" for q_, k_ in _ndy]
+            _nut = _sx.clear_unprinted_triplets(score, ik._gray(img, up), groups)
+            if _nut:
+                notes.append("원본에 3이 없는 셋잇단을 풀었습니다: " + ", ".join(f"{q_}마디" for q_ in _nut))
             _sx.dots_from_ink(score, ik._gray(img, up), groups)                      # [v9.60] 이하 원본 자리 재기
             _sx.find_clef_eights(score, ik._gray(img, up), groups)
             _sx.find_ink_lyric_dashes(score, ik._gray(img, up), groups, ctx.get("lyric_tokens"))
@@ -1186,6 +1196,8 @@ def attach_pdf_chords(score, text_items, staff_groups, il):
             h["bw"] = float(it["x1"]) - float(it["x0"])               # [v7.43] 글자 굵기 재기용 너비·높이
         if it.get("h"):
             h["bh"] = float(it["h"])
+        if it.get("face"):                                            # [v9.62] 원본 글꼴 갈래와 찍힌 글자 그대로(C#dim·Bb)
+            h["face"], h["raw"], h["raw_of"] = it["face"], t, _ch.display(h)      # 코드를 고치면 raw는 쓰이지 않는다
         e.harmony = h
         n += 1
     return keep, n

@@ -454,3 +454,166 @@ def check_compound_dynamics(score, gray, staff_groups):
                 out.append((m.number, d["key"], one[3]))
                 e.dynamic = dict(d, key=one[3], x=float(x0 + one[1]), y=float(y0 + one[2]))
     return out
+
+
+def breaths_from_pdf(score, boxes, gray, staff_groups):
+    """[v9.62] PDF 글자 층의 숨표(pdf_header.extract_breath_marks) 중 아직 없는 것을 앞 음에 붙이고, 숨표와 붙어 한 덩어리로
+    남은 셈여림(성가 064번 13마디 f)을 그 옆에서 찾는다. 반환 (숨표 수, [(마디, 셈여림)])."""
+    from . import brush
+    H, W = gray.shape[:2]
+    n, dyn = 0, []
+    for x0, y0, x1, y1 in boxes or []:
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        best = None
+        for sid, grp in (staff_groups or {}).items():
+            for sn, ys in enumerate(grp, 1):
+                il = _il(ys)
+                if ys[0] - 5.0 * il <= cy <= ys[4] + 1.0 * il and (best is None or abs(ys[0] - cy) < best[0]):
+                    best = (abs(ys[0] - cy), sid, sn, il)
+        if best is None:
+            continue
+        _d, sid, sn, il = best
+        notes = [(m, e, e.src_bbox[0] + e.src_bbox[2] / 2.0, e.src_bbox[1] + e.src_bbox[3] / 2.0)
+                 for m in score.measures if m.system == sid for e in m.elements
+                 if e.kind == "note" and e.src_bbox and e.staff_no == sn and not e.is_grace]
+        have = any(a.get("kind") == "breath" and abs(hx + a["dx"] - cx) < 0.8 * il and abs(hy + a["dy"] - cy) < 1.2 * il
+                   for _m, e, hx, hy in notes for a in (e.articulations or []))
+        left = [t for t in notes if 0 < cx - t[2] <= 40.0 * il]
+        if not have and left:
+            _m, e, hx, hy = max(left, key=lambda t: t[2])
+            if not any(a.get("kind") == "breath" for a in (e.articulations or [])):
+                e.articulations = list(e.articulations or []) + [{"kind": "breath", "above": True, "dx": cx - hx, "dy": cy - hy}]
+                n += 1
+        # 숨표를 지운 자리에 붙어 있던 셈여림
+        xa, xb = int(max(0, x0 - 0.3 * il)), int(min(W, x1 + 2.6 * il))
+        ya, yb = int(max(0, y0 - 2.2 * il)), int(min(H, y1 + 0.6 * il))
+        reg = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
+        _k, lab, _s, _c = _ccs(reg, 8)
+        ids = {int(v) for v in np.unique(lab[max(0, int(y0 - ya)):int(y1 - ya) + 1, max(0, int(x0 - xa)):int(x1 - xa) + 1]) if v}
+        reg[max(0, int(y0 - ya) - 1):int(y1 - ya) + 2, max(0, int(x0 - xa) - 1):int(x1 - xa) + 2] = 0
+        rest = np.isin(lab, list(ids)) & (reg > 0) if ids else None
+        if rest is None or rest.sum() < 0.3 * il * il:
+            continue
+        k2, l2, s2, _c2 = _ccs(rest.astype(np.uint8), 8)
+        j = max(range(1, k2), key=lambda q: s2[q][4], default=None)
+        if j is None:
+            continue
+        bx, by, bw, bh = (int(v) for v in s2[j][:4])
+        if not (1.2 * il <= bh <= 2.9 * il and 0.8 * il <= bw <= 2.6 * il) or bx + bw >= reg.shape[1] or by == 0:
+            continue
+        comp = l2[by:by + bh, bx:bx + bw] == j
+        sc = {}
+        for key, cp in (("f", "\uE522"), ("p", "\uE520"), ("mf", "\uE52D"), ("mp", "\uE52C")):
+            for f in np.arange(0.75, 1.35, 0.05):
+                t = brush._template(cp, 4 * il * float(f))
+                if t is not None and 0.85 <= t.shape[0] / float(bh) <= 1.18:
+                    sc[key] = max(sc.get(key, 0.0), float(brush._iou_centered(comp, t)))
+        key = max(sc, key=sc.get) if sc else None
+        if key is None or sc[key] < 0.6 or sorted(sc.values())[-1] - (sorted(sc.values())[-2] if len(sc) > 1 else 0) < 0.1:
+            continue
+        gx, gy = xa + bx + bw / 2.0, ya + by + bh / 2.0
+        near = [t for t in notes if abs(t[2] - gx) < 2.5 * il]
+        if not near or any(getattr(t[1], "dynamic", None) for t in near):
+            continue
+        m, e, _hx, _hy = min(near, key=lambda t: abs(t[2] - gx))
+        e.dynamic = {"key": key, "x": float(gx), "y": float(gy), "auto": True}
+        dyn.append((m.number, key))
+    return n, dyn
+
+
+def clear_unprinted_triplets(score, gray, staff_groups):
+    """[v9.62] 박자가 없는 자유 리듬 마디에서, 원본에 숫자 3이 없는 셋잇단을 푼다(성가 225번 3마디: 같은 음 셋의 꼬리를
+    셋잇단으로 읽음). 박자로 확인할 수 없으므로 숫자 모양만 본다. 반환: 마디 번호들."""
+    from . import brush
+    from score.model import tuplet_groups
+    H, W = gray.shape[:2]
+    out = []
+    for m in score.measures:
+        if not getattr(m, "free_meter", False) and getattr(score, "time_sig_known", True):
+            continue
+        grp = (staff_groups or {}).get(m.system) or []
+        for els, _c in tuplet_groups(m.elements):
+            els = [e for e in els if e.src_bbox]
+            if not els or els[0].staff_no - 1 >= len(grp) or getattr(els[0], "tup_src", None):
+                continue
+            ys = grp[els[0].staff_no - 1]
+            il = _il(ys)
+            xa = int(max(0, min(e.src_bbox[0] for e in els) - 0.5 * il))
+            xb = int(min(W, max(e.src_bbox[0] + e.src_bbox[2] for e in els) + 0.8 * il))
+            sc = 0.0
+            for ya, yb in ((ys[0] - 4.5 * il, ys[0] + 0.3 * il), (ys[4] - 0.3 * il, ys[4] + 4.5 * il)):
+                r = gray[int(max(0, ya)):int(min(H, yb)), xa:xb] < 140
+                tp = brush.find_tuplet3(r, il) if r.size else None
+                sc = max(sc, tp[0] if tp else 0.0)
+                # 괄호(가늘고 긴, 조금 기운 선)가 있으면 숫자를 못 알아본 것이다(성가 057번 10마디)
+                if r.size:
+                    lo = _no_staff(r.astype(np.uint8), ys, int(max(0, ya)), il)
+                    nn, _l, st, _c2 = _ccs(lo, 8)
+                    if any(st[j][2] >= 1.1 * il and st[j][3] <= 0.9 * il and st[j][4] <= 0.3 * il * st[j][2] for j in range(1, nn)):
+                        sc = 1.0
+            if sc >= 0.66:
+                continue
+            for e in els:
+                e.in_triplet, e.tup_actual, e.tup_normal = False, 3, 2
+            out.append(m.number)
+    return sorted(set(out))
+
+
+def add_printed_triplets(score, gray, staff_groups):
+    """[v9.62] 원본에 '3'과 괄호가 찍혔는데 셋잇단으로 읽히지 않은 묶음(성가 057번 10마디: 두 묶음 중 하나만 읽고, 넘친 반 박을 마디
+    길이를 4.5박으로 늘려 맞춤). 길이가 같은 이웃 세 음 위(아래) 가운데에 또렷한 3이 있고, 셋잇단으로 바꾸면 표기 박자에 꼭 맞을
+    때만. 늘려 둔 마디 길이는 되돌린다. 반환: 마디 번호들."""
+    from . import brush
+    from score import editing as ed
+    if not getattr(score, "time_sig_known", True):
+        return []
+    H, W = gray.shape[:2]
+    out = []
+    cur = (score.beats, score.beat_type)
+    for m in sorted(score.measures, key=lambda q: q.number):
+        if m.time_sig_change:
+            cur = tuple(m.time_sig_change)
+        nominal = 4.0 * cur[0] / cur[1]
+        grp = (staff_groups or {}).get(m.system) or []
+        if getattr(m, "free_meter", False) or len(grp) != 1:
+            continue
+        ys = grp[0]
+        il = _il(ys)
+        seq = sorted((e for e in m.elements if not e.is_grace), key=lambda e: e.src_x or 0)
+        if len({e.voice_no for e in seq}) != 1 or any(not e.src_bbox or getattr(e, "chord_group", -1) not in (-1, None) for e in seq):
+            continue
+        total = sum(e.quarter_length() for e in seq)
+        if total <= nominal + 1e-6:
+            continue
+        saved = [(e, e.in_triplet, e.tup_actual, e.tup_normal) for e in seq]
+        i = 0
+        while i + 2 < len(seq) and total > nominal + 1e-6:
+            run = seq[i:i + 3]
+            if any(e.in_triplet or e.kind != "note" or e.dotted for e in run) or len({e.duration_base for e in run}) != 1 \
+                    or run[0].duration_base < 4:
+                i += 1
+                continue
+            xa = int(max(0, run[0].src_bbox[0] - 0.4 * il))
+            xb = int(min(W, run[2].src_bbox[0] + run[2].src_bbox[2] + 0.8 * il))
+            ok = False
+            for ya, yb in ((ys[0] - 5.0 * il, ys[0] - 0.1 * il), (ys[4] + 0.1 * il, ys[4] + 4.0 * il)):
+                r = gray[int(max(0, ya)):int(min(H, yb)), xa:xb] < 140
+                tp = brush.find_tuplet3(r, il) if r.size else None
+                ok = ok or bool(tp and tp[0] >= 0.8 and abs(tp[1] - (xb - xa) / 2.0) <= 0.2 * (xb - xa))
+            if not ok:
+                i += 1
+                continue
+            for e in run:
+                e.in_triplet, e.tup_actual, e.tup_normal = True, 3, 2
+            total = sum(e.quarter_length() for e in seq)
+            i += 3
+        if abs(total - nominal) < 1e-6:
+            cap = m.target_capacity
+            m.target_capacity = None
+            if (ed.validate(score).get(m.number) or ("",))[0] in ("ok", "anacrusis", "time_change"):
+                out.append(m.number)
+                continue
+            m.target_capacity = cap
+        for e, a, b, c in saved:
+            e.in_triplet, e.tup_actual, e.tup_normal = a, b, c
+    return out

@@ -128,7 +128,8 @@ def extract_header_items(pdf_path, page_index, dpi, crop_x0, crop_y0,
             prev_r = c[3]
         items.append({"text": text.strip(), "x0": cs[0][2], "x1": cs[-1][3],
                       "y": ln["cy"], "h": h, "_eq_x": eq_x,
-                      "bold": sum(1 for c in cs if c[6]) * 2 > len(cs)})
+                      "bold": sum(1 for c in cs if c[6]) * 2 > len(cs),
+                      "face": cs[0][7] if len({c[7] for c in cs}) == 1 else "", "raw": text.strip()})
     if not items:
         return []
     _restore_tempo_notes(items, [m for m in marks if m[1] < limit + 2 * interline_px], interline_px)
@@ -171,6 +172,15 @@ _MUSIC_FONT_RE = re.compile(r"opus|maestro|petrucci|sonata|jazz|engraver|broadwa
                             r"academico|bach|ekmelos|nwc\d|noteworthy|musicalsymbols|capella|encore|"
                             r"anastasia|tamburo|mscore|musescore|lilypond|sibelius|inkpen|reprise|helsinki|"
                             r"norfolk|scoring|golden\s*age|fughetta|vivace|musisync|seville", re.I)
+
+
+def _times_face(fname):
+    """[v9.62] PDF 글꼴 이름 → Times 갈래의 내부 이름표("times-bi"·"times-b"·"times-i"), 아니면 ""."""
+    f = (fname or "").lower()
+    if "times" not in f:
+        return ""
+    it, bd = "italic" in f or "oblique" in f, "bold" in f
+    return "times-bi" if it and bd else "times-i" if it else "times-b" if bd else ""
 
 
 def _pdf_chars(pdf_path, page_index, dpi, crop_x0, crop_y0, music_marks=None, music_digits=None):
@@ -277,7 +287,7 @@ def _pdf_chars(pdf_path, page_index, dpi, crop_x0, crop_y0, music_marks=None, mu
             continue
         out.append([(page_h - t) * scale - crop_y0, (page_h - b) * scale - crop_y0,
                     l * scale - crop_x0, r * scale - crop_x0, ch, pending_space,
-                    "bold" in fname.lower()])
+                    "bold" in fname.lower(), _times_face(fname)])
         pending_space = False
     kept = []
     for c in sorted(out):
@@ -515,8 +525,34 @@ def extract_other_text(pdf_path, page_index, dpi, crop_x0, crop_y0, header_limit
             items.append({"text": text, "kind": "text", "x0": run[0][2], "x1": run[-1][3],
                           "y": (min(c[0] for c in run) + max(c[1] for c in run)) / 2,
                           "h": max(c[1] - c[0] for c in run),
-                          "bold": sum(1 for c in run if c[6]) * 2 > len(run)})
+                          "bold": sum(1 for c in run if c[6]) * 2 > len(run),
+                          "face": run[0][7] if len({c[7] for c in run}) == 1 else "", "raw": text})      # [v9.62] Times 갈래 글꼴 이름표
     return items
+
+
+def extract_breath_marks(pdf_path, page_index, dpi, crop_x0, crop_y0):
+    """[v9.62] NoteWorthy(NWC2…) 글꼴로 찍은 숨표 — 글자 층의 'I'가 숨표 그림이다(가톨릭 성가 PDF). 그림에서 찾는 단계가
+    놓친 줄 끝 숨표(성가 017·020·505번), 셈여림과 붙은 숨표(064번)도 여기에는 빠짐없이 있다. 반환 [(x0, y0, x1, y1)] 인식 좌표."""
+    import ctypes
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as raw
+    page = pdfium.PdfDocument(pdf_path)[page_index]
+    tp = page.get_textpage()
+    k, ph, out = dpi / 72.0, page.get_size()[1], []
+    for i in range(tp.count_chars()):
+        if tp.get_text_range(i, 1) != "I":
+            continue
+        n = raw.FPDFText_GetFontInfo(tp.raw, i, None, 0, None)
+        if n <= 0:
+            continue
+        buf = ctypes.create_string_buffer(n)
+        raw.FPDFText_GetFontInfo(tp.raw, i, buf, n, None)
+        if b"NWC" not in buf.value.upper():
+            continue
+        l, b, r, t = tp.get_charbox(i, loose=False)
+        if r - l > 0.5 and t - b > 0.5:
+            out.append((l * k - crop_x0, (ph - t) * k - crop_y0, r * k - crop_x0, (ph - b) * k - crop_y0))
+    return out
 
 
 def extract_time_signatures(pdf_path, page_index, dpi, crop_x0, crop_y0):

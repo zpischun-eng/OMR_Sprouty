@@ -127,6 +127,19 @@ def _font_chord(size):
     return _font_chord_w(size, (_ENG.get("chord_weight") or "regular") == "bold")
 
 
+_TIMES_FILES = {"times-bi": "LiberationSerif-BoldItalic.ttf", "times-i": "LiberationSerif-Italic.ttf",
+                "times-b": "LiberationSerif-Bold.ttf"}
+
+
+@lru_cache(maxsize=64)
+def _font_times(size, face):
+    """[v9.62] Times와 글자 폭이 같은 공개 글꼴(Liberation Serif, OFL). 없으면 None."""
+    try:
+        return ImageFont.truetype(os.path.join(os.path.dirname(_FONT_PATH), _TIMES_FILES[face]), max(6, int(size)))
+    except Exception:
+        return None
+
+
 @lru_cache(maxsize=64)
 def _font_chord_w(size, bold):
     import os
@@ -693,6 +706,17 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
         # 원본이 굵은 글꼴이면 테두리를 살짝 둘러 굵게(번들 글꼴은 보통 굵기 하나뿐)
         sw = max(1, int(it["h"] * F * 0.045)) if it.get("bold") else 0
         kw = dict(fill=INK, font=fnt, stroke_width=sw, stroke_fill=INK)
+        if it.get("face") and it.get("raw") == it["text"] and it["x1"] > it["x0"] and all(ord(c_) < 128 for c_ in it["text"]):
+            # [v9.62] Times 갈래 영문 지시어(Moderato·D.C.)는 폭이 같은 글꼴로 원본 너비에 맞춰 — 글자를 고치면 보통 글꼴로
+            f0_ = _font_times(200, it["face"])
+            if f0_ is not None:
+                b0_ = f0_.getbbox(it["text"], anchor="ls")
+                sz_ = 200.0 * (it["x1"] - it["x0"]) * F / max(1, b0_[2] - b0_[0])
+                f_ = _font_times(int(round(sz_)), it["face"])
+                b_ = f_.getbbox(it["text"], anchor="ls")
+                if 0.6 <= (b_[3] - b_[1]) / max(1.0, it["h"] * F) <= 1.4:
+                    d.text((X(it["x0"]) - b_[0], Y(it["y"]) - (b_[1] + b_[3]) / 2.0), it["text"], font=f_, fill=INK, anchor="ls")
+                    continue
         if any(ch in it["text"] for ch in _TEMPO_GLYPH):
             # [v1.10 빠르기 ♩] 음표가 섞인 줄은 음표만 Bravura 메트로놈 글리프로 그린다
             ax = {"title": "m", "credit": "r"}.get(it.get("kind"), "l")
@@ -1152,6 +1176,17 @@ def _draw_mark(d, mk, X, Y, ss, F):
         if mk.get("w") and mk.get("orig"):                # [v9.50] 원본 글자 너비에 맞춘다(기울어진 큰 글자는 30% 넓다)
             w0_ = d.textlength(mk["text"], font=_font_chord(size_))
             size_ *= min(1.3, max(0.9, mk["w"] * F / max(1.0, w0_)))
+        if mk.get("face") and mk.get("orig") and mk.get("w") and all(ord(c_) < 128 for c_ in mk["text"]):
+            # [v9.62] 원본 코드 글자가 Times 갈래(가톨릭 성가) — 글자 폭이 같은 공개 글꼴로, 원본 너비·잉크 가운데에 맞춰
+            f0_ = _font_times(200, mk["face"])
+            if f0_ is not None:
+                b0_ = f0_.getbbox(mk["text"], anchor="ls")
+                f_ = _font_times(max(6, int(round(200.0 * mk["w"] * F / max(1, b0_[2] - b0_[0])))), mk["face"])
+                b_ = f_.getbbox(mk["text"], anchor="ls")
+                if b_[3] - b_[1] < 3.2 * ss:
+                    d.text((X(mk["x"]) - (b_[0] + b_[2]) / 2.0, Y(mk["y"]) - (b_[1] + b_[3]) / 2.0), mk["text"], font=f_,
+                           fill=INK, anchor="ls")
+                    return
         d.text((X(mk["x"]), Y(mk["y"])), mk["text"], font=_font_chord(size_), fill=INK, anchor=anchor)
         return
     if kind == "text":                                  # [v2.90] cresc. 같은 글자 셈여림(기울임 없는 명조)
