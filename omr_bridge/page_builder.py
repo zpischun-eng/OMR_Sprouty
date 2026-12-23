@@ -675,6 +675,10 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             _sf = _ss.staccato_to_fermata(score, _gq2, groups)
             if _sf:
                 notes.append("스타카토로 읽힌 늘임표를 바로잡았습니다: " + ", ".join(f"{q_}마디" for q_ in _sf))
+            from omr_bridge import source_extras as _sx                              # [v9.73]
+            _ncv = _sx.compose_second_voice(score, ik._gray(img, up), groups)        # [v9.73]
+            if _ncv:
+                notes.append("빠져 있던 성부를 원본에서 모아 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _ncv))
             for _fn in (_ss.measure_cue_heads, _ss.measure_hairpins, _ss.find_offstaff_rests, _ss.hide_unprinted_tuplets,
                         _ss.measure_gugak_time_x):
                 try:
@@ -684,6 +688,15 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                     traceback.print_exc()
             _sx.marks_from_pdf(score, ctx.get("pdf_glyphs"), groups, _gq2)          # [v9.71]
             _sx.measure_tenutos(score, _gq2, groups)                                 # [v9.71]
+            _sx.join_continuing_voices(score)                                        # [v9.73]
+            _nov = _sx.add_opposite_voice(score, ik._gray(img, up), groups)          # [v9.73]
+            if _nov:
+                notes.append("같은 자리의 다른 성부 음을 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _nov))
+            _sx.find_tip_staccatos(score, ik._gray(img, up), groups)                 # [v9.73]
+            _npd = _sx.find_plain_dynamics(score, ik._gray(img, up), groups)         # [v9.73]
+            if _npd:
+                notes.append("놓친 셈여림을 넣었습니다: " + ", ".join(f"{q_}마디 {k_}" for q_, k_ in _npd))
+            _sx.measure_tail_key(score, _gq2, groups)                                # [v9.73]
             _sx.dots_from_ink(score, ik._gray(img, up), groups)                      # [v9.60] 이하 원본 자리 재기
             _sx.find_clef_eights(score, ik._gray(img, up), groups)
             _sx.find_ink_lyric_dashes(score, ik._gray(img, up), groups, ctx.get("lyric_tokens"))
@@ -966,7 +979,14 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         _sxf.extend_cut_arcs(score, _gf, ctx.get("staff_groups") or {})                # [v9.71]
         _ssf.refit_arcs(score, _gf, ctx.get("staff_groups") or {})                     # [v9.70]
         _sxf.retrace_tails(score, _gf)                                                 # [v9.71]
+        _sxf.separate_nested_slurs(score, _gf, ctx.get("staff_groups") or {})          # [v9.73]
+        _ngm = _sxf.find_gugak_marks(score, _gf, ctx.get("staff_groups") or {})        # [v9.73]
+        if _ngm:
+            notes.append("국악 표시(내리는 획·괄호 표시·짧은 쐐기)를 원본 모양대로 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _ngm))
         _sxf.find_left_halves(score, _gf, ctx.get("staff_groups") or {})               # [v9.71]
+        _nws = _sxf.drop_word_sigimsae(score, ctx.get("staff_groups") or {})           # [v9.73]
+        if _nws:
+            notes.append("가사 글자를 물결선으로 읽은 것을 지웠습니다: " + ", ".join(f"{q_}마디" for q_ in _nws))
         _nsc = _sxf.find_scoops(score, _gf, ctx.get("staff_groups") or {})             # [v9.72]
         if _nsc:
             notes.append("음 앞에서 감아 들어오는 짧은 호를 원본 모양대로 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _nsc))

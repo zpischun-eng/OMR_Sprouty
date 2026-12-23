@@ -655,9 +655,30 @@ def _text_bands(ink, staves, il):
             cur = [c]
     rows.append(cur)
     pad = int(0.5 * il)
+
+    def under(r):
+        """이 줄이 바로 위 오선 아래로 몇 칸인지(오선 아래 줄이 아니면 None)"""
+        cy_ = sorted(c[0] for c in r)[len(r) // 2]
+        d = [(cy_ - bot) / il for _l, _t, bot in staves if 0 < cy_ - bot < 7 * il]
+        return min(d) if d else None
+    lyr = [under(r) for r in rows if len(r) >= 5 and max(c[2] for c in r) - min(c[1] for c in r) >= 6 * il
+           and sorted(c[5] for c in r)[len(r) // 2] < 0.6]
+    lyr = sorted(v for v in lyr if v is not None)
     for r in rows:
         x0, x1 = min(c[1] for c in r), max(c[2] for c in r)
         fills = sorted(c[5] for c in r)
+        # [v9.73] '아 — —'처럼 글자 하나를 길게 끄는 가사(조각 5개 미만): 같은 쪽의 다른 가사 줄과 높이(오선 아래 거리)가 같고,
+        # 그 줄에 가사를 끄는 줄표(폭 0.8~1.5칸·두께 0.2칸 안)가 있을 때만 글자 줄로 본다(천 개의 바람이 되어 64마디)
+        if len(r) < 5 and lyr and under(r) is not None and min(abs(under(r) - v) for v in lyr) < 0.6:
+            q0, q1 = min(c[3] for c in r), max(c[4] for c in r)
+            ds = [j for j in range(1, n) if 0.8 * il <= st[j][2] <= 1.5 * il and st[j][3] <= 0.2 * il
+                  and q0 <= st[j][1] + st[j][3] / 2.0 <= q1 and any(0 < st[j][0] - c[2] < 30 * il for c in r)]
+            if ds:
+                for c in r:
+                    band[max(0, c[3] - pad):c[4] + pad, max(0, c[1] - pad):c[2] + pad] = True
+                for j in ds:
+                    band[max(0, st[j][1] - pad):st[j][1] + st[j][3] + pad, max(0, st[j][0] - pad):st[j][0] + st[j][2] + pad] = True
+                continue
         if len(r) < 5 or x1 - x0 < 6 * il or fills[len(fills) // 2] >= 0.6:
             continue
         # 줄을 이루는 글자들의 x 범위만(띄엄띄엄 있는 코드 이름 사이의 음표까지 덮지 않게): 글자 주변만

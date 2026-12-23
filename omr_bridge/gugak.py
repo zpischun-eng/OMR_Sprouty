@@ -317,6 +317,10 @@ def attach(score, img, ctx, up=1.0):
             score.system_lines.append(info["sysline"])
     if score.janggu_boxes:
         notes.append(f"장구 장단 네모 칸 {len(score.janggu_boxes)}개를 읽어 그렸습니다")
+        _marks_over_boxes(score, gray, 1.0 * (infos[0].get("il") or 24.0 * f))        # [v9.73]
+        nv = _drop_box_voltas(score, f)
+        if nv:
+            notes.append("장구 장단 네모 칸의 테두리를 볼타(1. 2.)로 읽은 것을 지웠습니다: " + ", ".join(f"{q}마디" for q in nv))
     for info in infos:
         if not info["perc"]:
             continue
@@ -330,6 +334,44 @@ def attach(score, img, ctx, up=1.0):
         n_ = sum(len(p["score"].measures) for p in score.perc)
         notes.append(f"한 줄 타악기 오선 {len(score.perc)}줄({n_}마디)을 읽었습니다")
     return notes
+
+
+def _drop_box_voltas(score, f):
+    """[v9.73] 볼타 상자가 장구 장단 네모 칸과 겹치면 칸의 테두리를 볼타로 읽은 것이다(한오백년 2·3마디). 반환: 지운 마디 번호들."""
+    out = []
+    for m in score.measures:
+        yy = getattr(m, "ending_ys", None)
+        if not getattr(m, "ending", None) or not yy:
+            continue
+        y0, y1 = min(yy) * f, max(yy) * f
+        for b in score.janggu_boxes:
+            _x0, by0, _x1, by1 = b["rect"]
+            if min(y1, by1) - max(y0, by0) > 0.6 * (y1 - y0):
+                m.ending, m.ending_ys, m.ending_cont = None, None, False
+                out.append(m.number)
+                break
+    return out
+
+
+def _marks_over_boxes(score, gray, il):
+    """[v9.73] 네모 칸 바로 위에 작게 찍힌 '(>)' 같은 표시 — 괄호·쐐기 세 조각이 붙어 선 것만 그림 그대로 옮긴다(한오백년)."""
+    H, W = gray.shape[:2]
+    for b in score.janggu_boxes:
+        x0, y0, x1, _y1 = (int(v) for v in b["rect"])
+        h = b["rect"][3] - b["rect"][1]
+        ya, yb = int(max(0, y0 - 0.62 * h)), int(y0 - 2)
+        if yb - ya < 6:
+            continue
+        n, _l, st, _c = cv2.connectedComponentsWithStats((gray[ya:yb, x0:min(W, x1)] < 140).astype(np.uint8), connectivity=8)
+        cs = sorted((tuple(int(v) for v in st[j][:4]) for j in range(1, n) if st[j][3] >= 0.12 * h), key=lambda c: c[0])
+        for p, q, r in zip(cs, cs[1:], cs[2:]):
+            if p[1] == 0 or r[1] == 0 or not (p[2] < 0.5 * p[3] and r[2] < 0.5 * r[3] and abs(p[3] - r[3]) <= 0.25 * p[3]
+                                              and abs(p[1] - r[1]) <= 0.2 * p[3] and q[2] > 0.8 * q[3]):
+                continue
+            if not (0 <= q[0] - p[0] - p[2] < 0.25 * h and 0 <= r[0] - q[0] - q[2] < 0.25 * h and p[1] <= q[1] + 2 and q[1] + q[3] <= p[1] + p[3] + 2):
+                continue
+            t, u = min(p[1], q[1], r[1]), max(p[1] + p[3], q[1] + q[3], r[1] + r[3])
+            b["items"].append(("raw", x0 + p[0], ya + t, gray[ya + t:ya + u, x0 + p[0]:x0 + r[0] + r[2]].copy()))
 
 
 def _read_perc(score, gray, info, ctx, f):

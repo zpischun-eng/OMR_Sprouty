@@ -398,9 +398,13 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                 _pf = _ka(_last.number) if _ka else score.fifths
                 _drew = False
                 if getattr(_nx, "key_change", None) is not None and _nx.key_change != _pf:
-                    layout.key_marks.append({"x": _kx, "sid": sid, "fifths": _nx.key_change, "prev": _pf})
+                    _tk = (((getattr(score, "header_x", None) or {}).get(sid) or {}).get(1) or {}).get("tail_key_xs")    # [v9.73]
+                    layout.key_marks.append({"x": _kx, "sid": sid, "fifths": _nx.key_change, "prev": _pf,
+                                             "xs": [q * sx for q in _tk] if _tk else None})
                     _n_cancel = abs(_pf) if (_pf and (_nx.key_change == 0 or (_pf > 0) != (_nx.key_change > 0)
                                                     or abs(_nx.key_change) < abs(_pf))) else 0
+                    if _tk and len(_tk) != _n_cancel + abs(_nx.key_change):
+                        layout.key_marks[-1]["xs"] = None
                     _kx += space * (1.0 * (_n_cancel + abs(_nx.key_change)) + 1.2)
                     _drew = True
                 if getattr(_nx, "time_sig_change", None):

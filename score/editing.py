@@ -206,6 +206,9 @@ def _omitted_rest_voices(measure, pool, by_voice, capacity, full_keys):
             a = _anchor(s)
             if a is not None:
                 matched += 1
+                if a["on"] - pos > 1 and any(abs(r["on"] - pos) <= 1 and abs(r["on"] + r["dur"] - a["on"]) <= 1
+                                             for q in full_keys if q[0] == k[0] for r in placed.get(q, []) if r["els"][0].kind == "rest"):
+                    pos = a["on"]                       # [v9.73] 두 성부가 쉼표 하나를 함께 쓴다(사냥꾼의 합창 18마디)
                 if abs(a["on"] - pos) > 1:
                     bad = True
                     break
