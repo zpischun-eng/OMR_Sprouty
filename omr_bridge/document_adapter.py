@@ -243,7 +243,9 @@ def attach_pdf_text(ctx, pdf_meta, pdf_page_warnings):
     ctx["pdf_time_sigs"] = []
     if pdf_meta and ctx["staves"]:
         try:
-            from omr_bridge.pdf_header import extract_time_signatures, extract_breath_marks
+            from omr_bridge.pdf_header import extract_time_signatures, extract_breath_marks, extract_music_glyphs
+            ctx["pdf_glyphs"] = extract_music_glyphs(
+                pdf_meta["pdf"], pdf_meta["page"], pdf_meta["dpi"], pdf_meta["x0"], pdf_meta["y0"])      # [v9.71]
             ctx["pdf_breaths"] = extract_breath_marks(
                 pdf_meta["pdf"], pdf_meta["page"], pdf_meta["dpi"], pdf_meta["x0"], pdf_meta["y0"])      # [v9.62]
             ctx["pdf_time_sigs"] = extract_time_signatures(

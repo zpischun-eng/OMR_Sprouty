@@ -1117,8 +1117,19 @@ def _src_beam_line(anchors, members, stem_up, layout, F, xoff):
         for b in (getattr(g.element, "src_beams", None) or []):
             if b not in beams:
                 beams.append(b)
-    if not beams:
-        return None
+    if not beams:                                          # [v9.71] 빔 자리는 모르지만 기둥 끝이 한 직선에 놓이면 그 선이 바깥 빔이다
+        st = [getattr(g.element, "src_stem", None) for g in anchors]
+        k = 1 if stem_up else 2
+        if len(anchors) < 2 or not all(st) or not all(g.element.src_bbox for g in anchors) or st[-1][0] - st[0][0] <= 1:
+            return None
+        h = anchors[0].element.src_bbox[3]
+        sl_ = (st[-1][k] - st[0][k]) / (st[-1][0] - st[0][0])
+        if abs(sl_) > 0.45 or any(abs(q[k] - (st[0][k] + sl_ * (q[0] - st[0][0]))) > 0.15 * h for q in st) or any(
+                ((g.element.src_bbox[1] - q[1]) if stem_up else (q[2] - g.element.src_bbox[1] - h)) < 1.2 * h
+                for g, q in zip(anchors, st)):
+            return None
+        sx = getattr(layout, "src_sx", 1.0)
+        return (st[0][0] * sx * F + xoff, _src_y(layout, F, st[0][k]), st[-1][0] * sx * F + xoff, _src_y(layout, F, st[-1][k]))
     heads_y = [g.element.src_bbox[1] + g.element.src_bbox[3] / 2.0 for g in anchors if g.element.src_bbox]
     if not heads_y:
         return None
@@ -1133,6 +1144,17 @@ def _src_beam_line(anchors, members, stem_up, layout, F, xoff):
     same = [b for b in beams if abs(mean_b(b) - mean_b(outer)) < max(2.0, outer[4])]
     b = max(same, key=lambda q: abs(q[2] - q[0]))           # 같은 층에서 가장 긴 빔
     sx = getattr(layout, "src_sx", 1.0)
+    # [v9.71] 읽힌 것이 반쪽 빔뿐이면(바깥 빔은 코드 글자와 붙어 못 읽음 — 성가 503번 36마디) 기둥 끝을 이은 선이 바깥 빔이다
+    st = [getattr(g.element, "src_stem", None) for g in anchors]
+    if len(anchors) >= 2 and all(st):
+        k = 1 if stem_up else 2
+        span = st[-1][0] - st[0][0]
+        if span > 1 and abs(b[2] - b[0]) < 0.6 * span:
+            off = [abs(q[k] - (st[0][k] + (st[-1][k] - st[0][k]) * (q[0] - st[0][0]) / span)) for q in st]
+            above_hook = mean_b(b) > (st[0][k] + st[-1][k]) / 2.0 if stem_up else mean_b(b) < (st[0][k] + st[-1][k]) / 2.0
+            if max(off) <= 0.6 * b[4] and above_hook and abs(st[-1][k] - st[0][k]) < 0.5 * span:
+                return (st[0][0] * sx * F + xoff, _src_y(layout, F, st[0][k]),
+                        st[-1][0] * sx * F + xoff, _src_y(layout, F, st[-1][k]))
     edge = -b[4] / 2.0 if stem_up else b[4] / 2.0
     return (b[0] * sx * F + xoff, _src_y(layout, F, b[1] + edge),
             b[2] * sx * F + xoff, _src_y(layout, F, b[3] + edge))
@@ -1207,6 +1229,10 @@ def _draw_mark(d, mk, X, Y, ss, F):
         d.line(pts, fill=INK, width=w, joint="curve")
         return
     if kind == "gliss":                                 # [v2.90] 글리산도 선
+        if mk.get("shape"):                             # [v9.71] 원본 물결 모양 그대로
+            for pts, hole in mk["shape"]:
+                d.polygon([(X(px), Y(py)) for px, py in pts], fill=(255, 255, 255) if hole else INK)
+            return
         if mk.get("wavy"):                              # [v8.10] 물결 글리산도(원본처럼 물결로)
             import math
             x1, y1, x2, y2 = X(mk["x1"]), Y(mk["y1"]), X(mk["x2"]), Y(mk["y2"])
@@ -1245,6 +1271,9 @@ def _draw_mark(d, mk, X, Y, ss, F):
         d.rectangle([cx_ - hw_, cy_ - hh_, cx_ + hw_, cy_ + hh_], fill=INK)
         for xe_ in (cx_ - hw_, cx_ + hw_):
             d.line([xe_, cy_ - ss, xe_, cy_ + ss], fill=INK, width=max(2, int(round(ss * 0.14))))
+        return
+    if kind == "src_common":                            # [v9.71] 숫자 박자표 옆에 하나 더 찍힌 C(성가 420번)
+        _smufl_center(d, "\uE08A", X(mk["x"]), Y(mk["y"]), ss)
         return
     if kind == "clef8":                                 # [v9.60] 음자리표 위의 (8)
         f0_ = _font_header(100)
@@ -2098,7 +2127,7 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
             _draw_grace_slash(d, xs, y, up, ss)
         if draw_flags:
             if use_font and n >= 1:
-                _smufl_flags(d, xs, tip, up, e.duration_base, ss, stem_w)
+                _smufl_flags(d, xs, tip, up, e.duration_base, ss, stem_w, _src_stem_tip(e, up, layout, F) is not None)
             elif n >= 1:
                 _draw_flags(d, xs, tip, up, n, ss)
 
@@ -2118,7 +2147,7 @@ _FLAG_GLYPHS = {
 }
 
 
-def _smufl_flags(d, xs, tip, stem_up, base, ss, stem_w=None):
+def _smufl_flags(d, xs, tip, stem_up, base, ss, stem_w=None, src_tip=False):
     """개별 꼬리(깃발)를 SMuFL 글리프로. 16·32분의 여러 겹은 글리프가 이미 포함.
 
     SMuFL 깃발 글리프의 원점(origin)은 '기둥에 닿는 지점'이며 텍스트 baseline
@@ -2134,6 +2163,13 @@ def _smufl_flags(d, xs, tip, stem_up, base, ss, stem_w=None):
         return
     half = (stem_w / 2.0) if stem_w else 0.0
     fx = xs - half if stem_up else xs - half   # 글리프는 원점에서 오른쪽으로 그려짐
+    if src_tip and base >= 32:
+        # [v9.71] 32분 꼬리는 글리프가 원점 바깥으로 한 겹 더 나간다. 원본에서 잰 기둥 끝은 가장 바깥 꼬리의 끝이므로
+        # 글리프의 바깥 끝을 거기에 맞춘다(Reality·상록수: 꼬리 셋이 한 칸씩 밀려 그려졌다)
+        f = smufl.get_font(smufl.size_for_staff_space(ss))
+        if f is not None:
+            bb = f.getbbox(smufl.GLYPHS[key], anchor="ls")
+            tip = tip - bb[1] if stem_up else tip - bb[3]
     _smufl(d, smufl.GLYPHS[key], fx, tip, ss, anchor="ls")
 
 

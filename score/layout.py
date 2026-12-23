@@ -864,6 +864,12 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
             tops.setdefault(s_.index, []).append(s_.staff_top)
         for g in layout.glyphs:
             h = getattr(g.element, "harmony", None)
+            h2 = getattr(g.element, "harmony2", None)            # [v9.71] 긴 음 위의 둘째 코드
+            if h2 and h2.get("x") is not None:
+                t2 = _chd.display(h2)
+                layout.marks.append({"kind": "chord", "text": h2["raw"] if h2.get("raw") and h2.get("raw_of") == t2 else t2,
+                                     "x": h2["x"] * sx, "y": h2["y"] * sy, "w": h2["bw"] * sx if h2.get("bw") else None,
+                                     "orig": True, "el": id(g.element), "face": h2.get("face")})
             if not h:
                 continue
             txt = _chd.display(h)
@@ -904,6 +910,8 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
     for gl in (getattr(score, "glissandos", None) or []):     # [v2.90]
         layout.marks.append({"kind": "gliss", "x1": gl["x1"] * sx, "y1": gl["y1"] * sy,
                              "x2": gl["x2"] * sx, "y2": gl["y2"] * sy, "wavy": bool(gl.get("wavy"))})
+        if gl.get("shape"):                              # [v9.71] 원본에서 잰 물결 윤곽
+            layout.marks[-1]["shape"] = [([(px * sx, py * sy) for px, py in pts], hole) for pts, hole in gl["shape"]]
     for hp in getattr(score, "hairpins", []):                  # [v2.90] 글자 셈여림(cresc. 등)은 글자로
         if getattr(hp, "text", None):
             layout.marks.append({"kind": "text", "text": hp.text, "x": hp.tx * sx, "y": hp.ty * sy})

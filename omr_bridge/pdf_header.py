@@ -530,6 +530,32 @@ def extract_other_text(pdf_path, page_index, dpi, crop_x0, crop_y0, header_limit
     return items
 
 
+def extract_music_glyphs(pdf_path, page_index, dpi, crop_x0, crop_y0):
+    """[v9.71] NoteWorthy(NWC2…) 글꼴로 찍은 음악 기호 글자와 자리(가톨릭 성가 PDF). 글자가 곧 기호라 틀릴 일이 없다:
+    s=셋잇단 3, y=늘임표, x=세뇨, w=코다, D=C 박자표, R·S·T·U=p·mp·mf·f, I=숨표. 반환 [(글자, x0, y0, x1, y1)] 인식 좌표."""
+    import ctypes
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as raw
+    page = pdfium.PdfDocument(pdf_path)[page_index]
+    tp = page.get_textpage()
+    k, ph, out = dpi / 72.0, page.get_size()[1], []
+    for i in range(tp.count_chars()):
+        ch = tp.get_text_range(i, 1)
+        if ch not in ("s", "y", "x", "w", "D", "R", "S", "T", "U"):
+            continue
+        n = raw.FPDFText_GetFontInfo(tp.raw, i, None, 0, None)
+        if n <= 0:
+            continue
+        buf = ctypes.create_string_buffer(n)
+        raw.FPDFText_GetFontInfo(tp.raw, i, buf, n, None)
+        if b"NWC" not in buf.value.upper():
+            continue
+        l, b, r, t = tp.get_charbox(i, loose=False)
+        if r - l > 0.5 and t - b > 0.5:
+            out.append((ch, l * k - crop_x0, (ph - t) * k - crop_y0, r * k - crop_x0, (ph - b) * k - crop_y0))
+    return out
+
+
 def extract_breath_marks(pdf_path, page_index, dpi, crop_x0, crop_y0):
     """[v9.62] NoteWorthy(NWC2…) 글꼴로 찍은 숨표 — 글자 층의 'I'가 숨표 그림이다(가톨릭 성가 PDF). 그림에서 찾는 단계가
     놓친 줄 끝 숨표(성가 017·020·505번), 셈여림과 붙은 숨표(064번)도 여기에는 빠짐없이 있다. 반환 [(x0, y0, x1, y1)] 인식 좌표."""

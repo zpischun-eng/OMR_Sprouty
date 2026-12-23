@@ -591,7 +591,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                 import traceback
                 traceback.print_exc()
             notes += ik.refit_ok_measures(score, blobs, img, groups, up)    # [v7.00] 우연히 맞은 마디의 꼬리·빠진 음
-            notes += ik.recount_flags_ok(score, ik._gray(img, up), groups)  # [v7.00] 우연히 맞은 마디의 꼬리 수
+            notes += ik.recount_flags_ok(score, ik._gray(img, up), groups, blobs)  # [v7.00] 우연히 맞은 마디의 꼬리 수
         except Exception:
             import traceback
             traceback.print_exc()
@@ -648,6 +648,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                 import traceback
                 traceback.print_exc()
             notes += ik.link_unbeamed_pairs(score, ik._gray(img, up), groups)        # [v9.41]
+            notes += ik.fix_inner_beam_levels(score, ik._gray(img, up), groups)      # [v9.71]
             notes += ik.fix_flags_under_text(score, ik._gray(img, up), groups)       # [v9.42]
             notes += ik.recover_covered_sharps(score, ik._gray(img, up), groups)     # [v9.44]
             notes += ik.recover_trailing_rests(score, ik._gray(img, up), groups)     # [v9.44]
@@ -681,6 +682,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                 except Exception:
                     import traceback
                     traceback.print_exc()
+            _sx.marks_from_pdf(score, ctx.get("pdf_glyphs"), groups, _gq2)          # [v9.71]
+            _sx.measure_tenutos(score, _gq2, groups)                                 # [v9.71]
             _sx.dots_from_ink(score, ik._gray(img, up), groups)                      # [v9.60] 이하 원본 자리 재기
             _sx.find_clef_eights(score, ik._gray(img, up), groups)
             _sx.find_ink_lyric_dashes(score, ik._gray(img, up), groups, ctx.get("lyric_tokens"))
@@ -696,6 +699,15 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             traceback.print_exc()
         # [v9.20] 뒤에서 되살린 음의 임시표 — 첫 검사 때는 그 음이 없었다(교과서 72f28ed5 19·27마디 파♯)
         try:
+            _nsw = _sx.find_small_whole_notes(score, ik._gray(img, up), groups)      # [v9.71]
+            if _nsw:
+                notes.append("작게 찍힌 위 성부의 온음표를 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _nsw))
+            _nfg = _sx.drop_flag_graces(score, groups)                               # [v9.71]
+            if _nfg:
+                notes.append("음표 꼬리를 꾸밈음으로 읽은 것을 지웠습니다: " + ", ".join(f"{q_}마디" for q_ in _nfg))
+            _nua = _sx.drop_unprinted_accidentals(score, ik._gray(img, up), groups)  # [v9.71]
+            if _nua:
+                notes.append("원본에 없는 임시표를 지웠습니다: " + ", ".join(f"{q_}마디" for q_ in _nua))
             notes += ik.recover_accidentals(score, ik._gray(img, up), groups)
             notes += ik.recover_fermatas(score, ik._gray(img, up), groups)
         except Exception:
@@ -736,7 +748,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             import traceback
             traceback.print_exc()
         try:                                                # [v8.10] 음 사이 물결선(국악 악보는 시김새가 맡음)
-            if not (getattr(score, "_gugak_boxes", None) or getattr(score, "janggu_boxes", None)):
+            if True:                                       # [v9.71] 국악 악보도: 시김새로 붙지 않은 음 사이 물결선(교과서 abde1669·5e22f5aa)
                 _nwv = ik.recover_wavy_glissandos(score, ik._gray(img, up), groups)
                 if _nwv:
                     notes.append(f"음 사이의 물결선 {_nwv}개를 물결 글리산도로 넣었습니다")
@@ -897,6 +909,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                 header_items.append(w_)
                 notes.append(f"그림 글자 지시어를 모양으로 읽었습니다: {w_['text']}")
         _nav = _co.attach_nav(score, header_items, _sg, il)
+        from omr_bridge import source_extras as _sxn
+        _sy = _sxn.signs_from_pdf(ctx.get("pdf_glyphs"), _sg, _sy)                 # [v9.71]
         for s_ in _sy:
             ms_ = [m_ for m_ in score.measures if m_.system == s_["line"] and getattr(m_, "_src_bounds", None)]
             m_ = next((q_ for q_ in ms_ if q_._src_bounds[0] - 1.5 * il <= s_["x"] < q_._src_bounds[1] - 1.5 * il), None) \
@@ -937,7 +951,12 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         from omr_bridge import source_extras as _sxf
         _sxf.split_bridged_arcs(score, _gf, ctx.get("staff_groups") or {})             # [v9.60] 위 단계가 되살린 것까지
         from omr_bridge import source_shapes as _ssf
+        _ikf.measure_tuplet_pos(score, _gf, ctx.get("staff_groups") or {}, missing=True)   # [v9.71] 그 뒤에 정해진 셋잇단
+        _sxf.place_uncurved_ties(score, _gf, ctx.get("staff_groups") or {})            # [v9.71]
+        _sxf.extend_cut_arcs(score, _gf, ctx.get("staff_groups") or {})                # [v9.71]
         _ssf.refit_arcs(score, _gf, ctx.get("staff_groups") or {})                     # [v9.70]
+        _sxf.retrace_tails(score, _gf)                                                 # [v9.71]
+        _sxf.find_left_halves(score, _gf, ctx.get("staff_groups") or {})               # [v9.71]
         notes += _ikf.tidy_around_added_notes(score, ctx.get("staff_groups") or {}, score.ink_blobs)   # [v4.81]
         _n_ts = _ikf.drop_tiny_slurs(score, ctx.get("_omr_path"), ctx.get("staff_groups") or {},
                                      getattr(score, "_omr_sheet", 1))                 # [v4.54]
@@ -1223,7 +1242,9 @@ def attach_pdf_chords(score, text_items, staff_groups, il):
         if not cand:
             keep.append(it)
             continue
-        e = min(cand, key=lambda q: abs((q.src_bbox[0] + q.src_bbox[2] / 2.0) - cx))
+        def _dx(q, x_):
+            return abs((q.src_bbox[0] + q.src_bbox[2] / 2.0) - x_)
+        e = min(cand, key=lambda q: _dx(q, cx))
         h = _ch.parse(t)
         h.update({"x": cx, "y": cy, "src": it.get("src") or "pdf"})
         if it.get("x0") is not None and it.get("x1") is not None:
@@ -1232,6 +1253,14 @@ def attach_pdf_chords(score, text_items, staff_groups, il):
             h["bh"] = float(it["h"])
         if it.get("face"):                                            # [v9.62] 원본 글꼴 갈래와 찍힌 글자 그대로(C#dim·Bb)
             h["face"], h["raw"], h["raw_of"] = it["face"], t, _ch.display(h)      # 코드를 고치면 raw는 쓰이지 않는다
-        e.harmony = h
+        old = getattr(e, "harmony", None)
+        if old and old.get("x") is not None and abs(old["x"] - cx) > 1.5 * il and abs((old.get("y") or cy) - cy) < 1.5 * il:
+            # [v9.71] 긴 음 하나 위에 코드가 둘(성가 046번 16마디 D–G) — 먼저 붙은 코드를 덮어쓰지 않는다
+            first, second = (old, h) if _dx(e, old["x"]) <= _dx(e, cx) else (h, old)
+            e.harmony = first
+            if second["x"] > first["x"]:                   # 음보다 왼쪽(음자리표·조표 위)의 것은 잘못 읽은 글자다(통일송 21마디)
+                e.harmony2 = second
+        else:
+            e.harmony = h
         n += 1
     return keep, n

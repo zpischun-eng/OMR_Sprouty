@@ -619,8 +619,10 @@ def _emit_slot(m, s, vnum, staff, n_staves, cap, marks, hp_start, hp_stop, beam_
         _sub(c, "line", line)
         cur_clef[staff] = ch
     for e in els:
-        h = getattr(e, "harmony", None)
-        if h and h.get("root"):                                 # [v3.00] 기타 코드 — 그 음 앞에
+        for h in (getattr(e, "harmony", None), getattr(e, "harmony2", None)):
+            if not (h and h.get("root")):
+                continue
+            # [v3.00] 기타 코드 — 그 음 앞에
             he = _sub(m, "harmony", **{"print-frame": "no"})
             r = _sub(he, "root")
             _sub(r, "root-step", h["root"])

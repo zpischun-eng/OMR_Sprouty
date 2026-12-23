@@ -1292,6 +1292,8 @@ def transpose_score(score: Score, target_fifths: int, direction: str = "nearest"
         for e in m.elements:
             if getattr(e, "harmony", None):
                 _chd.transpose(e.harmony, delta, target_fifths)
+            if getattr(e, "harmony2", None):
+                _chd.transpose(e.harmony2, delta, target_fifths)
     score.fifths = target_fifths
     return score
 
