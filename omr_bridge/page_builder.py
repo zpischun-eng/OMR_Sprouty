@@ -641,10 +641,17 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             import traceback
             traceback.print_exc()
         try:                                                # [v9.30] 원본에서 잰 자리에 그리기
+            try:
+                from omr_bridge import source_shapes as _ssj
+                _ssj.join_shared_stems(score, ik._gray(img, up), groups)             # [v9.70]
+            except Exception:
+                import traceback
+                traceback.print_exc()
             notes += ik.link_unbeamed_pairs(score, ik._gray(img, up), groups)        # [v9.41]
             notes += ik.fix_flags_under_text(score, ik._gray(img, up), groups)       # [v9.42]
             notes += ik.recover_covered_sharps(score, ik._gray(img, up), groups)     # [v9.44]
             notes += ik.recover_trailing_rests(score, ik._gray(img, up), groups)     # [v9.44]
+            _ssj.join_shared_stems(score, ik._gray(img, up), groups)                 # [v9.70] 빔을 이은 뒤 한 번 더
             ik.refine_beam_lines(score, ik._gray(img, up), groups)                   # [v9.44]
             ik.mark_key_cancellations(score, ik._gray(img, up), groups)              # [v9.44]
             ik.find_line_edge_marks(score, ik._gray(img, up), groups)                # [v9.45]
@@ -662,6 +669,18 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             _nut = _sx.clear_unprinted_triplets(score, ik._gray(img, up), groups)
             if _nut:
                 notes.append("원본에 3이 없는 셋잇단을 풀었습니다: " + ", ".join(f"{q_}마디" for q_ in _nut))
+            from omr_bridge import source_shapes as _ss                                # [v9.70]
+            _gq2 = ik._gray(img, up)
+            _sf = _ss.staccato_to_fermata(score, _gq2, groups)
+            if _sf:
+                notes.append("스타카토로 읽힌 늘임표를 바로잡았습니다: " + ", ".join(f"{q_}마디" for q_ in _sf))
+            for _fn in (_ss.measure_cue_heads, _ss.measure_hairpins, _ss.find_offstaff_rests, _ss.hide_unprinted_tuplets,
+                        _ss.measure_gugak_time_x):
+                try:
+                    _fn(score, _gq2, groups)
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
             _sx.dots_from_ink(score, ik._gray(img, up), groups)                      # [v9.60] 이하 원본 자리 재기
             _sx.find_clef_eights(score, ik._gray(img, up), groups)
             _sx.find_ink_lyric_dashes(score, ik._gray(img, up), groups, ctx.get("lyric_tokens"))
@@ -669,6 +688,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             _sx.measure_tail_ts(score, ik._gray(img, up), groups)
             for _dm, _d0, _d1 in _sx.check_compound_dynamics(score, ik._gray(img, up), groups):
                 notes.append(f"{_dm}마디 셈여림을 원본대로 고쳤습니다: {_d0} → {_d1}")
+            _ss.assign_dots(score, _gq2, groups)
+            _ss.measure_key_xs(score, _gq2, groups, ctx.get("staff_clefs") or {})
             _sx.measure_brace(score, ik._gray(img, up), groups, ctx.get("staff_left") or {}, ctx.get("staff_parts") or {})
         except Exception:
             import traceback
@@ -823,6 +844,12 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                     if isinstance(it, dict) and all(k in it for k in ("x0", "x1", "y", "h"))]
     try:
         header_items = absorb_volta_numbers(score, header_items, ctx.get("staff_groups") or {}, il)   # [v6.72]
+        from omr_bridge import source_shapes as _ssv, ink_check as _ikv
+        _vf = _ssv.fix_volta_runs(score)                                                             # [v9.70]
+        if _vf:
+            notes.append("줄을 넘어 이어지는 볼타 번호를 바로잡았습니다: " + ", ".join(f"{q_}마디" for q_ in _vf))
+        _gv = _ikv._gray(img, ctx.get("_upscale_factor") or 1.0)
+        _ssv.measure_volta_labels(score, _gv, ctx.get("staff_groups") or {})
     except Exception:
         import traceback
         traceback.print_exc()
@@ -864,6 +891,11 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         if _wd:
             header_items += [dict(w_) for w_ in _wd]
             notes.append("그림 글자 지시어를 읽었습니다: " + ", ".join(w_["text"] for w_ in _wd[:8]))
+        from omr_bridge import source_shapes as _ssn
+        for w_ in _ssn.find_nav_by_shape(_gw, score, _sg):                       # [v9.70]
+            if not any(t_["x0"] < w_["x1"] and t_["x1"] > w_["x0"] and abs(t_["y"] - w_["y"]) < il for t_ in header_items):
+                header_items.append(w_)
+                notes.append(f"그림 글자 지시어를 모양으로 읽었습니다: {w_['text']}")
         _nav = _co.attach_nav(score, header_items, _sg, il)
         for s_ in _sy:
             ms_ = [m_ for m_ in score.measures if m_.system == s_["line"] and getattr(m_, "_src_bounds", None)]
@@ -904,6 +936,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                                          getattr(score, "_omr_sheet", 1))               # [v5.00]
         from omr_bridge import source_extras as _sxf
         _sxf.split_bridged_arcs(score, _gf, ctx.get("staff_groups") or {})             # [v9.60] 위 단계가 되살린 것까지
+        from omr_bridge import source_shapes as _ssf
+        _ssf.refit_arcs(score, _gf, ctx.get("staff_groups") or {})                     # [v9.70]
         notes += _ikf.tidy_around_added_notes(score, ctx.get("staff_groups") or {}, score.ink_blobs)   # [v4.81]
         _n_ts = _ikf.drop_tiny_slurs(score, ctx.get("_omr_path"), ctx.get("staff_groups") or {},
                                      getattr(score, "_omr_sheet", 1))                 # [v4.54]

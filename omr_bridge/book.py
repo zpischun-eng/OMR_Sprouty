@@ -534,6 +534,8 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
     state.page_sizes.append((w, h))
     s = state.score
     renumber_endings(s)
+    from .source_shapes import fix_volta_runs
+    fix_volta_runs(s)                                    # [v9.70] 쪽을 넘어 이어지는 볼타까지
     s.staff_parts, s.staff_clefs = state.staff_parts, state.staff_clefs
     s.part_names = state.part_names
     s.unexplained_heads = {}

@@ -3056,6 +3056,11 @@ def measure_tuplet_pos(score, gray, staff_groups):
                     if lf_ and rt_:
                         best = (tp[0], xa + tp[1], ya + tp[2])
                         break
+            if best is None:                               # [v9.70] 음에서 멀리(오선 위 5칸까지) 찍힌 또렷한 3(그리운 금강산 22마디)
+                ya, yb = int(max(0, ys[0] - 5.2 * il)), int(max(1, min(tops) + 0.1 * il))
+                tp = brush.find_tuplet3(gray[ya:yb, xa:xb] < 140, il) if yb - ya > il else None
+                if tp and tp[0] >= 0.88 and abs(tp[1] - (xb - xa) / 2.0) <= 0.25 * (xb - xa):
+                    best = (tp[0], xa + tp[1], ya + tp[2])
             if best is None:
                 continue
             gx = sum(e.src_bbox[0] + e.src_bbox[2] / 2.0 for e in els) / len(els)
@@ -3403,6 +3408,7 @@ def recover_accidentals(score, gray, staff_groups, _dbg=None):
                 continue
             ys = grp[e.staff_no - 1]
             il = (ys[4] - ys[0]) / 4.0
+            il = il * (getattr(e, "cue", None) or 1.0)     # [v9.70] 작게 찍힌 음은 임시표도 작다(뭉게구름 12마디)
             x0, y0, w, h = e.src_bbox
             cy = y0 + h / 2.0
             xa, xb = int(max(0, x0 - 1.55 * il)), int(x0 - 0.08 * il)
@@ -3508,8 +3514,14 @@ def recover_breath_marks(score, gray, staff_groups, _dbg=None):
                 bx, by, bw, bh, ar = (int(v) for v in st[j])
                 if not (0.3 * il <= bw <= 0.8 * il and 0.6 * il <= bh <= 1.3 * il):
                     continue
-                if by == 0 or by + bh >= band.shape[0]:
+                if by == 0:
                     continue
+                if by + bh >= band.shape[0]:
+                    # [v9.70] 줄 끝 마디선에 끝이 닿은 숨표(즐거운 봄 12마디) — 마디선 위이고 닿은 폭이 가늘 때만
+                    bar_ = any(b_ and b_[1] < 1e8 and abs(bx + bw / 2.0 - b_[1]) < 0.9 * il
+                               for b_ in (getattr(m, "_src_bounds", None) for m in by_sys.get(sid, [])))
+                    if not bar_ or (lab[by + bh - 1, bx:bx + bw] == j).sum() > 0.35 * il:
+                        continue
                 # 혼자 떨어져 있어야 한다(글자·코드 이름의 일부가 아님)
                 px, py = int(0.7 * il), int(0.3 * il)
                 nb = band[max(0, by - py):by + bh + py, max(0, bx - px):bx + bw + px]

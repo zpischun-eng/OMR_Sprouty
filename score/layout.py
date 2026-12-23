@@ -439,7 +439,7 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                 staff_no=sn, brace_group=(sid * 100 + pt if part_count.get(pt, 1) > 1 else -1),
                 clef=clef_by_sn.get(sn, "G"), part=pt, fifths=sys_fifths, time_sig=sys_ts,
                 bracket=(sid in (getattr(score, "bracket_systems", None) or ()) and len(part_count) > 1),
-                src_head={k: v * sx for k, v in
+                src_head={k: ([q * sx for q in v] if isinstance(v, list) else v * sx) for k, v in
                           ((getattr(score, "header_x", None) or {}).get(sid, {}).get(sn, {}) or {}).items()} or None))
             _sh = layout.systems[-1].src_head
             if _sh and _sh.get("cancel_x") is not None and key_at and m_first_.number > 1:
@@ -507,7 +507,9 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                 if prev_f != m.key_change:
                     off = space * (2.2 if getattr(m, "start_repeat", False) else 0.9)
                     layout.key_marks.append({"x": mb[0] + off, "sid": sid,
-                                             "fifths": m.key_change, "prev": prev_f, "measure": m.number})
+                                             "fifths": m.key_change, "prev": prev_f, "measure": m.number,
+                                             "xs": [q * sx if q is not None else None for q in m.key_xs]
+                                             if getattr(m, "key_xs", None) else None})      # [v9.70]
 
             # 빔그룹: beam_group 키로 판정(이음줄로만 붙은 음표는 다른 키 → 분리).
             bg_count = {}
@@ -632,7 +634,7 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
         cur_num, cur_start = None, None
         for m in ordered:
             num = getattr(m, "ending", None)
-            if num != cur_num:
+            if num != cur_num or (num is not None and getattr(prev_m, "end_barline", "") == "repeat_end"):
                 if cur_num is not None:
                     runs.append((cur_start, prev_m, cur_num))
                 cur_num, cur_start = num, m
@@ -661,9 +663,13 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                 for y_ in ys_src:
                     layout.endings.append(EndingShape(
                         x1=x1, x2=x2, y=y_ * sy, number=num, open_end=open_end))
+                if getattr(start_m, "ending_cont", False):              # [v9.70] 앞줄에서 이어진 볼타: 왼쪽 다리·번호 없음
+                    for q_ in layout.endings[-len(ys_src):]:
+                        q_.cont = True
                 es_ = getattr(start_m, "ending_src", None)          # [v9.44] 원본에 찍힌 번호('1.2.' 등)와 그 자리
                 if es_ and len(ys_src) == 1:
-                    layout.endings[-1].label = {"text": es_["text"], "x": es_["x0"] * sx, "y": es_["y"] * sy, "h": es_["h"] * sy}
+                    layout.endings[-1].label = {"text": es_["text"], "x": es_["x0"] * sx, "y": es_["y"] * sy, "h": es_["h"] * sy,
+                                                 "face": es_.get("face"), "lx": es_["lx"] * sx if es_.get("lx") else None}
             else:
                 part_tops = {}
                 for s_ in sorted((s for s in layout.systems if s.index == start_m.system),
@@ -833,6 +839,8 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
             layout.hairpins.append(HairpinShape(
                 x1=hp.x1 * sx, x2=hp.x2 * sx, y=hp.y * sy, kind=hp.kind,
                 half=(hp.h * sy / 2.0) if hp.h else None))
+            if getattr(hp, "lines", None):                  # [v9.70] 두 선의 원본 기울기
+                layout.hairpins[-1].lines = tuple(v * sy for v in hp.lines)
             continue
         s1 = _sys_of_el(g1.measure.system, getattr(hp.start, "staff_no", 1))
         s2 = _sys_of_el(g2.measure.system, getattr(hp.stop, "staff_no", 1))

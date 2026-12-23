@@ -489,9 +489,13 @@ def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=
         return words, chords, syms
     # 가사 줄(같은 높이에 다섯 낱말 넘게 나란한 것)은 글자 인식에 넣지 않는다
     todo = []
+    W_ = gray.shape[1]
     for b in rest:
         row = sum(1 for q in rest if q[6] == b[6] and q[5] == b[5] and abs((q[1] + q[3]) - (b[1] + b[3])) <= 1.0 * b[7])
-        if row <= 5 or (offs and b[5] and on_row(b)):      # 코드 높이의 줄은 낱말이 많아도 코드 줄이다
+        # [v9.70] 마디 끝(겹세로줄·끝줄) 바로 아래의 낱말(얼굴 찌푸리지 말아요 'D.C.')은 가사 줄과 같은 높이여도 지시어일 수 있다
+        at_end = any(q.system == b[6] and getattr(q, "end_barline", "normal") not in ("normal", "") and getattr(q, "_src_bounds", None)
+                     and abs(b[2] - min(q._src_bounds[1], W_)) < 2.5 * b[7] for q in score.measures)
+        if row <= 5 or at_end or (offs and b[5] and on_row(b)):      # 코드 높이의 줄은 낱말이 많아도 코드 줄이다
             todo.append(b)
     todo = todo[:max_words]
     pad = 3

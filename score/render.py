@@ -458,7 +458,7 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
             _pf, _nf = _km.get("prev") or 0, _km["fifths"] or 0
             _ncan = abs(_pf) if (_pf and (_nf == 0 or (_pf > 0) != (_nf > 0) or abs(_nf) < abs(_pf))) else 0
             _nacc = _ncan + abs(_nf)
-            if _nacc:
+            if _nacc and not (_km.get("xs") and _tsx is not None):
                 tx = max(tx, X(_km["x"]) + (_nacc - 1) * ss * 1.0 + ss * 1.9)
         for sm in sys_members:
             sm_lines = _sysline(sm, F)
@@ -473,7 +473,8 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
     for km in getattr(layout, "key_marks", []):
         for sm in systems_by_index.get(km["sid"], []):
             _draw_key_sig(d, X(km["x"]), sm.staff_top * F, ss * _sk(layout, sm), km["fifths"],
-                          getattr(sm, "clef", "G"), prev=km["prev"])
+                          getattr(sm, "clef", "G"), prev=km["prev"],
+                          xs=[X(q) if q is not None else None for q in km["xs"]] if km.get("xs") else None)
     # [v1.10 음자리표 변경] 줄 중간의 음자리표 — 바뀌는 음 바로 앞에 작게(표준 관례 약 75%)
     for cm in getattr(layout, "clef_marks", []):
         sm = next((s_ for s_ in systems_by_index.get(cm["sid"], [])
@@ -653,14 +654,15 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                     _ts0 = getattr(group_els[0], "tup_src", None)      # [v9.30] 원본에서 잰 숫자 자리
                     _g0 = glyph_by_el.get(id(group_els[0]))
                     if _ts0 is not None and _g0 is not None and len(glyphs_in_group) == len(group_els):
-                        _ny = Y(_g0.y) + _ts0[1] * F
+                        _ny = Y(_g0.y) + _ts0[1] * F * getattr(layout, "src_sy", 1.0)
                         above = _ny < Y(sum(g2.y for g2 in notes_g) / len(notes_g))
-                        tx, ty = tx + _ts0[0] * F, _ny
+                        tx, ty = tx + _ts0[0] * F * getattr(layout, "src_sx", 1.0), _ny
                     x0 = X(glyphs_in_group[0].x)
                     x1 = X(glyphs_in_group[-1].x)
                     _tx0 = getattr(group_els[0], "tup_ext", None)
                     if _tx0 is not None and _ts0 is not None and len(glyphs_in_group) == len(group_els):
-                        x0, x1 = x0 + _tx0[0] * F, x1 + _tx0[1] * F      # [v9.60] 원본 괄호의 양 끝
+                        _kx = F * getattr(layout, "src_sx", 1.0)
+                        x0, x1 = x0 + _tx0[0] * _kx, x1 + _tx0[1] * _kx      # [v9.60] 원본 괄호의 양 끝
                     bw = max(1, int(round(ss * _ENG.get("stem", 0.1) * 0.8)))
                     # 숫자 좌우로 선을 끊어줄 여백 — [v8.20] 실제 숫자 너비 + 양쪽 0.3칸(예전 0.9칸 고정이라 큰 글꼴의
                     # '3'과 괄호 선이 붙어 한 덩어리로 보였다 — 첫눈 오는 날 만나자 3마디)
@@ -672,6 +674,8 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                         gap = (_bb0[2] - _bb0[0]) + ss * 0.6
                     except Exception:
                         gap = ss * 1.6
+                    if getattr(group_els[0], "tup_hide", False):
+                        continue                         # [v9.70] 원본이 숫자를 생략했다
                     tick = ss * 0.35 * (1 if above else -1)   # 양 끝 눈금은 음표 쪽으로 꺾인다
                     if len(glyphs_in_group) >= 2 and not beamed:
                         _sl = (getattr(group_els[0], "tup_slope", None) or 0.0) if _ts0 is not None else 0.0
@@ -821,7 +825,7 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                      and (gg is g or (cg != -1 and getattr(gg.element, "chord_group", -1) == cg))), None)
         if src_ is not None:
             gg, (dx_, dy_, ab_) = src_
-            _smufl_center(d, "\uE4C0" if ab_ else "\uE4C1", X(gg.x) + dx_ * F, Y(gg.y) + dy_ * F,
+            _smufl_center(d, "\uE4C0" if ab_ else "\uE4C1", X(gg.x) + dx_ * F * getattr(layout, "src_sx", 1.0), Y(gg.y) + dy_ * F * getattr(layout, "src_sy", 1.0),
                           ss * _sk(layout, _sys_of(layout, gg)))
             continue
         sysL = _sys_of(layout, g)
@@ -1227,6 +1231,21 @@ def _draw_mark(d, mk, X, Y, ss, F):
     if kind == "bar_fermata":                           # [v9.44] 마디선 위의 늘임표
         _smufl_center(d, "\uE4C0", X(mk["x"]), Y(mk["y"]), ss)
         return
+    if kind == "src_rest":                              # [v9.70] 오선 밖의 다른 성부 온쉼표(그리기만)
+        hw_, hh_ = mk["hw"] * F / 2.0, mk["h"] * F / 2.0
+        cx_, cy_ = X(mk["x"]), Y(mk["y"])
+        d.rectangle([cx_ - hw_, cy_ - hh_, cx_ + hw_, cy_ + hh_], fill=INK)
+        if mk.get("text") in ("top", "bot"):
+            yl_ = cy_ - hh_ if mk["text"] == "top" else cy_ + hh_
+            d.line([cx_ - hw_ - ss * 0.35, yl_, cx_ + hw_ + ss * 0.35, yl_], fill=INK, width=max(2, int(round(ss * 0.1))))
+        return
+    if kind == "multi_rest":                            # [v9.70] 여러 마디 쉼표의 굵은 막대
+        hw_, hh_ = mk["hw"] * F / 2.0, mk["h"] * F / 2.0
+        cx_, cy_ = X(mk["x"]), Y(mk["y"])
+        d.rectangle([cx_ - hw_, cy_ - hh_, cx_ + hw_, cy_ + hh_], fill=INK)
+        for xe_ in (cx_ - hw_, cx_ + hw_):
+            d.line([xe_, cy_ - ss, xe_, cy_ + ss], fill=INK, width=max(2, int(round(ss * 0.14))))
+        return
     if kind == "clef8":                                 # [v9.60] 음자리표 위의 (8)
         f0_ = _font_header(100)
         b0_ = f0_.getbbox(mk["text"])
@@ -1339,13 +1358,24 @@ def _draw_ending(d, end, X, Y, ss, F):
     lx = x1 + hook_gap
     if getattr(end, "label", None):                       # [v9.44] 왼쪽 다리는 원본 번호 바로 왼쪽에
         lx = min(lx, X(end.label["x"]) - ss * 0.5)
+        if end.label.get("lx"):
+            lx = X(end.label["lx"])                       # [v9.70] 원본 다리 자리
     # 가로선은 왼쪽 다리에서 시작하고(마디선 쪽으로 삐져나오지 않게), 열린 끝은 마디선 조금 앞에서 멈춘다
     rx = x2 - hook_gap if not end.open_end else x2 - ss * 0.6
     d.line([lx, y, rx, y], fill=INK, width=w)               # 가로선
-    d.line([lx, y, lx, y + hook], fill=INK, width=w)         # 왼쪽 다리
+    if not getattr(end, "cont", False):
+        d.line([lx, y, lx, y + hook], fill=INK, width=w)     # 왼쪽 다리
     if not end.open_end:
         d.line([rx, y, rx, y + hook], fill=INK, width=w)     # 오른쪽 다리(닫힌 경우)
+    if getattr(end, "cont", False):
+        return
     lb = getattr(end, "label", None)
+    if lb and lb.get("face") and _font_times(100, lb["face"]) is not None:      # [v9.70] 굵은 명조 번호
+        b0 = _font_times(200, lb["face"]).getbbox(lb["text"][0], anchor="ls")
+        f = _font_times(200.0 * lb["h"] * F / max(1.0, b0[3] - b0[1]), lb["face"])
+        b0 = f.getbbox(lb["text"][0], anchor="ls")
+        d.text((X(lb["x"]) - b0[0], Y(lb["y"]) - (b0[1] + b0[3]) / 2.0), lb["text"], fill=INK, font=f, anchor="ls")
+        return
     if lb:                              # [v9.44] 원본 번호 글자를 그 자리에(굵은 명조처럼 — 가는 획을 조금 두껍게)
         f0 = _font_header(100)
         b0 = f0.getbbox(lb["text"][0])
@@ -1384,6 +1414,11 @@ def _draw_hairpin(d, hp, X, Y, ss, F):
     y = Y(hp.y)
     half = (hp.half * F) if getattr(hp, "half", None) else ss * 0.55   # 열린 쪽 반높이
     w = max(2, int(round(ss * 0.12)))                   # 오선 굵기에 맞춘 선 두께
+    if getattr(hp, "lines", None):                        # [v9.70] 원본에서 잰 두 선
+        u1, u2, l1, l2 = (v * F for v in hp.lines)
+        d.line([x1, y + u1, x2, y + u2], fill=INK, width=w)
+        d.line([x1, y + l1, x2, y + l2], fill=INK, width=w)
+        return
     if hp.kind == "cresc":
         pt_x, open_x = x1, x2
     else:
@@ -1465,7 +1500,8 @@ def _draw_system(d, sysL, header, F, ss, xoff, skip_header=False, one_line=False
             # → 보통 간격 범위로
             key_gap = min(max(key_gap, ss * 0.62), ss * 1.0)
     if not sh_.get("nokey"):                             # [v9.41] 음자리표·조표 없이 찍힌 줄
-        _draw_key_sig(d, kx, top, ss, fifths, clef_k, gap=key_gap)
+        _draw_key_sig(d, kx, top, ss, fifths, clef_k, gap=key_gap,
+                      xs=[X(q) for q in sh_["key_xs"]] if sh_.get("key_xs") and len(sh_["key_xs"]) == n_acc else None)
         if sh_.get("cancel_x") is not None and sh_.get("cancel_f"):      # [v9.44] 새 조표 앞의 제자리표
             old_ = _key_positions(sh_["cancel_f"], clef_k)
             gone_ = old_ if (sh_["cancel_f"] > 0) != (fifths > 0) else old_[n_acc:]
@@ -1516,7 +1552,7 @@ def _key_positions(fifths, clef_k):
     return []
 
 
-def _draw_key_sig(d, kx, top, ss, fifths, clef_k, prev=None, gap=None):
+def _draw_key_sig(d, kx, top, ss, fifths, clef_k, prev=None, gap=None, xs=None):
     """[v1.10] 조표를 kx부터 그린다. 반환값 = 마지막 기호 다음 x.
     prev가 있고 새 조표가 다장조(0)이면, 앞 조표 자리에 제자리표를 그려 취소를 보인다.
     (그 밖의 바뀜은 새 조표만 그린다 — 요즘 출판 악보의 일반 관례)"""
@@ -1540,6 +1576,10 @@ def _draw_key_sig(d, kx, top, ss, fifths, clef_k, prev=None, gap=None):
     for i, (gk, dia) in enumerate(items):
         fy = top + (dia_top_ref - (dia - shift)) * (ss / 2)
         x = kx + i * acc_gap
+        if xs and len(xs) == len(items):                  # [v9.70] 원본에서 잰 기호마다의 자리
+            if xs[i] is None:
+                continue                                  # 원본에 제자리표를 찍지 않았다
+            x = xs[i]
         if use_font:
             _smufl(d, smufl.GLYPHS[gk], x, fy, ss)
         elif gk == "accidentalFlat":
@@ -1892,6 +1932,8 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
     # 전부 자동으로 따라 줄어든다(위치는 g.x/g.y 그대로라 영향 없음).
     if getattr(e, "is_grace", False):
         ss = ss * 0.65
+    elif getattr(e, "cue", None):
+        ss = ss * e.cue                                   # [v9.70] 원본에 작게 찍힌 음(다른 성부·편곡 음)
     rx, ry = ss * 0.66, ss * 0.5
     # 가운뎃줄(B4) 기준 y: 음표 자신의 y(g.y)는 실측 오선 5줄의 평균
     # 간격(staff_space)으로 계산되는데(layout.py), 여기서 실제 스캔의
@@ -1900,6 +1942,8 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
     # 들쭉날쭉해진다 — 반드시 g.y 와 '같은 공식'으로 middle 을 구해야
     # 비교가 일관된다.
     middle = (sysL.staff_top + 2 * sysL.staff_space) * F
+    KX = F * getattr(layout, "src_sx", 1.0)               # [v9.70] 원본(인식) 화소로 잰 거리 → 그리기. 확대해 인식한 악보는 비율이 1이 아니다
+    KY = F * getattr(layout, "src_sy", 1.0)
     use_font = smufl.font_available()
 
     # 기둥이 붙는 x 오프셋. 폰트를 쓸 때는 벡터용 rx(=0.66ss)가 Bravura 머리보다
@@ -1959,7 +2003,7 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
         ax = x - rx * 2.1
         if getattr(e, "acc_dx", None) is not None:
             # [v2.03] 원본에 찍힌 자리(머리 가운데 기준 거리) — 화음·2도에서 계산 위치가 마디선에 걸치던 문제
-            ax = x + e.acc_dx * F
+            ax = x + e.acc_dx * KX
             # [v7.43] 원본 글꼴의 임시표가 더 좁으면 원본 자리 그대로는 머리에 겹친다 — 머리 왼쪽 0.12칸 밖으로
             half = {"sharp": 0.52, "flat": 0.45, "natural": 0.36}.get(acc, 0.5) * ss
             ax = min(ax, x - rx - 0.12 * ss - half)
@@ -1984,13 +2028,13 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
         if ar.get("poly"):                               # [v6.70] 시김새·낯선 기호: 원본 잉크 윤곽 그대로
             for c_ in ar["poly"]:
                 if len(c_) >= 3:
-                    d.polygon([(x + px * F, y + py * F) for px, py in c_], fill=INK)
+                    d.polygon([(x + px * KX, y + py * KY) for px, py in c_], fill=INK)
             continue
         if ar["kind"] in ("yoseong", "toeseong", "chuseong"):   # 윤곽이 없으면(파일에서 옮겨 온 것) 그려서
-            _draw_sigimsae(d, ar["kind"], x + ar["dx"] * F, y + ar["dy"] * F, ar.get("w", 2.0 * ss / F) * F, ss)
+            _draw_sigimsae(d, ar["kind"], x + ar["dx"] * KX, y + ar["dy"] * KY, ar.get("w", 2.0 * ss / KX) * KX, ss)
             continue
         if ar["kind"] == "arpeggio":                     # [v2.80] 화음 높이만큼 물결선
-            _draw_arpeggio(d, x + ar["dx"] * F, y + ar.get("dy0", -ss / F) * F, y + ar.get("dy1", ss / F) * F, ss)
+            _draw_arpeggio(d, x + ar["dx"] * KX, y + ar.get("dy0", -ss / KY) * KY, y + ar.get("dy1", ss / KY) * KY, ss)
             continue
         cp = _ARTIC_GLYPH.get((ar["kind"], bool(ar["above"])))
         if ar["kind"] == "tremolo":                     # [v2.90] 빗금 수에 따라
@@ -1999,16 +2043,20 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
             # [v3.90] 숨표 글리프는 기준선이 아래쪽이라, 적어 둔 '가운데' 자리에 오도록 0.45칸 내려 그린다
             # [v7.96] dx·dy는 원본에서 잰 '기호 잉크 가운데'(머리 가운데 기준) — 잉크 가운데를 그 자리에 맞춘다
             # (전에는 글꼴 줄 높이 가운데에 맞춰 0.3~0.4칸 위로 떠 '자리만 다름' 덩어리가 됐다. 숨표 0.45칸 보정도 이 때문)
-            _smufl_center(d, cp, x + ar["dx"] * F, y + ar["dy"] * F, ss)
+            _smufl_center(d, cp, x + ar["dx"] * KX, y + ar["dy"] * KY, ss)
 
     if e.dotted:
         # 점은 음표 머리 오른쪽. 머리가 줄 '위'에 있으면(줄 사이 칸이 아니면)
         # 점이 오선에 겹쳐 가리므로, 바로 윗칸으로 살짝 올려 찍는다.
         _ddx = getattr(e, "dot_dx", None)
         _dx0 = dot_rx + ss * 0.5
-        if _ddx is not None and ss * 0.3 < _ddx * F < ss * 3.0:
-            _dx0 = max(dot_rx + ss * 0.25, _ddx * F)     # [v6.83] 원본 점 자리(머리 가운데에서)
-        _dot(d, x + _dx0, _dot_y(y, sysL, ss, F), ss)
+        if _ddx is not None and ss * 0.3 < _ddx * KX < ss * 3.0:
+            _dx0 = max(dot_rx + ss * 0.25, _ddx * KX)     # [v6.83] 원본 점 자리(머리 가운데에서)
+        _dyv = _dot_y(y, sysL, ss, F)
+        _ddy = getattr(e, "dot_dy", None)
+        if _ddy is not None and abs(_ddy * KY) < 1.1 * ss and _lay_pristine(e):
+            _dyv = y + _ddy * KY                          # [v9.70] 원본 점의 칸(아래 성부는 아래 칸)
+        _dot(d, x + _dx0, _dyv, ss)
         if getattr(e, "double_dot", False):               # [v1.10 겹점]
             _dot(d, x + _dx0 + ss * 0.5, _dot_y(y, sysL, ss, F), ss)
 
@@ -2112,6 +2160,8 @@ _REST_GLYPHS = {1: "restWhole", 2: "restHalf", 4: "restQuarter",
 
 
 def _draw_rest(d, g, layout, F, ss, xoff=0):
+    if getattr(g.element, "drawn_as_bar", False):
+        return                                            # [v9.70] 여러 마디 쉼표의 막대로 그린다
     sysL = _sys_of(layout, g)
     e = g.element
     L = _sysline(sysL, F)
