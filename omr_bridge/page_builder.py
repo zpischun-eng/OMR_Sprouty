@@ -951,12 +951,25 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         from omr_bridge import source_extras as _sxf
         _sxf.split_bridged_arcs(score, _gf, ctx.get("staff_groups") or {})             # [v9.60] 위 단계가 되살린 것까지
         from omr_bridge import source_shapes as _ssf
+        _nst = _sxf.split_slur_into_ties(score, _gf, ctx.get("staff_groups") or {})    # [v9.72]
+        if _nst:
+            notes.append("이어 읽은 붙임줄을 하나씩 나누었습니다: " + ", ".join(f"{q_}마디" for q_ in _nst))
+        _sxf.mark_stemless(score, _gf, ctx.get("staff_groups") or {})                  # [v9.72]
+        _nhw = _sxf.find_hooked_waves(score, _gf, ctx.get("staff_groups") or {})       # [v9.72]
+        if _nhw:
+            notes.append("감고 시작하는 요성(물결선)을 원본 모양대로 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _nhw))
+        _nfs = _sxf.find_fall_strokes(score, _gf, ctx.get("staff_groups") or {})       # [v9.72]
+        if _nfs:
+            notes.append("음 뒤에 내리는 획(퇴성)을 원본 모양대로 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _nfs))
         _ikf.measure_tuplet_pos(score, _gf, ctx.get("staff_groups") or {}, missing=True)   # [v9.71] 그 뒤에 정해진 셋잇단
         _sxf.place_uncurved_ties(score, _gf, ctx.get("staff_groups") or {})            # [v9.71]
         _sxf.extend_cut_arcs(score, _gf, ctx.get("staff_groups") or {})                # [v9.71]
         _ssf.refit_arcs(score, _gf, ctx.get("staff_groups") or {})                     # [v9.70]
         _sxf.retrace_tails(score, _gf)                                                 # [v9.71]
         _sxf.find_left_halves(score, _gf, ctx.get("staff_groups") or {})               # [v9.71]
+        _nsc = _sxf.find_scoops(score, _gf, ctx.get("staff_groups") or {})             # [v9.72]
+        if _nsc:
+            notes.append("음 앞에서 감아 들어오는 짧은 호를 원본 모양대로 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _nsc))
         notes += _ikf.tidy_around_added_notes(score, ctx.get("staff_groups") or {}, score.ink_blobs)   # [v4.81]
         _n_ts = _ikf.drop_tiny_slurs(score, ctx.get("_omr_path"), ctx.get("staff_groups") or {},
                                      getattr(score, "_omr_sheet", 1))                 # [v4.54]

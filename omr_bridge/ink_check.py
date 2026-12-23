@@ -844,6 +844,35 @@ def _tail_suggestion(score, m, b, gray, sn, il, step, octave, alter, cap):
             "tail_run": len(chain)}
 
 
+def _few_key_signs(gray, ys, il, x0, x1, old, new):
+    """[v9.72] 마디선과 첫 음 사이의 임시표가 하나둘뿐인 조바꿈(노래로 배우는 음악사 74마디: ♯ 하나) — 새 조표의 기호가 제 높이에
+    찍혀 있는지 글꼴 모양으로 확인한다."""
+    from . import brush
+    if not new or abs(new) > 2 or (old and (old > 0) == (new > 0) and abs(old) >= abs(new)):
+        return False
+    H, W = gray.shape[:2]
+    y0, y1 = int(max(0, ys[0] - 2.2 * il)), int(min(H, ys[4] + 0.8 * il))
+    reg = (gray[y0:y1, max(0, x0):min(W, x1)] < 140).astype(np.uint8)
+    if reg.shape[1] < 0.7 * il:
+        return False
+    wide = cv2.morphologyEx(reg, cv2.MORPH_OPEN, np.ones((1, max(5, int(1.2 * il))), np.uint8))
+    r = cv2.morphologyEx(reg & (1 - wide), cv2.MORPH_CLOSE, np.ones((max(3, int(0.25 * il)), 1), np.uint8))
+    n, _l, st, _c = _ccs(r, 8)
+    kind = "sharp" if new > 0 else "flat"
+    want = ([0.0, 1.5] if new > 0 else [2.0, 0.5])[:abs(new)]      # 높은음자리표의 F5·C5 / B4·E5 — 맨 윗줄에서 아래로 몇 칸
+    hit = 0
+    for j in range(1, n):
+        x, y, w, h = (int(v) for v in st[j][:4])
+        if not (0.5 * il <= w <= 1.35 * il and 1.7 * il <= h <= 3.3 * il):
+            continue
+        sc = brush.match_templates(reg[y:y + h, x:x + w].astype(bool), il)
+        o = max([v for k_, v in sc.items() if k_ != kind] or [0.0])
+        cy = (y + h / 2.0 + y0 - ys[0]) / il + (0.5 if kind == "flat" else 0.0)
+        if sc.get(kind, 0.0) >= 0.8 and sc[kind] > o and min(abs(cy - t) for t in want) < 0.45:
+            hit += 1
+    return hit == abs(new)
+
+
 def fix_midline_key(score, gray, staff_groups):
     """[v6.71] 줄 가운데에서 바뀐 조표를 Audiveris가 못 읽고 다음 줄 첫 마디에서야 바꾼 경우(성가 469번: 겹세로줄 뒤
     ♮♮·♯♯ → 9마디가 아니라 10마디에 바뀜) — 앞 줄에 겹세로줄로 끝나는 마디가 있고, 그 뒤 마디의 첫 음 앞에
@@ -880,9 +909,21 @@ def fix_midline_key(score, gray, staff_groups):
             n, _l, st, _c = _ccs(sub, 8)
             # 오선을 지우면 조표 기호가 토막 나므로, 폭 0.5~1.2칸·높이 0.75칸 이상인 토막 셋 이상
             acc = [j for j in range(1, n) if st[j][3] >= 0.75 * il and 0.5 * il <= st[j][2] <= 1.2 * il]
-            if len(acc) >= 3:
+            if len(acc) >= 3 or _few_key_signs(gray, ys, il, x0_, x1_, score.key_at(q.number), m.key_change):
+                old_ = score.key_at(q.number)
                 nx.key_change = m.key_change
                 m.key_change = None
+                # [v9.72] 옮긴 마디부터 줄 끝까지의 음을 새 조표로 읽는다(임시표가 붙은 음과 그 뒤의 같은 음은 그대로)
+                from score.model import _alter_map
+                a0, a1 = _alter_map(old_), _alter_map(nx.key_change)
+                for mm in prev_line[k + 1:]:
+                    seen = set()
+                    for e in sorted((t for t in mm.elements if t.kind == "note" and t.src_x is not None), key=lambda t: t.src_x):
+                        key_ = (e.staff_no, e.step, e.octave)
+                        if e.accidental:
+                            seen.add(key_)
+                        elif key_ not in seen and (e.alter or 0) == a0.get(e.step, 0):
+                            e.alter = a1.get(e.step, 0)
                 moved.append(nx.number)
                 break
     return moved
@@ -9638,6 +9679,8 @@ def orphan_rests_from_omr(score, omr_path, staff_groups, sheet=1):
         b = el.find("bounds")
         if b is None or float(el.get("grade") or 0) < 0.6:
             continue
+        if float(b.get("w")) < 0.3 * float(b.get("h")) and base_of[sh] != 2:
+            continue                                       # [v9.72] 기둥 조각(폭 4·높이 26)을 쉼표로 읽은 것 — 지운 것을 되살리지 않는다(도레미송 9마디)
         rests.append((float(b.get("x")), float(b.get("y")), float(b.get("w")), float(b.get("h")), base_of[sh]))
     if not rests:
         return []

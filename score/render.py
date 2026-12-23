@@ -2091,6 +2091,8 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
 
     if e.duration_base == 1:                               # 온음표: 기둥 없음
         return
+    if getattr(e, "no_stem", False) and _lay_pristine(e) and beam_y is None:      # [v9.72] 원본에 기둥 없이 머리만 찍힌 음
+        return
     if not draw_stem:                                      # 화음의 다른 구성음: 머리만(기둥은 하나)
         return
 

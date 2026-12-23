@@ -1248,3 +1248,277 @@ def drop_flag_graces(score, staff_groups):
                     out.append(m.number)
                     break
     return out
+
+
+def split_slur_into_ties(score, gray, staff_groups):
+    """[v9.72] 같은 높이의 음들을 하나씩 이은 붙임줄 여럿을 긴 이음줄 하나로 읽은 것(콩털이 사랑 콩 40마디: 셋을 하나로) — 이웃한 음마다
+    활 모양이 또렷이 있으면 붙임줄로 나눈다. 반환: 나눈 마디 번호들."""
+    from types import SimpleNamespace
+    from score.model import Arc
+    where = {id(e): m for m in score.measures for e in m.elements}
+    out = []
+    for a in list(score.arcs):
+        if a.kind == "tie" or not getattr(a, "src_curve", None) or not a.start or not a.stop or not a.start.src_bbox or not a.stop.src_bbox:
+            continue
+        ma, mb = where.get(id(a.start)), where.get(id(a.stop))
+        if ma is None or mb is None or ma.system != mb.system or (a.start.step, a.start.octave) != (a.stop.step, a.stop.octave):
+            continue
+        seq = sorted((e for m in score.measures if m.system == ma.system for e in m.elements
+                      if e.src_bbox and not e.is_grace and e.staff_no == a.start.staff_no and e.voice_no == a.start.voice_no
+                      and a.start.src_bbox[0] <= e.src_bbox[0] <= a.stop.src_bbox[0]), key=lambda e: e.src_bbox[0])
+        if len(seq) < 3 or seq[0] is not a.start or seq[-1] is not a.stop or any(
+                e.kind != "note" or e.chord_group not in (-1, None) or (e.step, e.octave, e.alter or 0)
+                != (a.start.step, a.start.octave, a.start.alter or 0) for e in seq):
+            continue
+        ties = [Arc(start=p, stop=q, kind="tie", above=True) for p, q in zip(seq, seq[1:])
+                if not any(o.kind == "tie" and o.start is p and o.stop is q for o in score.arcs)]
+        if not ties or place_uncurved_ties(SimpleNamespace(measures=score.measures, arcs=ties), gray, staff_groups) != len(ties):
+            continue
+        for t in ties:
+            t.auto_added = True
+            t.start.tie_start = t.stop.tie_stop = True
+        score.arcs[:] = [o for o in score.arcs if o is not a] + ties
+        out.append(ma.number)
+    return out
+
+
+def find_fall_strokes(score, gray, staff_groups):
+    """[v9.72] 음(·점) 바로 뒤에 홀로 찍힌 '굵게 시작해 가늘게 아래로 떨어지는' 획 — 외치듯 내리는 소리·퇴성(이어도 사나 10마디).
+    원본 윤곽 그대로 그 음에 붙인다. 반환: 붙인 마디 번호들."""
+    H, W = gray.shape[:2]
+    out = []
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        for e in m.elements:
+            if e.kind != "note" or e.is_grace or not e.src_bbox or e.duration_base > 4 or e.staff_no - 1 >= len(grp) \
+                    or any(a.get("kind") in ("toeseong", "chuseong", "yoseong") for a in (e.articulations or [])):
+                continue
+            ys = grp[e.staff_no - 1]
+            il = _il(ys)
+            x0, y0, w, h = e.src_bbox
+            cx, cy = x0 + w / 2.0, y0 + h / 2.0
+            xa, xb = int(x0 + w + 0.1 * il), int(min(W, x0 + w + 3.2 * il))
+            ya, yb = int(max(0, cy - 1.4 * il)), int(min(H, cy + 2.6 * il))
+            if xb - xa < il or yb - ya < 2 * il:
+                continue
+            raw = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
+            r = cv2.morphologyEx(_no_staff(raw, ys, ya, il), cv2.MORPH_CLOSE, np.ones((max(3, int(0.25 * il)), 3), np.uint8))
+            k, lab, st, _c = cv2.connectedComponentsWithStats(r, connectivity=8)
+            for j in range(1, k):
+                bx, by, bw, bh, ar = (int(v) for v in st[j])
+                if not (0.45 * il <= bw <= 1.2 * il and 1.1 * il <= bh <= 2.2 * il) or bx == 0 or by == 0 \
+                        or bx + bw >= xb - xa or by + bh >= yb - ya or abs(by + ya - cy) > 0.6 * il or ar > 0.4 * bw * bh:
+                    continue
+                c = lab[by:by + bh, bx:bx + bw] == j
+                rows = [np.nonzero(q)[0] for q in c]
+                if any(len(q) == 0 for q in rows):
+                    continue
+                mid = np.array([q.mean() for q in rows])
+                wid = np.array([q[-1] - q[0] + 1 for q in rows], float)
+                t = max(2, bh // 4)
+                # 왼쪽 위에서 시작해 오른쪽으로 휘며 내려가고, 아래로 갈수록 가늘다
+                if mid[-t:].mean() - mid[:t].mean() < 0.3 * il or (np.diff(mid[::t]) < -0.12 * il).any() or wid[-t:].mean() > 0.6 * wid[:2 * t].max():
+                    continue
+                mask = np.zeros(raw.shape, bool)
+                mask[by:by + bh, bx:bx + bw] = cv2.dilate(c.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+                cs, _h = cv2.findContours((raw & mask).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+                poly = [[(float(p[0][0] + xa - cx), float(p[0][1] + ya - cy)) for p in q] for q in cs if len(q) >= 6]
+                if not poly:
+                    continue
+                e.articulations = list(e.articulations or []) + [
+                    {"kind": "toeseong", "above": False, "dx": bx + bw / 2.0 + xa - cx, "dy": by + bh / 2.0 + ya - cy, "poly": poly, "w": float(bw)}]
+                out.append(m.number)
+                break
+    return out
+
+
+def _outline(raw, mask, dx, dy):
+    """raw(0/1) 중 mask 안 잉크의 바깥 윤곽들 — (dx, dy)를 더한 좌표."""
+    m = cv2.dilate(mask.astype(np.uint8), np.ones((3, 3), np.uint8))
+    cs, _h = cv2.findContours(raw & m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    return [[(float(p[0][0] + dx), float(p[0][1] + dy)) for p in q] for q in cs if len(q) >= 6]
+
+
+def _arc_points(score):
+    """지금 그려질 호의 점들 [(xs, ys)]."""
+    t = np.linspace(0, 1, 40)
+    out = []
+    for a in score.arcs:
+        if getattr(a, "src_poly", None):
+            out.append((np.array([p[0] for p in a.src_poly], float), np.array([p[1] for p in a.src_poly], float)))
+            continue
+        for nm in ("src_curve", "src_curve_a", "src_curve_b"):
+            c = getattr(a, nm, None)
+            if c:
+                out.append(((1 - t) ** 3 * c[0] + 3 * (1 - t) ** 2 * t * c[2] + 3 * (1 - t) * t ** 2 * c[4] + t ** 3 * c[6],
+                            (1 - t) ** 3 * c[1] + 3 * (1 - t) ** 2 * t * c[3] + 3 * (1 - t) * t ** 2 * c[5] + t ** 3 * c[7]))
+    return out
+
+
+def find_scoops(score, gray, staff_groups):
+    """[v9.72] 음 머리의 왼쪽 위에서 아래로 감아 들어오는 짧은 호('(' 모양) — 꾸밈음에서 본음으로 가는 짧은 이음줄이나 밀어 올려 부르는
+    표시(진도아리랑 3마디·편수대엽 2마디·경복궁타령 5마디). 너무 가팔라 보통 이음줄 찾기에 걸리지 않는다. 이미 그려진 호가 덮지 않는 것만
+    원본 윤곽 그대로 그 음에 붙인다. 반환: 마디 번호들."""
+    H, W = gray.shape[:2]
+    arcs = _arc_points(score)
+    out = []
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        for e in m.elements:
+            if e.kind != "note" or e.is_grace or not e.src_bbox or e.staff_no - 1 >= len(grp) \
+                    or any(a.get("kind") == "orn_shape" for a in (e.articulations or [])):
+                continue
+            ys = grp[e.staff_no - 1]
+            il = _il(ys)
+            x0, y0, w, h = e.src_bbox
+            cx, cy = x0 + w / 2.0, y0 + h / 2.0
+            xa, xb = int(max(0, x0 - 1.8 * il)), int(min(W, x0 + 1.1 * w))
+            ya, yb = int(max(0, cy - 2.1 * il)), int(min(H, cy + 1.8 * il))
+            if xb - xa < il or yb - ya < 2 * il:
+                continue
+            raw = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
+            r = _no_staff(raw, ys, ya, il)
+            for o in m.elements:                           # 머리·기둥은 뺀다
+                if o.src_bbox:
+                    ox, oy, ow, oh = o.src_bbox
+                    r[max(0, int(oy - ya) - 1):max(0, int(oy + oh - ya) + 2), max(0, int(ox - xa) - 1):max(0, int(ox + ow - xa) + 2)] = 0
+                if getattr(o, "src_stem", None):
+                    sx = int(o.src_stem[0] - xa)
+                    r[max(0, int(o.src_stem[1] - ya)):max(0, int(o.src_stem[2] - ya) + 1), max(0, sx - 2):max(0, sx + 3)] = 0
+            r = cv2.morphologyEx(r, cv2.MORPH_CLOSE, np.ones((max(3, int(0.22 * il)), 3), np.uint8))
+            k, lab, st, _c = cv2.connectedComponentsWithStats(r, connectivity=8)
+            for j in range(1, k):
+                bx, by, bw, bh, ar = (int(v) for v in st[j])
+                if not (0.8 * il <= bw <= 1.9 * il and 0.8 * il <= bh <= 2.4 * il) or ar > 0.42 * bw * bh \
+                        or bx == 0 or by == 0 or bx + bw >= xb - xa or by + bh >= yb - ya:
+                    continue
+                gx, gy = bx + xa, by + ya
+                if not (x0 - 1.6 * il <= gx <= x0 - 0.45 * il and x0 - 0.25 * il <= gx + bw <= x0 + w and cy - 0.2 * il <= gy + bh <= cy + 1.6 * il
+                        and gy <= cy + 0.4 * il):
+                    continue
+                c = lab[by:by + bh, bx:bx + bw] == j
+                cols = [np.nonzero(c[:, q])[0] for q in range(bw)]
+                rows = [np.nonzero(c[q])[0] for q in range(bh)]
+                if any(len(q) == 0 for q in cols) or any(len(q) == 0 for q in rows):
+                    continue
+                # 왼쪽 변은 위에서 아래로, 밑변은 오른쪽으로 — 시작(위)은 왼쪽 3분의 1, 끝(오른쪽)은 아래 절반
+                top_x = rows[0].mean() / bw
+                end_y = cols[-1].mean() / bh
+                low_x = rows[-1].mean() / bw
+                if top_x > 0.45 or end_y < 0.5 or not 0.25 < low_x < 0.95:
+                    continue
+                # 휘어 있다: 시작–끝 직선보다 왼쪽 아래로 부르다
+                mx = int(0.35 * bw)
+                if cols[mx].mean() < (mx / float(bw)) * cols[-1].mean() + 0.12 * bh:
+                    continue
+                yy, xx = np.nonzero(c)
+                px, py = xx + gx, yy + gy
+                cov = np.zeros(len(px), bool)
+                for qx, qy in arcs:
+                    if qx.max() < gx - il or qx.min() > gx + bw + il:
+                        continue
+                    fx = np.interp(np.linspace(0, 1, 120), np.linspace(0, 1, len(qx)), qx)
+                    fy = np.interp(np.linspace(0, 1, 120), np.linspace(0, 1, len(qy)), qy)
+                    cov |= (np.hypot(px[:, None] - fx[None], py[:, None] - fy[None]).min(axis=1) < 0.22 * il)
+                if cov.mean() > 0.75:
+                    continue
+                mask = np.zeros(raw.shape, bool)
+                mask[by:by + bh, bx:bx + bw] = c
+                poly = _outline(raw, mask, xa - cx, ya - cy)
+                if poly:
+                    e.articulations = list(e.articulations or []) + [
+                        {"kind": "orn_shape", "above": False, "dx": gx + bw / 2.0 - cx, "dy": gy + bh / 2.0 - cy, "poly": poly, "w": float(bw)}]
+                    out.append(m.number)
+                    break
+    return out
+
+
+def find_hooked_waves(score, gray, staff_groups):
+    """[v9.72] 'C'처럼 크게 감고 시작해 물결로 이어지는 요성(진도아리랑: 가사 바로 위) — 감는 고리 때문에 물결선 찾기에 걸리지 않는다.
+    오선 아래에서 물결을 찾고 바로 왼쪽의 고리까지 한 윤곽으로 그 위의 음에 붙인다. 반환: 마디 번호들."""
+    H, W = gray.shape[:2]
+    out = []
+    for sid, grp in (staff_groups or {}).items():
+        for sn, ys in enumerate(grp, 1):
+            il = _il(ys)
+            ns = [(m, e) for m in score.measures if m.system == sid for e in m.elements
+                  if e.kind == "note" and e.src_bbox and e.staff_no == sn and not e.is_grace]
+            if not ns:
+                continue
+            ya, yb = int(ys[4] + 0.4 * il), int(min(H, ys[4] + 5.0 * il))
+            if yb - ya < 2 * il:
+                continue
+            raw = (gray[ya:yb] < 140).astype(np.uint8)
+            k, lab, st, _c = cv2.connectedComponentsWithStats(raw, connectivity=8)
+            for j in range(1, k):
+                x, y, w, h, ar = (int(v) for v in st[j])
+                if not (3.0 * il <= w <= 14 * il and 0.5 * il <= h <= 2.0 * il) or ar > 0.45 * w * h or y == 0 or y + h >= yb - ya:
+                    continue
+                c = lab[y:y + h, x:x + w] == j
+                cnt = c.sum(axis=0)
+                if (cnt == 0).any():
+                    continue
+                mid = (c * np.arange(h)[:, None]).sum(axis=0) / cnt
+                tail = mid[int(min(1.6 * il, 0.4 * w)):]       # 고리 뒤쪽만
+                if len(tail) < 1.6 * il:
+                    continue
+                s = np.convolve(tail, np.ones(3) / 3.0, mode="valid")
+                turns, d, ext = 0, 0, s[0]
+                hy = 0.12 * il
+                for v in s:
+                    if d >= 0 and v > ext:
+                        ext = v
+                        d = 1
+                    elif d <= 0 and v < ext:
+                        ext = v
+                        d = -1
+                    elif d > 0 and ext - v > hy:
+                        turns, d, ext = turns + 1, -1, v
+                    elif d < 0 and v - ext > hy:
+                        turns, d, ext = turns + 1, 1, v
+                hook = np.nonzero(c[:, :int(1.4 * il)].any(axis=1))[0]
+                hooked = hook[-1] - hook[0] >= 1.35 * np.ptp(tail)      # 짧은 물결(두 번)은 앞에 큰 고리가 또렷할 때만
+                if turns < (4 if hooked else 6) or np.ptp(tail) > 1.1 * il:
+                    continue
+                near = [t for t in ns if x - 1.4 * il <= t[1].src_bbox[0] + t[1].src_bbox[2] / 2.0 <= x + 2.6 * il]
+                if not near:
+                    continue
+                m, e = min(near, key=lambda t: abs(t[1].src_bbox[0] + t[1].src_bbox[2] / 2.0 - x - 0.6 * il))
+                old = [a for a in (e.articulations or []) if a.get("kind") == "yoseong"]
+                hy_ = e.src_bbox[1] + e.src_bbox[3] / 2.0       # 이음줄 토막까지 묶어 잰 것은 버리고 다시 잰다(진도아리랑 5마디)
+                if any(0.7 * w <= (a.get("w") or 0) <= 1.12 * w and abs(hy_ + (a.get("dy") or 0) - (ya + y + h / 2.0)) < 0.4 * il for a in old):
+                    continue
+                e.articulations = [a for a in (e.articulations or []) if a not in old]      # 고리 조각만 붙어 있던 것
+                cx, cy = e.src_bbox[0] + e.src_bbox[2] / 2.0, e.src_bbox[1] + e.src_bbox[3] / 2.0
+                xl, xr = max(0, x - 2), min(W, x + w + 2)
+                poly = _outline(raw[:, xl:xr].copy(), lab[:, xl:xr] == j, xl - cx, ya - cy)
+                if poly:
+                    e.articulations = list(e.articulations or []) + [
+                        {"kind": "yoseong", "above": False, "dx": x + w / 2.0 - cx, "dy": ya + y + h / 2.0 - cy, "poly": poly, "w": float(w)}]
+                    out.append(m.number)
+    return out
+
+
+def mark_stemless(score, gray, staff_groups):
+    """[v9.72] 원본에 기둥 없이 머리만 찍힌 4분·2분음표(진도아리랑 3마디) — 머리 양옆에 세로줄이 전혀 없으면 no_stem을 적는다. 반환: 수."""
+    H, W = gray.shape[:2]
+    n = 0
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        for e in m.elements:
+            if e.kind != "note" or e.is_grace or e.duration_base not in (2, 4) or not e.src_bbox or getattr(e, "src_stem", None) \
+                    or e.chord_group not in (-1, None) or e.beam_group not in (-1, None) or e.staff_no - 1 >= len(grp):
+                continue
+            il = _il(grp[e.staff_no - 1])
+            x0, y0, w, h = e.src_bbox
+            r = (gray[int(max(0, y0 - 2.4 * il)):int(min(H, y0 + h + 2.4 * il)), int(max(0, x0 - 0.35 * il)):int(min(W, x0 + w + 0.35 * il))] < 140)
+            best = 0
+            for q in range(r.shape[1]):
+                run = 0
+                for v in r[:, q]:
+                    run = run + 1 if v else 0
+                    best = max(best, run)
+            if best < 1.6 * il:
+                e.no_stem = True
+                n += 1
+    return n
