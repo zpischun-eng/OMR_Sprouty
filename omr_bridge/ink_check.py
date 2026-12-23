@@ -12305,10 +12305,10 @@ def detect_repeat_signs(score, gray, staff_groups):
     for m in ms:
         grp = (staff_groups or {}).get(m.system) or []
         bd = getattr(m, "_src_bounds", None)
-        if not grp or not bd or bd[1] > 1e8:
+        if not grp or not bd:
             continue
         il = (grp[0][4] - grp[0][0]) / 4.0
-        if m.end_barline != "repeat_end":
+        if m.end_barline != "repeat_end" and bd[1] < 1e8:   # [v9.74] 오른쪽 끝을 모르는 마디도 '시작'은 본다(성가 295번 3쪽)
             if all(_repeat_dots_at(gray, ys, il, bd[1] - 1.6 * il, bd[1] - 0.05 * il) is not None for ys in grp):
                 m.end_barline = "repeat_end"
                 ends.append(m.number)

@@ -939,6 +939,14 @@ def diff_page(pd):
             if sysno == line and x0 <= cx <= x1:
                 meas = num
                 break
+        # 종이 끝에서 잘려 인쇄된 줄의 반쪽 기호(성가 295번 3쪽 둘째 줄)는 원본 자체가 모자란 것이라 마디를 붙이지 않는다
+        cut_ = x + bw > a.shape[1] - 5 * il and a[max(0, int(cy - 2 * il)):int(cy + 2 * il), -2:].any()
+        if meas is None and line is not None and dist <= il and mp >= 2 * ep and not cut_:
+            # [v9.74] 편집 악보의 마지막 마디선 오른쪽에 남은 원본 기호 — 마디 번호가 없어 '확인할 마디'에서
+            # 빠졌다. 같은 줄에서 바로 왼쪽 마디의 것으로 본다
+            left_ = [(x1, num) for num, sysno, _x0, x1 in pd.boxes if sysno == line and x1 < cx]
+            if left_:
+                meas = max(left_)[1]
         bt_ = _classify(bw2, bh2, mp, ep, il)
         ident, isc = "", ""
         if bt_ != "moved" and mp >= 2 * ep:          # [v7.96] 붉은 덩어리 = 미인식 — 무슨 기호인지 알아본다

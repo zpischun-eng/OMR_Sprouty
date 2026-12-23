@@ -2155,3 +2155,121 @@ def find_gugak_marks(score, gray, staff_groups):
                             put([j], min(ns, key=lambda t: abs(t[2] - x - w / 2.0)), "orn_shape")
                             break
     return out
+
+
+def _ledger_ok(gray, ys, il, box):
+    """오선 밖(0.8칸 넘게) 머리라면 첫 덧줄이 머리 양옆으로 나와 있는가. 오선 안이면 True."""
+    x, y, w, h = box
+    cy = y + h / 2.0
+    if max(ys[0] - cy, cy - ys[4]) / il <= 0.8:
+        return True
+    ly = int(ys[0] - il if cy < ys[0] else ys[4] + il)
+    W = gray.shape[1]
+    side = [gray[max(0, ly - 3):ly + 4, int(max(0, c - 1)):int(c + 2)].min() < 140
+            for c in (x - 0.2 * il, x + w + 0.2 * il) if 0 <= c < W - 2]
+    return bool(side) and all(side)
+
+
+def drop_false_added_notes(score, gray, staff_groups):
+    """[v9.74] 우리가 되살려 넣은 음 가운데 머리가 아닌 것(성가 295번 3쪽: 코드 글자 A를 C6으로) — 상자가 머리답지 않게 좁고 높으며
+    (높이가 폭의 1.4배 넘음) 오선 밖인데 덧줄도 없으면 지운다. 반환: 마디 번호들."""
+    out = []
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        for e in list(m.elements):
+            if e.kind != "note" or not getattr(e, "auto_added", False) or e.is_grace or not e.src_bbox or e.staff_no - 1 >= len(grp):
+                continue
+            ys = grp[e.staff_no - 1]
+            il = _il(ys)
+            if e.src_bbox[3] > 1.4 * e.src_bbox[2] and not _ledger_ok(gray, ys, il, e.src_bbox):
+                m.elements.remove(e)
+                score.arcs[:] = [a for a in score.arcs if a.start is not e and a.stop is not e]
+                out.append(m.number)
+    return out
+
+
+def drop_ties_over_rests(score, gray, staff_groups):
+    """[v9.74] 쉼표를 사이에 둔 두 음을 붙임줄로 이은 것(옹헤야: 8분음표–쉼표–8분음표, 원본에 선이 없음) — 붙임줄은 쉼표를 건너뛸 수
+    없다. 재생하면 두 음이 한 음으로 이어지므로 지운다. 반환: 마디 번호들."""
+    # 성부가 1·2로 갈려 읽힌 이웃 음끼리도 이어지므로(옹헤야), 두 음 가운데 어느 쪽 성부의 쉼표든 사이에 있으면 본다
+    out = []
+    seq = {}
+    for m in sorted(score.measures, key=lambda q: q.number):
+        for e in m.elements:
+            if not e.is_grace:
+                seq.setdefault(e.staff_no, []).append((m, e))
+    for a in list(score.arcs):
+        if a.kind != "tie" or not a.start or not a.stop or getattr(a, "src_curve", None) or getattr(a, "src_poly", None) \
+                or getattr(a, "src_curve_a", None) or getattr(a, "src_curve_b", None):
+            continue
+        q = seq.get(a.start.staff_no) or []
+        i = next((k for k, (_m, e) in enumerate(q) if e is a.start), None)
+        j = next((k for k, (_m, e) in enumerate(q) if e is a.stop), None)
+        if i is None or j is None or j <= i + 1 or q[i][0].system != q[j][0].system or not a.start.src_bbox or not a.stop.src_bbox:
+            continue
+        x0, x1, vs = a.start.src_bbox[0], a.stop.src_bbox[0], (a.start.voice_no, a.stop.voice_no)
+        if not any(e.kind == "rest" and e.voice_no in vs and e.src_bbox and x0 < e.src_bbox[0] < x1 for _m, e in q[i + 1:j]):
+            continue
+        score.arcs.remove(a)
+        a.start.tie_start = a.stop.tie_stop = False
+        out.append(q[i][0].number)
+    return sorted(set(out))
+
+
+def add_diamond_chord_heads(score, gray, staff_groups):
+    """[v9.74] 속이 빈 마름모 머리의 화음에서 가운데 머리를 놓친 것(음악사 18마디: 도·레·파 가운데 레) — 이웃 머리와 2도로 맞닿은
+    마름모는 하나로 뭉쳐 읽힌다. 마름모의 네 변을 대어 보아 모두 잉크가 받치는 높이에 머리를 더한다. 반환: 마디 번호들."""
+    import copy
+    from score.model import _alter_map
+    H, W = gray.shape[:2]
+    out = []
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        ch = {}
+        for e in m.elements:
+            if e.kind == "note" and (getattr(e, "head", "") or "") == "diamond" and e.duration_base == 2 and e.src_bbox \
+                    and e.chord_group not in (-1, None) and e.staff_no - 1 < len(grp):
+                ch.setdefault((e.staff_no, e.chord_group), []).append(e)
+        for (sn, _g), es in ch.items():
+            ys = grp[sn - 1]
+            il = _il(ys)
+            half = il / 2.0
+            ink = cv2.dilate(_no_staff((gray < 150).astype(np.uint8)[int(max(0, ys[0] - 4 * il)):int(min(H, ys[4] + 4 * il))],
+                                       ys, int(max(0, ys[0] - 4 * il)), il), np.ones((3, 3), np.uint8))
+            oy = int(max(0, ys[0] - 4 * il))
+
+            def score_at(cx, cy, rx, ry):
+                s = []
+                for a, b in (((-1, 0), (0, -1)), ((0, -1), (1, 0)), ((1, 0), (0, 1)), ((0, 1), (-1, 0))):
+                    t = np.linspace(0.12, 0.88, 14)
+                    X = np.round(cx + rx * (a[0] + (b[0] - a[0]) * t)).astype(int)
+                    Y = np.round(cy + ry * (a[1] + (b[1] - a[1]) * t) - oy).astype(int)
+                    if X.min() < 0 or X.max() >= W or Y.min() < 0 or Y.max() >= ink.shape[0]:
+                        return 0.0
+                    s.append(float(ink[Y, X].mean()))
+                return min(s)
+            have = {int(round((e.src_bbox[1] + e.src_bbox[3] / 2.0 - ys[0]) / half)) for e in es}
+            ref = es[0]
+            cxs = sorted({e.src_bbox[0] + e.src_bbox[2] / 2.0 for e in es})
+            for p in range(min(have) + 1, max(have)):      # 위아래 끝 머리 사이만
+                if p in have:
+                    continue
+                best = max(((score_at(cx + dx, ys[0] + p * half + dy, rx * il, 0.5 * il), cx + dx) for cx in cxs
+                            for dx in np.arange(-0.2 * il, 0.21 * il, 0.1 * il) for dy in (-2, -1, 0, 1, 2) for rx in (0.52, 0.56, 0.6)),
+                           default=(0.0, 0.0))
+                if best[0] < 0.8:
+                    continue
+                step_no = {"C": 0, "D": 1, "E": 2, "F": 3, "G": 4, "A": 5, "B": 6}
+                rp = int(round((ref.src_bbox[1] + ref.src_bbox[3] / 2.0 - ys[0]) / half))
+                dia = ref.octave * 7 + step_no[ref.step] - (p - rp)
+                e = copy.copy(ref)
+                e.step, e.octave = "CDEFGAB"[dia % 7], dia // 7
+                e.alter = _alter_map(score.key_at(m.number)).get(e.step, 0)
+                e.accidental, e.acc_dx, e.articulations, e.dynamic, e.harmony, e.harmony2 = None, None, [], None, None, None
+                e.fermata, e.lyrics, e.tie_start, e.tie_stop, e.slur_start, e.slur_stop = False, {}, False, False, False, False
+                w, h = ref.src_bbox[2], ref.src_bbox[3]
+                e.src_bbox = (int(best[1] - w / 2.0), int(ys[0] + p * half - h / 2.0), w, h)
+                e.auto_added = True
+                m.elements.insert(m.elements.index(ref) + 1, e)
+                out.append(m.number)
+    return out

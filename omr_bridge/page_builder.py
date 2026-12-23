@@ -676,6 +676,11 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             if _sf:
                 notes.append("스타카토로 읽힌 늘임표를 바로잡았습니다: " + ", ".join(f"{q_}마디" for q_ in _sf))
             from omr_bridge import source_extras as _sx                              # [v9.73]
+            for _fn, _msg in ((_sx.drop_false_added_notes, "글자를 음표로 되살린 것을 지웠습니다"),          # [v9.74]
+                              (_sx.add_diamond_chord_heads, "마름모 화음에서 놓친 머리를 넣었습니다")):
+                _r = _fn(score, ik._gray(img, up), groups)
+                if _r:
+                    notes.append(_msg + ": " + ", ".join(f"{q_}마디" for q_ in _r))
             _ncv = _sx.compose_second_voice(score, ik._gray(img, up), groups)        # [v9.73]
             if _ncv:
                 notes.append("빠져 있던 성부를 원본에서 모아 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _ncv))
@@ -953,6 +958,10 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         _ikf.drop_flag_arcs(score, ctx.get("staff_groups") or {})
         _gf = _ikf._gray(img, ctx.get("_upscale_factor") or 1.0)
         _ikf.drop_inkless_arcs(score, _gf, ctx.get("staff_groups") or {})             # [v9.50]
+        from omr_bridge import source_extras as _sxf
+        _ntr = _sxf.drop_ties_over_rests(score, _gf, ctx.get("staff_groups") or {})    # [v9.74]
+        if _ntr:
+            notes.append("쉼표를 건너뛴 붙임줄(원본에 없음)을 지웠습니다: " + ", ".join(f"{q_}마디" for q_ in _ntr))
         _ikf.mark_printed_rests(score, _gf)                                            # [v9.50]
         _ikf.link_grace_beams(score, _gf, ctx.get("staff_groups") or {})              # [v9.50]
         _n_sa = _ikf.drop_staffline_arcs(score, _ikf._gray(img, ctx.get("_upscale_factor") or 1.0),
