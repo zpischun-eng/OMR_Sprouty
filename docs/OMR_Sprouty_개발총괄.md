@@ -319,7 +319,7 @@ OMR_Sprouty_v1.00/
 - **볼타 꺾쇠**: 번호 글자가 옛 엔진 기준 크기(ss×2.6×3 ≈ 7칸)로 남아 오선을 덮었다 → 숫자 높이 약 2칸(_font(ss×2.7)). 다리 2칸, 선 굵기 0.1칸, 가로선은 왼쪽 다리에서 시작(마디선 쪽으로 삐져나오지 않게). 높이는 오선 위 4칸(원본과 같게). 줄 첫 마디의 볼타는 음자리표·조표 뒤(첫 음 1.2칸 앞)에서 시작. 오른쪽 다리는 되돌이(:|)로 끝나는 볼타만(마지막 볼타·줄을 넘는 볼타는 열린 끝).
 - **배포 zip 한글 파일명**: 리눅스 `zip` 명령은 파일명을 UTF-8로 넣으면서 'UTF-8 표시(일반 목적 플래그 11번)'를 켜지 않아, Windows가 CP949로 읽어 `OMR_Sprouty_媛쒕컻珥앷큵.md`처럼 깨졌다. 이제 파이썬 `zipfile`로 묶는다(한글 이름에 UTF-8 표시가 자동으로 켜짐). 개발총괄 문서는 소스의 `docs/`에 들어 있다.
 
-### v9.73 — 빠진 성부 되살리기(R17·R18·S20·M27·M28·V11·N49·X29·M29)
+### v9.73 — 빠진 성부 되살리기(R17·R18·S20·M27·M28·V21·N49·X29·M29)
 - `compose_second_voice`: 읽히지 않은 머리·쉼표를 모아 위 기둥·아래 기둥 성부가 각각 마디를 정확히 채우는 배치가 하나뿐일 때만 넣는다(보표 하나짜리 악보만).
 - `add_opposite_voice`(같은 자리의 반대 기둥 음), `join_continuing_voices`(셋으로 쪼갠 성부 합치기), `editing._omitted_rest_voices`(두 성부가 쉼표 하나를 함께 쓰는 경우).
 - `find_plain_dynamics`, `find_tip_staccatos`, `find_gugak_marks`, `separate_nested_slurs`, `measure_tail_key`, `drop_word_sigimsae`, `gugak._drop_box_voltas`·`_marks_over_boxes`.
