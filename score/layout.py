@@ -908,6 +908,8 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
             layout.marks.append({"kind": nv["kind"], "x": nv["x"] * sx, "y": nv["y"] * sy,
                                  "h": nv["h"] * sy if nv.get("h") else None,
                                  "hw": nv["hw"] * sx if nv.get("hw") else None, "text": nv.get("text")})
+            if nv.get("ink"):                       # [v10.0] 원본 잉크 윤곽 그대로(가운데에서 잰 거리)
+                layout.marks[-1]["ink"] = [([(px * sx, py * sy) for px, py in pts], hole) for pts, hole in nv["ink"]]
             if nv.get("rel"):                       # [v9.60] 원본 곡선(시작점 기준 거리)
                 layout.marks[-1]["rel"] = [v * (sy if i_ % 2 else sx) for i_, v in enumerate(nv["rel"])]
     for ot in (getattr(score, "ottavas", None) or []):

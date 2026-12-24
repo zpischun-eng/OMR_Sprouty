@@ -502,13 +502,19 @@ def extract_other_text(pdf_path, page_index, dpi, crop_x0, crop_y0, header_limit
             else:
                 runs[-1].append(c)
         for run in runs:
-            text, prev_r = "", None
+            text, prev_r, cxs = "", None, []
             for c in run:
                 if prev_r is not None and (c[5] or c[2] - prev_r > h * 0.8):
                     text += " "
+                    cxs.append(None)
                 text += c[4]
+                cxs += [(float(c[2]), float(c[3]), float(c[0]), float(c[1]))] * len(c[4])
                 prev_r = c[3]
+            cxs = cxs[len(text) - len(text.lstrip()):][:len(text.strip())]      # [v10.0] 글자마다 왼쪽·오른쪽 끝(나눌 때 쓴다)
             text = text.strip()
+            for nav_ in ("D.C.", "D.S."):              # [v10.0] 기울어진 큰 글자의 점이 앞 글자 밑으로 들어가 'D..C'로 읽힌 것(성가 40번)
+                if text != nav_ and text[:1] == "D" and sorted(text.replace(" ", "")) == sorted(nav_):
+                    text, cxs = nav_, []
             # 절 번호: 가사 줄 안 + 보표 시작선보다 충분히 안쪽(마디 번호는 시작선 근처 위쪽)
             in_lyric_run = any(lo < (run[0][0] + run[0][1]) / 2 < hi and run[0][2] > xl + 2.5 * il
                                for lo, hi, xl in lyric_zones)
@@ -526,7 +532,7 @@ def extract_other_text(pdf_path, page_index, dpi, crop_x0, crop_y0, header_limit
                           "y": (min(c[0] for c in run) + max(c[1] for c in run)) / 2,
                           "h": max(c[1] - c[0] for c in run),
                           "bold": sum(1 for c in run if c[6]) * 2 > len(run),
-                          "face": run[0][7] if len({c[7] for c in run}) == 1 else "", "raw": text})      # [v9.62] Times 갈래 글꼴 이름표
+                          "face": run[0][7] if len({c[7] for c in run}) == 1 else "", "raw": text, "cxs": cxs})      # [v9.62] Times 갈래 글꼴 이름표
     return items
 
 

@@ -707,6 +707,9 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             if _nov:
                 notes.append("같은 자리의 다른 성부 음을 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _nov))
             _sx.find_tip_staccatos(score, ik._gray(img, up), groups)                 # [v9.73]
+            _fdy = _sx.drop_false_dynamics(score, ik._gray(img, up), groups)         # [v10.0]
+            if _fdy:
+                notes.append("글자를 셈여림으로 읽은 것을 지웠습니다: " + ", ".join(f"{q_}마디 {k_}" for q_, k_ in _fdy))
             _npd = _sx.find_plain_dynamics(score, ik._gray(img, up), groups)         # [v9.73]
             if _npd:
                 notes.append("놓친 셈여림을 넣었습니다: " + ", ".join(f"{q_}마디 {k_}" for q_, k_ in _npd))
@@ -1065,6 +1068,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         _sxl.reorder_added(score)                                                   # [v9.98]
         _slb = _sxl.settle_leading_bars(score, pm.barlines, pm.barline_types)       # [v9.98]
         _sxl.tidy_groups(score, _gl, pm.staff_groups)
+        from omr_bridge import finetune as _ft
+        pm.notes += _ft.run(score, _gl, pm.staff_groups)                            # [v10.0]
         if _slb:
             pm.notes.append("줄 맨 앞 도돌이표를 제자리에 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _slb))
     except Exception:
@@ -1073,6 +1078,14 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     try:                                                       # [v9.98] 겹쳐 보고 남은 선을 고친다
         from omr_bridge import selfcheck as _sc
         pm.notes += _sc.run(pm, doc.stacked_bgr)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+    try:                                                       # [v10.0] 글자(코드 D 등)를 셈여림으로 넣은 것
+        from omr_bridge import source_extras as _sxd
+        _ld = _sxd.letter_dynamics(score, pm.header_items)
+        for _m, _e in _ld:
+            _e.dynamic = None
     except Exception:
         import traceback
         traceback.print_exc()
@@ -1274,7 +1287,13 @@ def attach_pdf_chords(score, text_items, staff_groups, il):
                 else:
                     groups.append([i, pos, tk, is_nav])
             for i, j, txt, _nav in groups:
-                split_items.append(dict(it, text=txt, x0=x0 + i * per, x1=x0 + j * per))
+                q_ = [v for v in (it.get("cxs") or [])[i:j] if v] if len(it.get("cxs") or []) == len(t) else []
+                # [v10.0] 글자마다 잰 자리로 나눈다 — 고르게 나누면 코드 옆 'D.C.'가 반 칸 밀리고 원본 글꼴도 잃었다(성가 40·94·225번)
+                split_items.append(dict(it, text=txt, x0=min(v[0] for v in q_) if q_ else x0 + i * per,
+                                        x1=max(v[1] for v in q_) if q_ else x0 + j * per, raw=txt if q_ else it.get("raw"), cxs=None))
+                if q_:                                    # 높이도 제 글자의 것으로(코드와 D.C.의 높이가 다르다)
+                    a_, b_ = min(v[2] for v in q_), max(v[3] for v in q_)
+                    split_items[-1].update(y=(a_ + b_) / 2.0, h=max(v[3] - v[2] for v in q_))
         else:
             split_items.append(it)
     text_items = split_items

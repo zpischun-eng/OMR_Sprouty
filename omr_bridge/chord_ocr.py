@@ -334,10 +334,20 @@ def _word_boxes(gray, score, staff_groups, il0, covered):
             if y1 - y0 < 1.5 * il:
                 continue
             band = _mask_known(gray[y0:y1], score, y0, y1, il)
+            cov_ = np.zeros(band.shape[:2], bool)
             for bx0, by0, bx1, by1 in covered:
                 ya, yb = int(max(0, by0 - y0)), int(min(y1 - y0, by1 - y0))
                 if yb > ya:
-                    band[ya:yb, int(max(0, bx0)):int(min(W, bx1))] = 255
+                    cov_[ya:yb, int(max(0, bx0)):int(min(W, bx1))] = True
+            if cov_.any():
+                # [v10.0] 옆 기호(f) 상자에 가장자리만 걸친 글자는 통째로 남긴다(중학생의 꿈 13마디: 'f' 옆 C의 왼쪽이 잘려 못 읽음)
+                n_, l_, s_, _c = cv2.connectedComponentsWithStats((band < 140).astype(np.uint8), connectivity=8)
+                in_ = np.bincount(l_[cov_], minlength=n_)
+                keep_ = [j for j in range(1, n_) if 0 < in_[j] < 0.25 * s_[j][4] and 0.8 * il <= s_[j][3] <= 1.9 * il
+                         and 0.5 * il <= s_[j][2] <= 1.5 * il]                 # (큰 ff까지 남기면 옆의 코다와 한 묶음이 된다)
+                if keep_:
+                    cov_ &= ~np.isin(l_, keep_)
+                band[cov_] = 255
             n, _lab, st, _c = cv2.connectedComponentsWithStats((band < 140).astype(np.uint8), connectivity=8)
             cs = [tuple(int(v) for v in st[j][:4]) for j in range(1, n)
                   if 0.12 * il <= st[j][3] <= 4.2 * il and st[j][2] <= 4.5 * il and st[j][4] >= 0.01 * il * il
@@ -367,6 +377,20 @@ def _word_boxes(gray, score, staff_groups, il0, covered):
                             rest_ = [r for r in g if r not in near]
                             groups[groups.index(g)] = rest_
                             break
+            if above:
+                # [v10.0] 셈여림 f·p 바로 옆에 붙은 한 글자 코드('f C' — 중학생의 꿈 13마디)는 떼어 따로 읽는다
+                from omr_bridge import brush
+                for g in list(groups):
+                    if len(g) != 2:
+                        continue
+                    d_, c_ = sorted(g)
+                    if not (1.2 * il <= d_[3] <= 2.9 * il and 0.8 * il <= c_[3] <= 2.0 * il and 0.45 * c_[3] <= c_[2] <= 1.3 * c_[3]):
+                        continue
+                    win_ = _lab[d_[1]:d_[1] + d_[3], d_[0]:d_[0] + d_[2]]
+                    sc_ = brush.match_templates(win_ == np.bincount(win_[win_ > 0]).argmax(), il)
+                    if max(sc_.get("dyn:f", 0.0), sc_.get("dyn:p", 0.0)) >= 0.72:
+                        groups[groups.index(g)] = [d_]
+                        groups.append([c_])
             for g in groups:
                 gx0, gy0 = min(q[0] for q in g), min(q[1] for q in g)
                 gx1, gy1 = max(q[0] + q[2] for q in g), max(q[1] + q[3] for q in g)
@@ -395,6 +419,32 @@ def _ocr_lines(crops, exe, tdir):
             res[k][0] = (res[k][0] + " " + t).strip()
             res[k][1].append(cf)
     return [(t, (sum(c) / len(c)) if c else 0.0) for t, c in res]
+
+
+_SYN = {}
+
+
+def _syn_scores(ink):
+    """[v10.0] 홀로 선 글자 하나를 글꼴로 그린 A~G와 견준 닮음 {글자: 0~1}."""
+    from omr_bridge import brush
+    from PIL import Image, ImageDraw
+    from score.render import _font_chord_w, _font_times
+    if not _SYN:
+        for f in (_font_chord_w(200, False), _font_chord_w(200, True), _font_times(200, "times-bi"), _font_times(200, "times-b")):
+            for ch in "ABCDEFG" if f is not None else "":
+                im = Image.new("L", (340, 340), 0)
+                ImageDraw.Draw(im).text((70, 250), ch, font=f, fill=255, anchor="ls")
+                t = brush._trim(np.array(im) > 127)
+                if t is not None:
+                    _SYN.setdefault(ch, []).append(t.astype(np.uint8))
+    h, w = ink.shape[:2]
+    out = {}
+    for ch, ts in _SYN.items():
+        for t in ts:
+            if 0.75 <= (w / float(h)) / (t.shape[1] / float(t.shape[0])) <= 1.33:
+                v = cv2.resize(t, (max(2, int(round(t.shape[1] * h / float(t.shape[0])))), h), interpolation=cv2.INTER_AREA) > 0
+                out[ch] = max(out.get(ch, 0.0), float(brush._iou_centered(ink, v)))
+    return out
 
 
 def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=110, ds_boxes=()):
@@ -480,7 +530,9 @@ def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=
         if above and n == 1 and on_row(b, 2.2) and 0.45 <= w / float(h) <= 1.3 and hs and 0.8 <= h / float(hs[len(hs) // 2]) <= 1.25:
             ink = gray[y0:y1, x0:x1] < 140
             sc = sorted(((max(brush._iou_centered(ink, t) for t in v), k) for k, v in tpl.items()), reverse=True)
-            if sc and sc[0][0] >= 0.8 and (len(sc) < 2 or sc[0][0] - sc[1][0] >= 0.08):
+            # [v10.0] 이 쪽에 본보기가 없는 글자와도 견준다(본보기에 G만 있으면 C를 G로 읽었다)
+            other = max([v for k, v in _syn_scores(ink).items() if k not in tpl] or [0.0]) if sc and sc[0][0] >= 0.8 else 0.0
+            if sc and sc[0][0] >= 0.8 and (len(sc) < 2 or sc[0][0] - sc[1][0] >= 0.08) and other < sc[0][0] - 0.02:
                 chords.append({"text": sc[0][1], "kind": "text", "x0": float(x0), "x1": float(x1),
                                "y": (y0 + y1) / 2.0, "h": float(h), "src": "ocr"})
                 continue
@@ -524,8 +576,16 @@ def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=
                 chords.append({"text": q2, "kind": "text", "x0": float(x0 + cx0), "x1": float(x0 + cx1), "y": y0 + (cy0 + cy1) / 2.0,
                                "h": float(cy1 - cy0), "src": "ocr"})
                 continue
+        sure = False
+        if above and n == 1 and t.strip() in ("O", "o", "0", "c", "(") and offs:      # 둥근 C를 O로 읽은 것
+            sy_ = _syn_scores(gray[y0:y1, x0:x1] < 140)
+            if sy_.get("C", 0.0) >= 0.85 and sy_["C"] >= max(v for k, v in sy_.items() if k != "C") + 0.03:
+                q, cf = "C", max(cf, 60)
+        if above and len(q or "") == 1 and q in "ABCDEFG" and n == 1 and 60 <= cf < 80 and offs:      # [v10.0] 글꼴 모양이 거들 때만
+            sy_ = sorted(((v, k) for k, v in _syn_scores(gray[y0:y1, x0:x1] < 140).items()), reverse=True)
+            sure = bool(sy_) and sy_[0][1] == q and sy_[0][0] >= 0.7 and (len(sy_) < 2 or sy_[0][0] - sy_[1][0] >= 0.04)
         if above and q and q[0] in "ABCDEFG" and _ch.is_chord_text(q) and cf >= 60 and y1 - y0 <= 2.3 * il \
-                and (len(q) > 1 or (cf >= 80 and offs)) and on_row(b):      # 한 글자는 같은 쪽에 다른 코드가 있을 때만
+                and (len(q) > 1 or ((cf >= 80 or sure) and offs)) and on_row(b):      # 한 글자는 같은 쪽에 다른 코드가 있을 때만
             chords.append({"text": q, "kind": "text", "x0": float(x0), "x1": float(x1), "y": (y0 + y1) / 2.0,
                            "h": float(y1 - y0), "src": "ocr"})
     return words, chords, syms

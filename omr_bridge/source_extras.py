@@ -1597,6 +1597,89 @@ def find_tip_staccatos(score, gray, staff_groups):
     return n
 
 
+_LETTERS = {}
+
+
+def _like_letter(c):
+    """잉크 조각이 기울어진 명조(코드 이름 글꼴)의 D·P·R·F·B와 얼마나 닮았나(0~1)."""
+    from . import brush
+    from PIL import Image, ImageDraw
+    from score.render import _font_times
+    if not _LETTERS:
+        for face in ("times-bi", "times-i"):
+            f = _font_times(200, face)
+            for ch in "DPRFB" if f is not None else "":
+                im = Image.new("L", (320, 320), 0)
+                ImageDraw.Draw(im).text((60, 240), ch, font=f, fill=255, anchor="ls")
+                t = brush._trim(np.array(im) > 127)
+                if t is not None:
+                    _LETTERS[face, ch] = t.astype(np.uint8)
+    best = 0.0
+    h, w = c.shape[:2]
+    for t in _LETTERS.values():
+        if 0.72 <= (w / float(h)) / (t.shape[1] / float(t.shape[0])) <= 1.35:
+            v = cv2.resize(t, (max(2, int(round(t.shape[1] * h / float(t.shape[0])))), h), interpolation=cv2.INTER_AREA) > 0
+            best = max(best, float(brush._iou_centered(c, v)))
+    return best
+
+
+def drop_false_dynamics(score, gray, staff_groups):
+    """[v10.0] Audiveris가 글자를 셈여림으로 읽은 것(라쿠카라차 25마디 코드 F를 p로, 라틴말 가사 'fru'의 f)을 지운다. 진짜 f·p는 글꼴 모양과
+    0.9 넘게 닮았고 이런 것은 0.61 아래였다. 기둥 등에 붙어 큰 덩어리가 된 것은 건드리지 않는다. 반환: [(마디, 기호)]."""
+    from . import brush
+    H, W = gray.shape[:2]
+    out = []
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        for e in m.elements:
+            d = e.dynamic
+            if not isinstance(d, dict) or not d.get("auto") or d.get("key") not in ("f", "p") or d.get("x") is None or d.get("y") is None \
+                    or e.staff_no - 1 >= len(grp):
+                continue
+            il = _il(grp[e.staff_no - 1])
+            r = int(3.2 * il)
+            x0, y0 = int(max(0, d["x"] - r)), int(max(0, d["y"] - r))
+            ink = (gray[y0:int(min(H, d["y"] + r)), x0:int(min(W, d["x"] + r))] < 140).astype(np.uint8)
+            if ink.size == 0:
+                continue
+            _k, lab, st, _c = cv2.connectedComponentsWithStats(ink, connectivity=8)
+            cx, cy, q = int(d["x"]) - x0, int(d["y"]) - y0, int(0.8 * il)
+            win = lab[max(0, cy - q):cy + q, max(0, cx - q):cx + q]
+            if not (win > 0).any():
+                continue
+            j = int(np.bincount(win[win > 0]).argmax())
+            x, y, w, h = (int(v) for v in st[j][:4])
+            if w > 2.4 * il or h > 2.7 * il or w < 0.4 * il or h < 0.9 * il or min(x, y, ink.shape[1] - x - w, ink.shape[0] - y - h) <= 0:
+                continue
+            if brush.match_templates(lab[y:y + h, x:x + w] == j, il).get("dyn:" + d["key"], 0.0) < 0.65:
+                out.append((m.number, d["key"]))
+                e.dynamic = None
+    return out
+
+
+def letter_dynamics(score, header_items=None):
+    """코드 이름이나 악보 안 글자 위에 겹쳐 넣은 자동 셈여림 [(마디, 음)] — 글자를 셈여림으로 잘못 읽은 것."""
+    box = []
+    for m in score.measures:
+        for e in m.elements:
+            hm = getattr(e, "harmony", None)
+            if hm and hm.get("x") is not None and hm.get("y") is not None:
+                w, h = hm.get("bw") or 0, hm.get("bh") or 0
+                if w and h:
+                    box.append((hm["x"] - w / 2.0, hm["y"] - h / 2.0, hm["x"] + w / 2.0, hm["y"] + h / 2.0))
+    for it in header_items or []:
+        if it.get("x0") is not None and it.get("y") is not None and it.get("h"):
+            box.append((it["x0"], it["y"] - it["h"] / 2.0, it.get("x1", it["x0"]), it["y"] + it["h"] / 2.0))
+    out = []
+    for m in score.measures:
+        for e in m.elements:
+            d = e.dynamic
+            if isinstance(d, dict) and d.get("auto") and d.get("x") is not None and d.get("y") is not None \
+                    and any(x0 <= d["x"] <= x1 and y0 <= d["y"] <= y1 for x0, y0, x1, y1 in box):
+                out.append((m, e))
+    return out
+
+
 def find_plain_dynamics(score, gray, staff_groups):
     """[v9.73] 오선 바로 위·아래에 홀로 찍힌 f·p·mf·mp를 놓친 것(사냥꾼의 합창 18마디 f). 둘레에 글자가 없고 글꼴 모양과 또렷이
     닮은 것만 넣는다. 반환: [(마디, 기호)]."""
@@ -1643,6 +1726,8 @@ def find_plain_dynamics(score, gray, staff_groups):
                     key = max(sc, key=sc.get)
                     rest = sorted(sc.values())
                     if sc[key] < 0.7 or (len(rest) > 1 and rest[-1] - rest[-2] < 0.1):
+                        continue
+                    if key == "p" and _like_letter(c) >= sc[key] - 0.04:      # [v10.0] 기울어진 코드 글자 D·P·F(성가 225·094·430번)
                         continue
                     # 둘레(좌우 1.6칸, 같은 높이)에 글자가 있으면 낱말의 한 글자다
                     x0, x1 = bx - 1.6 * il, bx + bw + 1.6 * il

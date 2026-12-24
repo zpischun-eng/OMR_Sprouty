@@ -552,7 +552,8 @@ def _harmony_boxes(score, il, sx, sy, dy, h, items=None):
                 continue
             x, y = hm["x"] * sx, hm["y"] * sy - dy
             if -3 * il < y < h + 3 * il:
-                out.append((x - 2.0 * il, y - 1.6 * il, x + 4.5 * il, y + 1.6 * il))
+                hw = (hm.get("bw") or 0) * sx / 2.0 + 0.3 * il           # [v10.0] 긴 코드(A/C#dim)는 왼쪽 끝이 상자 밖이었다(성가 231번)
+                out.append((x - max(2.0 * il, hw), y - 1.6 * il, x + max(4.5 * il, hw), y + 1.6 * il))
     # [v8.32] 글자 인식 도구가 없어 읽지 못한 그림 글자 자리 — 다섯째 값 "unread": 띠로 덮지 않고, 차이 덩어리 중
     # 음악 기호로 알아보지 못한 것(모름·글자·확신 0.75 미만)만 글자로 뺀다(셋잇단 3·이음줄·음표는 그대로 센다)
     for it in getattr(score, "unread_text", None) or []:

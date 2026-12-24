@@ -117,7 +117,13 @@ def find_layout(gray, staff_groups, staff_left, f=1.0):
                     cols = [c for c in range(reg.shape[1]) if reg[:int(best[1] * 0.9), c].mean() > 0.95]
                     thick = [c for c in cols if abs(c - best[0]) <= il]
                     if len(thick) >= max(3, 0.2 * il):
-                        info["bracket"] = (xa + (min(thick) + max(thick)) / 2.0, float(top), float(top + best[1]),
+                        nl = 0                          # [v10.0] 아래 꺾쇠를 뺀 획의 끝(꺾쇠는 그릴 때 붙는다): 왼쪽 끝 열에서 잰다
+                        while nl < reg.shape[0] and reg[nl, min(thick)]:
+                            nl += 1
+                        cx_ = xa + max(thick) + int(0.35 * il)
+                        curl = nl and ink[int(top + nl - 0.5 * il):int(min(H, top + nl + 0.7 * il)), cx_:cx_ + 3].any()
+                        y1_ = top + nl - 0.52 * il if curl else top + best[1]
+                        info["bracket"] = (xa + (min(thick) + max(thick)) / 2.0, float(top), float(y1_),
                                            float(max(thick) - min(thick) + 1))
         # [v6.14] 줄 머리 세로선: 노래 오선 왼쪽 끝에서 아래 타악기 한 줄까지 이어지는 가는 선(몽금포타령 —
         #   편집 화면에서 빠져 있었다). 오선 아래~타악기 줄 사이가 거의 다 잉크인 세로 열을 찾는다.
@@ -190,12 +196,18 @@ def make_five_line_image(gray, info, bar_xs, ts, clef_x0):
             if rows_.size and (yl - ya) - rows_.min() >= 1.2 * il and rows_.max() - (yl - ya) >= 1.2 * il \
                     and seg.mean() >= 0.18:
                 info["ts_plain_x"] = x0 + (a_ + b_) / 2.0
+                info["ts_plain_il"] = float(rows_.max() - rows_.min() + 1) / 4.0
+                info["ts_plain_y"] = float(ya + (rows_.max() + rows_.min()) / 2.0)
         canvas[ya:yb, x0 + lead[0][0] - 2:x0 + lead[0][1] + 3] = 255
         lead.pop(0)
     if lead and 1.0 * il <= lead[0][1] - lead[0][0] <= 4 * il and len(clusters) > 3:
         a_, b_ = lead[0]
         canvas[ya:yb, x0 + a_ - 3:x0 + b_ + int(0.3 * il)] = 255
         info["ts_x"] = x0 + (a_ + b_) / 2.0
+        r_ = np.nonzero(strip[:, a_:b_ + 1].any(axis=1))[0]
+        if b_ - a_ <= 2.2 * il and (yl - ya) - r_.min() >= 1.2 * il and r_.max() - (yl - ya) >= 1.2 * il \
+                and abs((yl - ya) * 2 - r_.min() - r_.max()) < 0.4 * il:        # 줄 위아래로 고른 숫자 둘(보통 박자표)
+            info["ts_plain_il"], info["ts_plain_y"] = float(r_.max() - r_.min() + 1) / 4.0, float(ya + (r_.max() + r_.min()) / 2.0)
     beam = _beam_height(canvas[ya:yb], il)
     t = max(2, int(th))
     for k in (-2, -1, 0, 1, 2):
@@ -435,4 +447,4 @@ def _read_perc(score, gray, info, ctx, f):
         long_bars = []
     return {"score": sub, "lay_args": lay_args, "y": info["perc"][0], "x0": info["perc"][1], "x1": info["perc"][2],
             "il": info["il"], "line": sid, "ts_x": info.get("ts_x"), "ts_symbol": getattr(score, "ts_symbol", None),
-            "ts_plain_x": info.get("ts_plain_x"), "ts": ts, "long_bars": long_bars, "staff_bot": info["staff"][4]}
+            "ts_plain_x": info.get("ts_plain_x"), "ts_plain_il": info.get("ts_plain_il"), "ts_plain_y": info.get("ts_plain_y"), "ts": ts, "long_bars": long_bars, "staff_bot": info["staff"][4]}

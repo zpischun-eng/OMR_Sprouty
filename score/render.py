@@ -931,6 +931,9 @@ def _draw_gugak_extras(img, layout, orig_w, orig_h, F, ss, left_margin):
         if _tx and p.get("ts") and not (p.get("ts_symbol") and str(p.get("ts_symbol")).startswith("gugak")):
             lines = [Y(p["y"]) + k * il for k in (-2, -1, 0, 1, 2)]
             try:
+                if p.get("ts_plain_il"):                  # [v10.0] 원본 숫자 크기로(SorrySorry: 한 줄 오선의 작은 4/4)
+                    il = p["ts_plain_il"] * ky * F
+                    lines = [Y(p["ts_plain_y"]) + k * il for k in (-2, -1, 0, 1, 2)]
                 _draw_time_sig_at(d, X(_tx), lines, lines[0], il, p["ts"][0], p["ts"][1])
             except Exception:
                 pass
@@ -1255,8 +1258,12 @@ def _draw_mark(d, mk, X, Y, ss, F):
         fnt = _font_header(ss * 1.6)
         d.text((X(mk["x"]), Y(mk["y"])), _MARK_TEXT[kind], font=fnt, fill=INK, anchor="mm")
         return
+    if kind == "ink":                                   # [v10.0] 악보 밖의 장단 줄 — 원본 윤곽 그대로
+        for pts, hole in mk.get("ink") or []:
+            d.polygon([(X(mk["x"] + px), Y(mk["y"] + py)) for px, py in pts], fill=(255, 255, 255) if hole else INK)
+        return
     if kind == "bar_fermata":                           # [v9.44] 마디선 위의 늘임표
-        _smufl_center(d, "\uE4C0", X(mk["x"]), Y(mk["y"]), ss)
+        _smufl_center(d, "\uE4C1" if mk.get("text") == "below" else "\uE4C0", X(mk["x"]), Y(mk["y"]), ss)
         return
     if kind == "src_rest":                              # [v9.70] 오선 밖의 다른 성부 온쉼표(그리기만)
         hw_, hh_ = mk["hw"] * F / 2.0, mk["h"] * F / 2.0
@@ -1557,7 +1564,7 @@ def _draw_system(d, sysL, header, F, ss, xoff, skip_header=False, one_line=False
             _draw_time_sig_at(d, tx, lines, top, ss, sys_ts[0], sys_ts[1], sys_ts[2])
         else:
             _draw_time_sig_at(d, tx, lines, top, ss, header["beats"], header["beat_type"],
-                              header.get("ts_symbol"))
+                              header.get("ts_symbol"), [X(sh_[k_]) if sh_.get(k_) is not None else None for k_ in ("g_head", "g_dot")])
 
 
 def _draw_clef_glyph(d, clef_k, cx, lines, ss):
@@ -1624,7 +1631,7 @@ def _draw_key_sig(d, kx, top, ss, fifths, clef_k, prev=None, gap=None, xs=None):
 TS_SRC_DX = 0.0     # 박자표 그리기 기준점(가운데)과 원본 가운데 x의 차이(칸)
 
 
-def _draw_time_sig_at(d, tx, lines, top, ss, beats, beat_type, ts_symbol=None):
+def _draw_time_sig_at(d, tx, lines, top, ss, beats, beat_type, ts_symbol=None, note_x=None):
     """박자표 하나를 (tx, 오선 기준) 위치에 그린다.
 
     [Tier2 신규] 기존에는 이 로직이 _draw_system() 안에 있어 시스템
@@ -1634,7 +1641,7 @@ def _draw_time_sig_at(d, tx, lines, top, ss, beats, beat_type, ts_symbol=None):
     """
     use_font = smufl.font_available()
     if isinstance(ts_symbol, str) and ts_symbol.startswith("gugak:"):
-        _draw_gugak_time(d, tx, lines, top, ss, ts_symbol, use_font)
+        _draw_gugak_time(d, tx, lines, top, ss, ts_symbol, use_font, note_x)
         return
     if use_font and ts_symbol in ("common", "cut"):
         font = smufl.get_font(smufl.size_for_staff_space(ss))
@@ -1651,7 +1658,7 @@ def _draw_time_sig_at(d, tx, lines, top, ss, beats, beat_type, ts_symbol=None):
         d.text((tx, top + ss * 3.0), str(beat_type), fill=INK, font=f, anchor="mm")
 
 
-def _draw_gugak_time(d, tx, lines, top, ss, sym, use_font):
+def _draw_gugak_time(d, tx, lines, top, ss, sym, use_font, note_x=None):
     """[v4.50] 국악식 박자표 — 위에 숫자(박 수), 아래에 한 박의 음표(점4분음표 등, 기둥 아래로).
     sym = "gugak:N:기본길이:점(0/1)"."""
     try:
@@ -1666,6 +1673,8 @@ def _draw_gugak_time(d, tx, lines, top, ss, sym, use_font):
     hy = lines[2] + ss * 0.5                           # 아래에서 둘째 칸(원본처럼 — 높은음자리 라4 자리)
     rx = ss * 0.62
     hx = tx - ss * 0.15
+    if note_x and note_x[0] is not None:                # [v10.0] 원본에서 잰 머리·점 자리
+        hx = note_x[0]
     head = smufl.GLYPHS["noteheadHalf"] if base <= 2 else smufl.GLYPHS["noteheadBlack"]
     if use_font:
         _smufl(d, head, hx, hy, ss)
@@ -1674,10 +1683,11 @@ def _draw_gugak_time(d, tx, lines, top, ss, sym, use_font):
     sx = hx - rx + max(1, ss * 0.06)
     d.line([sx, hy, sx, hy + ss * 3.0], fill=INK, width=max(2, int(ss * 0.14)))
     if base >= 8 and use_font:                         # 꼬리(아래로)
-        _smufl(d, smufl.GLYPHS["flag8thDown"] if base == 8 else "\uE243", sx, hy + ss * 3.0, ss)
+        _smufl(d, smufl.GLYPHS["flag8thDown"] if base == 8 else "\uE243", sx, hy + ss * 3.0, ss, anchor="ls")   # [v10.0] 기둥 끝에서
     if dot:
         r = ss * 0.17
-        d.ellipse([hx + rx + ss * 0.35 - r, hy - r, hx + rx + ss * 0.35 + r, hy + r], fill=INK)
+        px = note_x[1] if note_x and note_x[1] is not None else hx + rx + ss * 0.35
+        d.ellipse([px - r, hy - r, px + r, hy + r], fill=INK)
 
 
 def _sig_num(d, s, cx, center_y, ss):
@@ -2127,7 +2137,11 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
                 tip = st_
         d.line([xs, y_st, xs, tip], fill=INK, width=stem_w)
         if getattr(e, "is_grace", False) and not getattr(e, "grace_plain", False):
-            _draw_grace_slash(d, xs, y, up, ss)
+            sl_ = getattr(e, "grace_slash", None)
+            if sl_ and _lay_pristine(e):                   # [v10.0] 원본 빗금 자리
+                d.line([x + sl_[0] * KX, y + sl_[1] * KY, x + sl_[2] * KX, y + sl_[3] * KY], fill=INK, width=max(2, int(ss * 0.14)))
+            else:
+                _draw_grace_slash(d, xs, y, up, ss)
         if draw_flags:
             if use_font and n >= 1:
                 _smufl_flags(d, xs, tip, up, e.duration_base, ss, stem_w, _src_stem_tip(e, up, layout, F) is not None)
@@ -2402,10 +2416,14 @@ def _draw_group(d, gs, layout, F, ss, xoff=0):
                 # [v9.30] 원본에 반쪽 빔이 있으면 그 길이로
                 near_ = (xs[i] - xs[i - 1]) if i > 0 else (xs[i + 1] - xs[i]) if i < len(xs) - 1 else 0
                 kx_ = F * getattr(layout, "src_sx", 1.0)      # [v9.98] 확대해 인식한 악보는 배율까지(반쪽 빔이 길게 그려졌다)
-                hook = [abs(b_[2] - b_[0]) * kx_ for b_ in (getattr(notes[i].element, "src_beams", None) or [])
+                hook = [(abs(b_[2] - b_[0]) * kx_, (b_[0] + b_[2]) / 2.0) for b_ in (getattr(notes[i].element, "src_beams", None) or [])
                         if 0.5 * ss <= abs(b_[2] - b_[0]) * kx_ < 0.7 * near_] if src_line is not None else []
-                hl = min(hook) if hook else near_ * 0.45
-                if i > 0:
+                hl = min(hook)[0] if hook else near_ * 0.45
+                st_ = getattr(notes[i].element, "src_stem", None)
+                # [v10.0] 가운데 음의 반쪽 빔이 오른쪽으로 붙은 것(초수대엽 2마디)은 원본 쪽으로
+                if 0 < i < len(xs) - 1 and hook and st_ and min(hook)[1] > st_[0] + 0.2 * abs(min(hook)[0]) / kx_:
+                    a, b = xs[i], xs[i] + hl
+                elif i > 0:
                     a, b = xs[i] - hl, xs[i]
                 elif i < len(xs) - 1:
                     a, b = xs[i], xs[i] + hl

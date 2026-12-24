@@ -5363,8 +5363,12 @@ def reread_measures(score, blobs, img_bgr, staff_groups, scale=1.0, _dbg=None):
     H, W = gray.shape[:2]
     good = ("ok", "anacrusis", "time_change")
     heads = {}
+    ws_ = sorted(e.src_bbox[2] for m in score.measures for e in m.elements if e.kind == "note" and not e.is_grace and e.src_bbox
+                 and e.src_bbox[2] and not getattr(e, "cue", None))
+    wm_ = ws_[len(ws_) // 2] if ws_ else 0
     for b in blobs or []:
-        if b.get("kind") == "head" and b.get("measure") is not None and not b.get("small"):
+        if b.get("kind") == "head" and b.get("measure") is not None and not b.get("small") \
+                and b["box"][2] - b["box"][0] >= 0.72 * wm_:       # [v10.0] 꾸밈음의 작은 머리(초수대엽 2마디)는 박에 넣지 않는다
             heads.setdefault(b["measure"], []).append(b)
     # 빠진 머리가 없어도 박이 틀린 마디는 같은 방법으로 다시 읽어 본다(Reality 5마디 점16분, 18마디 놓친 꼬리+셋잇단)
     for m in score.measures:
@@ -9059,7 +9063,7 @@ def recover_dropped_notes(score, blobs, gray, staff_groups, only=None):
 # 교과서 민요(이어도 사나·밀양아리랑·강원도아리랑·아리랑…)는 박자표를 이렇게 적는다. Audiveris는 숫자는 버리고
 # 아래 음표를 1마디 첫 음으로 읽는다 → 1마디가 넘치고, 박자를 몰라 다른 마디 검사도 틀린다.
 # ---------------------------------------------------------------------------
-def _read_gugak_digit(ink, il):
+def _read_gugak_digit(ink, il, near=None):
     """국악식 박자표 위 숫자(2~16) 읽기 — 맞는 숫자, 또는 확실하지 않으면 None."""
     from . import brush
     t = brush._trim(ink) if ink is not None else None
@@ -9075,6 +9079,8 @@ def _read_gugak_digit(ink, il):
             best = max(best, brush._iou_centered(t, tt))
         sc.append((best, n))
     sc.sort(reverse=True)
+    if near is not None:                                 # [v10.0] 비슷하게 맞는 수를 모두(마디 길이로 고르게)
+        near += [n for v, n in sc if v >= 0.85 and v >= sc[0][0] - 0.08]
     if sc[0][0] >= 0.6 and sc[0][0] - sc[1][0] >= 0.08:
         return sc[0][1]
     # [v6.60] 두 자리 수(10·12·16)는 앞자리 '1'이 같아 차이가 작다 — 아주 잘 맞고(0.85 이상) 같은 앞자리끼리면
@@ -9194,7 +9200,7 @@ def detect_gugak_time(score, gray, staff_groups, force=False):
     return None
 
 
-def detect_gugak_time_in_symbol(score, gray, staff_groups):
+def detect_gugak_time_in_symbol(score, gray, staff_groups, keep=False):
     """[v7.14] Audiveris가 국악식 박자표(숫자 + 그 아래 음표) 전체를 ₵·C 기호로 읽어 버린 경우(천재교육 강원도 아리랑:
     '10' 위·8분음표 아래를 2/2로 읽고 그 음표도 지움): 1마디 첫 음 앞, 오선 위쪽 절반에서 숫자를 읽고, 숫자 바로 아래
     작은 머리의 꼬리 수·점으로 단위 음표를 정한다. (N, 단위 음표 길이, 점, []) 또는 None."""
@@ -9217,22 +9223,38 @@ def detect_gugak_time_in_symbol(score, gray, staff_groups):
     if xb - xa < il:
         return None
     reg = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
-    for ly in ys:
-        a_, b_ = int(round(ly - 0.12 * il)) - ya, int(round(ly + 0.12 * il)) + 1 - ya
-        if b_ > 0 and a_ < reg.shape[0]:
-            reg[max(0, a_):b_, :] = 0
-    reg = cv2.morphologyEx(reg, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(3, int(0.3 * il)))))
+    if keep:                                             # [v10.0] 오선이 숫자를 지나는 곳의 잉크를 남긴다(초수대엽 '16'의 6이 조각남)
+        from .source_extras import _no_staff
+        reg = _no_staff(reg, ys, ya, il).astype(np.uint8)
+    else:
+        for ly in ys:
+            a_, b_ = int(round(ly - 0.12 * il)) - ya, int(round(ly + 0.12 * il)) + 1 - ya
+            if b_ > 0 and a_ < reg.shape[0]:
+                reg[max(0, a_):b_, :] = 0
+        reg = cv2.morphologyEx(reg, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(3, int(0.3 * il)))))
+    if keep:                                             # 바로 아래 음표 머리에 닿은 숫자를 떼고, 위아래로 갈라진 조각은 한 숫자로
+        reg[int(ys[2] - 0.02 * il) - ya:] = 0
     n, lab, stt, _c = _ccs(reg, 8)                     # (오선을 지우며 끊긴 숫자 획을 세로로 다시 이음)
+    if keep:
+        for j in sorted(range(1, n), key=lambda q: -stt[q][3]):
+            for q in range(1, n):
+                ov = min(stt[j][0] + stt[j][2], stt[q][0] + stt[q][2]) - max(stt[j][0], stt[q][0])
+                if q != j and stt[q][4] > 0 and stt[j][4] > 0 and stt[j][1] > 0 and stt[q][1] > 0 and ov >= 0.6 * min(stt[j][2], stt[q][2]):
+                    lab[lab == q] = j
+                    x0_, y0_ = min(stt[j][0], stt[q][0]), min(stt[j][1], stt[q][1])
+                    x1_, y1_ = max(stt[j][0] + stt[j][2], stt[q][0] + stt[q][2]), max(stt[j][1] + stt[j][3], stt[q][1] + stt[q][3])
+                    stt[j] = (x0_, y0_, x1_ - x0_, y1_ - y0_, stt[j][4] + stt[q][4])
+                    stt[q][4] = stt[q][3] = 0
     digs = []
     for j in range(1, n):
         bx, by, bw, bh, ar = (int(v) for v in stt[j])
-        if by <= 0 or by + bh >= reg.shape[0] - 1:
+        if by <= 0 or (by + bh >= reg.shape[0] - 1 and not keep):
             continue                                     # 위·아래로 이어지는 것(올림표·음자리표)
         if not (1.0 * il <= bh <= 2.1 * il and 0.25 * il <= bw <= 1.6 * il):
             continue
         digs.append((bx, by, bw, bh, j))
     if not digs:
-        return None
+        return None if keep else detect_gugak_time_in_symbol(score, gray, staff_groups, keep=True)
     digs.sort()
     grp_d = [digs[-1]]                                   # 첫 음에 가장 가까운 숫자 묶음(두 자리 수는 0.6칸 안에 붙음)
     for d in reversed(digs[:-1]):
@@ -9246,9 +9268,10 @@ def detect_gugak_time_in_symbol(score, gray, staff_groups):
     ink = np.zeros_like(reg, dtype=bool)
     for d in grp_d:
         ink |= lab == d[4]
-    N = _read_gugak_digit(ink[:, dx0:dx1], il)
-    if not N:
-        return None
+    near = []
+    N = _read_gugak_digit(ink[:, dx0:dx1], il, near)
+    if not N and not (keep and near):
+        return None if keep else detect_gugak_time_in_symbol(score, gray, staff_groups, keep=True)
     # 숫자 바로 아래의 머리(채워진 타원)
     hx0, hx1 = int(xa + dx0 - 0.5 * il), int(xa + dx1 + 0.5 * il)
     hy0, hy1 = int(ya + dy1 + 0.1 * il), int(min(H, ys[4] + 2.5 * il))
@@ -9280,6 +9303,12 @@ def detect_gugak_time_in_symbol(score, gray, staff_groups):
     if dz.size:
         n3, _l3, st3, _c3 = _ccs(dz.astype(np.uint8), 8)
         dotted = any(0.2 * il <= st3[j][2] <= 0.6 * il and 0.2 * il <= st3[j][3] <= 0.6 * il for j in range(1, n3))
+    if not N:                                            # 10과 16처럼 모양이 비슷하면 마디 길이와 맞는 하나만
+        lens = {round(sum(e.quarter_length() for e in m.elements if not e.is_grace and e.staff_no == 1), 4) for m in ms}
+        fit = [q for q in near if any(abs(q * 4.0 / base * (1.5 if dotted else 1.0) - v) < 1e-3 for v in lens)]
+        if len(fit) != 1:
+            return None
+        N = fit[0]
     return N, base, dotted, []
 
 
