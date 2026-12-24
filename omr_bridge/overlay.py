@@ -1,4 +1,4 @@
-"""[v10.0] 겹쳐 보기 — 원본과 편집 악보를 한 장으로 겹친 그림, 그리고 그 그림을 모은 PDF.
+"""[v9.98] 겹쳐 보기 — 원본과 편집 악보를 한 장으로 겹친 그림, 그리고 그 그림을 모은 PDF.
 
 비교는 일괄 검증(verify.diff_page)과 같은 계산을 쓴다: 편집 화면에서 본 색과 보고서·PDF의 색이 늘 같다.
 내부에서는 색이 아니라 번호(SAME·TEXT·MISS·EXTRA)만 다루고, 색은 PALETTE 한 곳에서만 정한다."""
@@ -331,7 +331,7 @@ def export_pdf(out_dir, pdf_path, items, app_version="", when="", scope=SCOPE_AL
                 png, jpg = out_dir / "overlay" / f"{it['id']}_p{p}.png", out_dir / "pages" / f"{it['id']}_p{p}.jpg"
                 if png.exists():
                     got = pdf.palette_image(png.read_bytes())
-                elif jpg.exists():                          # v10.0 전에 검증한 곡(그림이 작고 네모 표시 없음)
+                elif jpg.exists():                          # v9.98 전에 검증한 곡(그림이 작고 네모 표시 없음)
                     data = jpg.read_bytes()
                     with Image.open(io.BytesIO(data)) as j:
                         got = pdf.jpeg_image(data, *j.size)

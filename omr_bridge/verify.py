@@ -920,7 +920,7 @@ def diff_page(pd):
         if ep == 0 and bh2 <= 1.4 * il:
             pad_ = int(1.5 * il)
             ya_, yb_ = max(0, y), min(b.shape[0], y + bh)
-            # [v10.0] 이어지는 잉크에서 오선은 뺀다 — 오선 바로 위의 숨표·이음줄이 '선 길이 차이'로 가려졌다.
+            # [v9.98] 이어지는 잉크에서 오선은 뺀다 — 오선 바로 위의 숨표·이음줄이 '선 길이 차이'로 가려졌다.
             # 덩어리도 가로로 누운 조각이어야 선의 끝이다
             left_ = b_nostaff[ya_:yb_, max(0, x - pad_):x]
             right_ = b_nostaff[ya_:yb_, x + bw:min(b.shape[1], x + bw + pad_)]
@@ -928,7 +928,7 @@ def diff_page(pd):
             if not on_staff_ and bw2 >= 1.6 * bh2 and bw2 <= 2.5 * il and (left_.sum() + right_.sum()) >= 0.3 * mp:
                 continue
         # [v6.50] 음악 기호만: 원본 쪽 차이가 회색 잉크(회색 타원 속 글자·바탕 무늬)면 기호가 아니다
-        # [v10.0] 단, 오선 안의 세로로 긴 회색 선은 마디선이다(교과서는 마디선을 회색으로 찍는다)
+        # [v9.98] 단, 오선 안의 세로로 긴 회색 선은 마디선이다(교과서는 마디선을 회색으로 찍는다)
         bar_like_ = bh2 >= 2.5 * il and bw2 <= 1.6 * il and any(top - 0.6 * il <= y + bh / 2.0 <= bot + 0.6 * il for _l, top, bot in pd.staves)
         if mp > ep and not bar_like_:
             sub_o = pd.orig[y:y + bh, x:x + bw][(lab_u[y:y + bh, x:x + bw] == j) & miss_m[y:y + bh, x:x + bw]]
@@ -1023,7 +1023,7 @@ _HIDDEN_MIN = {"breath": 0.93, "accent": 0.93, "staccatissimo": 0.95}      # 셈
 
 
 def hidden_symbols(pd, masks):
-    """[v10.0] '글자'로 여긴 띠 속에 홀로 찍힌 악상 기호(셈여림·숨표·악센트) 가운데 편집 악보에 없는 것 — 코드 이름·빠르기말 줄에 함께
+    """[v9.98] '글자'로 여긴 띠 속에 홀로 찍힌 악상 기호(셈여림·숨표·악센트) 가운데 편집 악보에 없는 것 — 코드 이름·빠르기말 줄에 함께
     있어 차이에서 빠졌다(천개의 바람 mp, 산타 루치아 f). 글꼴 모양과 또렷이 닮고 옆에 글자가 붙어 있지 않은 것만.
     반환 [{x, y, w, h, key, score, mask}]"""
     from omr_bridge import brush
@@ -1169,7 +1169,7 @@ def verify_file(path, out_dir, rel_name, progress=None, crops_per_file=10, timeo
                 item[k] += res[k]
             masks = res.pop("_masks")
             vis = diff_image(masks)
-            try:                                           # [v10.0] 겹쳐 보기 PDF용 — 원본 해상도 그대로(팔레트 PNG)
+            try:                                           # [v9.98] 겹쳐 보기 PDF용 — 원본 해상도 그대로(팔레트 PNG)
                 from omr_bridge import overlay as _ov
                 (out_dir / "overlay").mkdir(parents=True, exist_ok=True)
                 _ov.save_png(out_dir / "overlay" / f"{fid}_p{pd.page_no}.png", _ov.index_image(masks))

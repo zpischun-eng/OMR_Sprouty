@@ -105,7 +105,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     # [v4.50] 도돌이표가 하나도 없는 곡의 '1번 괄호'는 괄호가 아니다(이어도 사나: 장단 상자를 ENDING으로 읽음)
     if any(m_.ending for m_ in score.measures) and not any(
             m_.end_barline == "repeat_end" or getattr(m_, "start_repeat", False) for m_ in score.measures) and not (
-            # [v10.0] 뒷장 맨 앞에서 시작하는 괄호는 앞장 도돌이의 2번 괄호다(옛 이야기 2쪽: '2.'가 통째로 빠짐)
+            # [v9.98] 뒷장 맨 앞에서 시작하는 괄호는 앞장 도돌이의 2번 괄호다(옛 이야기 2쪽: '2.'가 통째로 빠짐)
             sheet > 1 and min(score.measures, key=lambda m_: m_.number).ending):
         for m_ in score.measures:
             m_.ending = None
@@ -163,7 +163,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                 _gk = _ik.detect_gugak_time_in_symbol(score, _ik._gray(img, ctx.get("_upscale_factor") or 1.0),
                                                       ctx.get("staff_groups") or {})
             if not _gk and not _sym_ts:
-                # [v10.0] 아래 음표까지 통째로 놓친 국악식 박자표(편수대엽 16박): 모든 마디의 길이가 그 값과 꼭 맞을 때만
+                # [v9.98] 아래 음표까지 통째로 놓친 국악식 박자표(편수대엽 16박): 모든 마디의 길이가 그 값과 꼭 맞을 때만
                 _g2 = _ik.detect_gugak_time_in_symbol(score, _ik._gray(img, ctx.get("_upscale_factor") or 1.0), ctx.get("staff_groups") or {})
                 if _g2:
                     _len = _g2[0] * 4.0 / _g2[1] * (1.5 if _g2[2] else 1.0)
@@ -998,7 +998,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         _ssf.refit_arcs(score, _gf, ctx.get("staff_groups") or {})                     # [v9.70]
         _sxf.retrace_tails(score, _gf)                                                 # [v9.71]
         _sxf.separate_nested_slurs(score, _gf, ctx.get("staff_groups") or {})          # [v9.73]
-        _nhp, _ = _sxf.find_ink_hairpins(score, _gf, ctx.get("staff_groups") or {})    # [v10.0]
+        _nhp, _ = _sxf.find_ink_hairpins(score, _gf, ctx.get("staff_groups") or {})    # [v9.98]
         if _nhp:
             notes.append("놓친 셈여림 쐐기(< >)를 원본에서 찾아 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _nhp))
         _ngm = _sxf.find_gugak_marks(score, _gf, ctx.get("staff_groups") or {})        # [v9.73]
@@ -1059,18 +1059,18 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         from omr_bridge import source_extras as _sxl
         from omr_bridge import ink_check as _ikl
         _gl = _ikl._gray(img, ctx.get("_upscale_factor") or 1.0)
-        _pbq = _sxl.pair_beamed_quarter(score, _gl, pm.staff_groups)                 # [v10.0]
+        _pbq = _sxl.pair_beamed_quarter(score, _gl, pm.staff_groups)                 # [v9.98]
         if _pbq:
             pm.notes.append("빔으로 이어진 8분음표 둘을 4분음표 하나로 읽은 것을 바로잡았습니다: " + ", ".join(f"{q_}마디" for q_ in _pbq))
-        _sxl.reorder_added(score)                                                   # [v10.0]
-        _slb = _sxl.settle_leading_bars(score, pm.barlines, pm.barline_types)       # [v10.0]
+        _sxl.reorder_added(score)                                                   # [v9.98]
+        _slb = _sxl.settle_leading_bars(score, pm.barlines, pm.barline_types)       # [v9.98]
         _sxl.tidy_groups(score, _gl, pm.staff_groups)
         if _slb:
             pm.notes.append("줄 맨 앞 도돌이표를 제자리에 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _slb))
     except Exception:
         import traceback
         traceback.print_exc()
-    try:                                                       # [v10.0] 겹쳐 보고 남은 선을 고친다
+    try:                                                       # [v9.98] 겹쳐 보고 남은 선을 고친다
         from omr_bridge import selfcheck as _sc
         pm.notes += _sc.run(pm, doc.stacked_bgr)
     except Exception:

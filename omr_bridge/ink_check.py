@@ -3576,7 +3576,7 @@ def recover_breath_marks(score, gray, staff_groups, _dbg=None):
                                for b_ in (getattr(m, "_src_bounds", None) for m in by_sys.get(sid, [])))
                     if (lab[by + bh - 1, bx:bx + bw] == j).sum() > 0.35 * il:
                         continue
-                    need_ = 0.72 if bar_ else 0.8          # [v10.0] 꼬리 끝이 오선 첫 줄에 닿은 숨표(첫사랑 6곳) — 모양이 또렷할 때
+                    need_ = 0.72 if bar_ else 0.8          # [v9.98] 꼬리 끝이 오선 첫 줄에 닿은 숨표(첫사랑 6곳) — 모양이 또렷할 때
                 # 혼자 떨어져 있어야 한다(글자·코드 이름의 일부가 아님)
                 px, py = int(0.7 * il), int(0.3 * il)
                 nb = band[max(0, by - py):by + bh + py, max(0, bx - px):bx + bw + px]
@@ -8694,7 +8694,7 @@ def fill_triplet_gaps(score, blobs, staff_groups, gray=None):
                                          synthetic=True)
                             r_.in_triplet, r_.tup_actual, r_.tup_normal = True, g0[0].tup_actual, g0[0].tup_normal
                             r_.auto_added = True
-                            # [v10.0] 원본에 찍힌 높이에(어머니 30마디: 아래 성부 쉼표가 보표 아래에 있다), 순서도 묶음 맨 앞에
+                            # [v9.98] 원본에 찍힌 높이에(어머니 30마디: 아래 성부 쉼표가 보표 아래에 있다), 순서도 묶음 맨 앞에
                             from omr_bridge import source_extras as _sx
                             bx_ = _sx.locate_flag_rest(gray_, ys, il, xr - 2.4 * il, xr - 0.1 * il, g0[0].duration_base,
                                                        near=g0[0].src_bbox[1])

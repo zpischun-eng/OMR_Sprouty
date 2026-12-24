@@ -56,12 +56,13 @@ from score import editing as ed
 from score import layout as sl
 from score import render as sr
 from score import musicxml as mx
+from sprouty_loading import BusyOverlay     # [v9.98] 대기 화면(콩나물 애니메이션)
 
 # 프로그램 이름·버전(한 곳에서만 관리). 버전 규칙: 큰 기능 = 정수 자리, 작은 기능 = 소수 첫째 자리,
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "10.00"
+APP_VERSION = "9.98"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -1202,7 +1203,7 @@ class ScorePanel(SyncedViewport):
             painter.setBrush(Qt.NoBrush)
             painter.drawRect(QRectF(X0, Y0, X1 - X0, Y1 - Y0))
 
-        for x, y, w, h in getattr(self, "overlay_rings", None) or []:      # [v10.0] 겹쳐 보기 — 다른 곳을 두르는 네모
+        for x, y, w, h in getattr(self, "overlay_rings", None) or []:      # [v9.98] 겹쳐 보기 — 다른 곳을 두르는 네모
             painter.setPen(QPen(QColor(225, 0, 160), 1.6))
             painter.setBrush(Qt.NoBrush)
             X0, Y0 = self.world_to_widget(x, y)
@@ -2906,95 +2907,12 @@ class PageNavStrip(QFrame):
 # 메인 윈도우
 # ----------------------------------------------------------------------------
 
-class BusyOverlay(QWidget):
-    """[대기 화면 — 실사용 요청, FolderKit과 같은 방식] 시간이 걸리는 작업(악보 인식) 동안
-    창 전체를 어둡게 덮어 클릭·휠 입력을 막고, 가운데 카드에 회전 애니메이션·경과 시간·
-    안내를 보여 준다. 상태 표시줄 문구만으로는 '멈춘 것 같다'는 지적을 받아 만들었다."""
-
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.setAttribute(Qt.WA_NoSystemBackground, True)
-        self.setFocusPolicy(Qt.StrongFocus)          # 키 입력도 여기서 흡수
-        self._angle = 0
-        self._t0 = time.time()
-        self._title = ""
-        self._hint = ""
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self._tick)
-        parent.installEventFilter(self)
-        self.hide()
-
-    def start(self, title, hint=""):
-        self._title, self._hint = title, hint
-        self._t0 = time.time()
-        self.setGeometry(self.parent().rect())
-        self.raise_()
-        self.show()
-        self.setFocus()
-        self._timer.start(33)                        # 약 30fps
-
-    def stop(self):
-        self._timer.stop()
-        self.hide()
-
-    def _tick(self):
-        self._angle = (self._angle + 9) % 360
-        self.update()
-
-    def eventFilter(self, obj, ev):
-        if obj is self.parent() and ev.type() == ev.Type.Resize and self.isVisible():
-            self.setGeometry(self.parent().rect())
-        return False
-
-    # 아래 이벤트는 모두 삼켜서 뒤의 화면이 반응하지 않게 한다
-    def mousePressEvent(self, e): e.accept()
-    def mouseReleaseEvent(self, e): e.accept()
-    def mouseDoubleClickEvent(self, e): e.accept()
-    def wheelEvent(self, e): e.accept()
-    def keyPressEvent(self, e): e.accept()
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        p.fillRect(self.rect(), QColor(20, 24, 33, 120))          # 화면 전체 dim
-        cw, ch = 380, 200
-        card = QRectF((self.width() - cw) / 2, (self.height() - ch) / 2, cw, ch)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(Tokens.CARD))
-        p.drawRoundedRect(card, 16, 16)
-        # 회전 고리: 옅은 원 + 진한 호
-        cx, cy, r = card.center().x(), card.top() + 62, 22
-        ring = QRectF(cx - r, cy - r, 2 * r, 2 * r)
-        pen = QPen(QColor("#e3e9f8"), 5)
-        p.setPen(pen)
-        p.setBrush(Qt.NoBrush)
-        p.drawEllipse(ring)
-        pen = QPen(QColor(Tokens.ACCENT), 5)
-        pen.setCapStyle(Qt.RoundCap)
-        p.setPen(pen)
-        p.drawArc(ring, int(-self._angle * 16), int(100 * 16))
-        # 글자
-        p.setPen(QColor(Tokens.TEXT))
-        f = QFont()
-        f.setPointSize(12)
-        f.setBold(True)
-        p.setFont(f)
-        p.drawText(QRectF(card.left(), cy + 34, cw, 26), Qt.AlignCenter,
-                   f"{self._title}  {int(time.time() - self._t0)}초")
-        f.setPointSize(9)
-        f.setBold(False)
-        p.setFont(f)
-        p.setPen(QColor("#6b7280"))
-        p.drawText(QRectF(card.left() + 18, cy + 64, cw - 36, 44),
-                   Qt.AlignHCenter | Qt.TextWordWrap, self._hint)
-
-
 class ScoreEditorWindow(QMainWindow):
     _updateResult = Signal(object, bool)       # [v3.50] 새 버전 확인 결과(정보 dict | 예외 | None, 직접 확인?)
     _verifyProgress = Signal(int, int, str, str)   # [v3.60] 일괄 검증 진행(끝난 수, 전체, 파일, 단계)
     _verifyDone = Signal(object)                   # 요약 dict 또는 예외
-    _overlayReady = Signal(int, object)            # [v10.0] 겹쳐 보기 비교가 끝남 — (세대 번호, 결과 dict 또는 예외)
-    _pdfProgress = Signal(int, int, str)           # [v10.0] 겹쳐 보기 PDF 진행
+    _overlayReady = Signal(int, object)            # [v9.98] 겹쳐 보기 비교가 끝남 — (세대 번호, 결과 dict 또는 예외)
+    _pdfProgress = Signal(int, int, str)           # [v9.98] 겹쳐 보기 PDF 진행
     _pdfDone = Signal(object)                      # 결과 dict · None(멈춤) · 예외
     _aiState = Signal(object)                      # [v6.00] AI 글자 읽기 상태(dict) — 작업 스레드 → 화면
     _aiMeasure = Signal(object)                    # [v7.30] AI로 한 마디 읽기 결과 — 작업 스레드 → 화면
@@ -3088,7 +3006,7 @@ class ScoreEditorWindow(QMainWindow):
         # [v4.40] 조표·박자표와 고른 요소 정보는 편집 악보 머리띠에(아래 편집 칸에서는 글이 잘렸다)
         _sep = QLabel("│")
         _sep.setStyleSheet(f"color:{Tokens.BORDER}; background:transparent;")
-        # [v10.0] 겹쳐 보기 — 원본과 편집 악보를 한 화면에. 켜져 있는지는 _overlay_on 하나로만 가린다(단추 글과 무관)
+        # [v9.98] 겹쳐 보기 — 원본과 편집 악보를 한 화면에. 켜져 있는지는 _overlay_on 하나로만 가린다(단추 글과 무관)
         self._overlay_on = False
         self._overlay_gen = 0
         self.overlay_btn = QToolButton()
@@ -3161,7 +3079,7 @@ class ScoreEditorWindow(QMainWindow):
         for i in range(3):
             g.setColumnStretch(i, 0)
             g.setRowStretch(i, 0)
-        if self._overlay_on:                                 # [v10.0] 원본 칸을 접고 한 화면으로
+        if self._overlay_on:                                 # [v9.98] 원본 칸을 접고 한 화면으로
             g.addWidget(self.page_nav, 0, 1)
             g.addWidget(self._right_card, 0, 0)
             g.setColumnStretch(0, 1)
@@ -3205,7 +3123,7 @@ class ScoreEditorWindow(QMainWindow):
             pass
         self._apply_view_mode()
 
-    # ------------------------------------------------------------- [v10.0] 겹쳐 보기
+    # ------------------------------------------------------------- [v9.98] 겹쳐 보기
     _OVERLAY_LABELS = {False: ("⧉ 겹쳐 보기", "원본과 편집 악보를 한 화면에 겹쳐 다른 곳만 색으로 보여 줍니다 (F4)<br>"
                                           "흐린 회색 = 같음 · 빨강 = 원본에만 · 파랑 = 편집 악보에만"),
                        True: ("✕ 겹침 해제", "원본과 편집 악보를 나란히 보는 원래 화면으로 돌아갑니다 (F4)")}
@@ -3394,7 +3312,7 @@ class ScoreEditorWindow(QMainWindow):
         sc("Ctrl+O", self.on_open)
         sc("Ctrl+E", self.on_export)
         sc("F3", self.on_next_error)
-        sc("F4", self._toggle_overlay)                # [v10.0] 겹쳐 보기 켜기 · 끄기
+        sc("F4", self._toggle_overlay)                # [v9.98] 겹쳐 보기 켜기 · 끄기
         sc("F", self.fit_both)
         sc("Space", self.on_play)
         sc("F1", self.on_help)                        # [v4.40] 도움말
@@ -3475,7 +3393,7 @@ class ScoreEditorWindow(QMainWindow):
             self.on_select(None)
         p = pages[idx]
         self.score_panel.page_bounds = (p.dy_orig, max(1.0, p.h_orig))
-        if self._overlay_on:                                  # [v10.0] 원본 칸이 접혀 있으면 편집 칸 크기에 맞춘다
+        if self._overlay_on:                                  # [v9.98] 원본 칸이 접혀 있으면 편집 칸 크기에 맞춘다
             self.image_panel.page_bounds = (p.dy_orig, max(1.0, p.h_orig))
             self.score_panel.fit_to_page(p.dy_orig, p.h_orig)
         else:
@@ -3576,6 +3494,11 @@ class ScoreEditorWindow(QMainWindow):
                 doc_ = document.run_document(path)
                 from omr_bridge import ai_apply as _aia     # [v6.00] AI 글자 — 뒤에서 미리 물어 저장분에 넣는다
                 _aia.prefetch(doc_)
+                try:                                        # [v9.98] 음표 정리도 여기서 — 마무리 인사 뒤 화면이 멈칫하지 않게
+                    from omr_bridge.page_builder import build_page
+                    doc_.built_page = build_page(doc_, sheet=1)
+                except Exception:
+                    doc_.built_page = None                  # 화면 쪽에서 다시 해 보고 오류를 알린다
                 self._loadFinished.emit(path, doc_, None)
             except document.OmrBridgeError as ex:
                 # [v1.21] 사용자가 고칠 수 있는 문제(엔진 없음 등)는 코드 추적 없이 안내 문구만
@@ -3586,6 +3509,10 @@ class ScoreEditorWindow(QMainWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def _on_load_finished(self, path, doc, tb):
+        # [v9.98] 대기 화면이 떠 있었으면 콩나물 마무리 인사를 보여 준 뒤 이 함수를 다시 부른다(실패했을 때는 바로)
+        if tb is None and hasattr(self, "_busy") and self._busy.finish(
+                lambda: self._on_load_finished(path, doc, tb)):
+            return
         try:
             from omr_bridge import ai_text as _at
             _at.force_next = False                     # [v6.40] 'AI로 다시 읽기'는 한 번만
@@ -3653,6 +3580,9 @@ class ScoreEditorWindow(QMainWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def _on_book_first(self, path, job, payload, tb):
+        if tb is None and hasattr(self, "_busy") and self._busy.finish(
+                lambda: self._on_book_first(path, job, payload, tb)):
+            return
         self._book_timer.stop()
         if hasattr(self, "_busy"):
             self._busy.stop()
@@ -3838,7 +3768,7 @@ class ScoreEditorWindow(QMainWindow):
             # [v2.01] 한 페이지도 여러 페이지와 같은 처리 단계(page_builder)를 거친다 —
             # 유령 쉼표·유령 머리·붙임줄 오인·미인식 잉크·이음줄 되살리기·자동 보완·꾸밈음·가사
             from omr_bridge.page_builder import build_page
-            pm = build_page(doc, sheet=1)
+            pm = getattr(doc, "built_page", None) or build_page(doc, sheet=1)
             self.score = pm.score
             self._apply_source_marks(path)
             self._load_notes += pm.notes
@@ -3928,7 +3858,7 @@ class ScoreEditorWindow(QMainWindow):
             staff_clefs=getattr(self, "staff_clefs", None),
             staff_parts=getattr(self, "staff_parts", None))
         self.layout_obj.header_items = self.header_items
-        if self._overlay_on:                                  # [v10.0] 겹쳐 보기 중: 고친 내용으로 다시 비교한다
+        if self._overlay_on:                                  # [v9.98] 겹쳐 보기 중: 고친 내용으로 다시 비교한다
             self.score_panel.layout_obj = self.layout_obj
             self._refresh_ink_marks()
             self._start_overlay()
@@ -4991,7 +4921,7 @@ class ScoreEditorWindow(QMainWindow):
             f"· {os.path.basename(res['zip'])} — 보내기용(점수표 + 유형별 조각 그림)")
         b_open = box.addButton("결과 폴더 열기", QMessageBox.AcceptRole)
         b_rep = box.addButton("보고서 열기", QMessageBox.ActionRole)
-        b_pdf = box.addButton("겹쳐 보기 PDF…", QMessageBox.ActionRole)        # [v10.0]
+        b_pdf = box.addButton("겹쳐 보기 PDF…", QMessageBox.ActionRole)        # [v9.98]
         box.addButton("닫기", QMessageBox.RejectRole)
         box.exec()
         from PySide6.QtGui import QDesktopServices
@@ -5004,7 +4934,7 @@ class ScoreEditorWindow(QMainWindow):
             self._export_overlay_pdf(res)
 
     def _export_overlay_pdf(self, res):
-        """[v10.0] 일괄 검증한 악보의 겹쳐 보기를 PDF 하나로 모은다."""
+        """[v9.98] 일괄 검증한 악보의 겹쳐 보기를 PDF 하나로 모은다."""
         from omr_bridge import overlay as ov
         from PySide6.QtWidgets import QProgressDialog
         items = ov.load_items(res["out_dir"])
@@ -5078,7 +5008,7 @@ class ScoreEditorWindow(QMainWindow):
         box.setText(f"{r['songs']}곡, {r['pages']}쪽을 PDF로 만들었습니다")
         box.setInformativeText(
             r["path"]
-            + (f"\n\n{r['old']}쪽은 v10.0 전에 검증한 그림이라 흐리고 네모 표시가 없습니다. 다시 검증하면 또렷해집니다." if r["old"] else "")
+            + (f"\n\n{r['old']}쪽은 v9.98 전에 검증한 그림이라 흐리고 네모 표시가 없습니다. 다시 검증하면 또렷해집니다." if r["old"] else "")
             + (f"\n\n{r['missing']}쪽은 저장된 그림이 없어 비어 있습니다." if r["missing"] else ""))
         b = box.addButton("PDF 열기", QMessageBox.AcceptRole)
         box.addButton("닫기", QMessageBox.RejectRole)
@@ -7465,7 +7395,7 @@ def main():
                                skip_perfect="--skip-perfect" in args, redo="--redo" in args,          # [v6.80] [v7.20]
                                ai_reread="--ai" in args,                                               # [v7.80]
                                ai_limit=int(args[args.index("--ai") + 1]) if "--ai" in args else 0)
-            if "--pdf" in args:                                  # [v10.0] 겹쳐 보기 PDF도 함께
+            if "--pdf" in args:                                  # [v9.98] 겹쳐 보기 PDF도 함께
                 from omr_bridge import overlay as ov
                 ov.export_pdf(res["out_dir"], args[args.index("--pdf") + 1], ov.load_items(res["out_dir"]),
                               app_version=APP_VERSION, when=res.get("when") or "")

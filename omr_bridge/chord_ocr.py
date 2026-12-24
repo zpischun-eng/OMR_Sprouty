@@ -512,7 +512,7 @@ def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=
         q = _normalize(t.replace(" ", ""))
         vm = re.match(r"^[1-3][.,]?([A-Ga-g].*)$", t.replace(" ", "")) if above else None
         if vm and cf >= 55:
-            # [v10.0] 볼타 번호와 붙어 읽힌 코드(행진 21마디 '1.C'): 번호와 점 뒤의 조각들이 코드다
+            # [v9.98] 볼타 번호와 붙어 읽힌 코드(행진 21마디 '1.C'): 번호와 점 뒤의 조각들이 코드다
             c_ = (gray[y0:y1, x0:x1] < 140).astype(np.uint8)
             nn, _lb, stt, _cc = cv2.connectedComponentsWithStats(c_, connectivity=8)
             cs = sorted((int(stt[j][0]), int(stt[j][0] + stt[j][2]), int(stt[j][1]), int(stt[j][1] + stt[j][3])) for j in range(1, nn)

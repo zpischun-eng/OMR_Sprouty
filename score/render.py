@@ -361,7 +361,7 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                 ya, yb = Y(grp_[0].lines_y[0]), Y(grp_[-1].lines_y[4])
                 _thick(bx0, ya, yb)
                 _thin(bx0 + ss * 0.6, ya, yb)
-                _dx = getattr(m_, "start_repeat_dot_x", None)               # [v10.0] 원본에서 잰 점의 자리
+                _dx = getattr(m_, "start_repeat_dot_x", None)               # [v9.98] 원본에서 잰 점의 자리
                 _dots(X(_dx * getattr(layout, "src_sx", 1.0)) if _dx is not None else bx0 + ss * 1.25, grp_)
 
     # [v3.90] 마지막 마디선(도돌이 끝) 뒤 빈 오선 토막의 마침줄
@@ -2401,7 +2401,7 @@ def _draw_group(d, gs, layout, F, ss, xoff=0):
                 # [v2.32] 반쪽 빔: 이웃 음까지 거리의 45%(정확히 절반보다 조금 짧아야 자연스럽다)
                 # [v9.30] 원본에 반쪽 빔이 있으면 그 길이로
                 near_ = (xs[i] - xs[i - 1]) if i > 0 else (xs[i + 1] - xs[i]) if i < len(xs) - 1 else 0
-                kx_ = F * getattr(layout, "src_sx", 1.0)      # [v10.0] 확대해 인식한 악보는 배율까지(반쪽 빔이 길게 그려졌다)
+                kx_ = F * getattr(layout, "src_sx", 1.0)      # [v9.98] 확대해 인식한 악보는 배율까지(반쪽 빔이 길게 그려졌다)
                 hook = [abs(b_[2] - b_[0]) * kx_ for b_ in (getattr(notes[i].element, "src_beams", None) or [])
                         if 0.5 * ss <= abs(b_[2] - b_[0]) * kx_ < 0.7 * near_] if src_line is not None else []
                 hl = min(hook) if hook else near_ * 0.45

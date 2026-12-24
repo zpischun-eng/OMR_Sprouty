@@ -260,7 +260,7 @@ def measure_volta_ends(score, gray, staff_groups):
                 col = ink[r + int(0.3 * il):r + int(1.2 * il), max(0, x - int(0.25 * il)):x + 2]
                 closed = bool(col.size and col.all(axis=0).any())
                 ms[j].ending_end = (float(x), closed)
-                if closed:                                 # [v10.0] 오른쪽 다리 길이(왼쪽과 다를 수 있다)
+                if closed:                                 # [v9.98] 오른쪽 다리 길이(왼쪽과 다를 수 있다)
                     cx_ = max(range(max(0, x - int(0.25 * il)), min(W, x + 2)), key=lambda c: int(ink[r:r + int(1.2 * il), c].sum()))
                     yl = r + int(0.5 * il)
                     while yl < min(H, r + 3.6 * il) and ink[yl, max(0, cx_ - 1):cx_ + 2].any():
@@ -426,7 +426,7 @@ def check_compound_dynamics(score, gray, staff_groups):
     첫사랑 p(fp로). 겹 글꼴 모양은 0.75도 덮이지 않고 한 글자는 0.92 넘게 덮일 때만. 반환: 고친 (마디, 앞, 뒤)."""
     from . import brush
     glyph = {"sf": "\uE536", "fp": "\uE534", "mf": "\uE52D", "mp": "\uE52C", "f": "\uE522", "p": "\uE520",
-             "ff": "\uE52F", "pp": "\uE52B", "fff": "\uE530", "ppp": "\uE52A"}                 # [v10.0] 어머니 30마디 f를 ff로
+             "ff": "\uE52F", "pp": "\uE52B", "fff": "\uE530", "ppp": "\uE52A"}                 # [v9.98] 어머니 30마디 f를 ff로
     H, W = gray.shape[:2]
     out = []
     for m in score.measures:
@@ -1208,7 +1208,7 @@ def drop_unprinted_accidentals(score, gray, staff_groups):
             il = _il(ys)
             x0, y0, w, h = e.src_bbox
             cy = y0 + h / 2.0
-            # [v10.0] 바로 앞의 쉼표·앞 박의 음은 짝이 아니다(나무의 노래 9마디: 쉼표 왼쪽을 보고 '임시표가 있다'고 여김)
+            # [v9.98] 바로 앞의 쉼표·앞 박의 음은 짝이 아니다(나무의 노래 9마디: 쉼표 왼쪽을 보고 '임시표가 있다'고 여김)
             mates = [o.src_bbox[0] for o in m.elements if o.src_bbox and o.kind == "note" and abs(o.src_bbox[0] - x0) < 1.2 * w]
             xe = min(mates)                                # 2도로 비킨 화음 머리의 왼쪽까지
             xa, xb = int(max(0, xe - 1.3 * il)), int(xe - 0.15 * il)      # 어떤 임시표든 이 창 가운데에 잉크가 있다
@@ -1617,7 +1617,7 @@ def find_plain_dynamics(score, gray, staff_groups):
                     continue
                 k, lab, st, _c = cv2.connectedComponentsWithStats((gray[ya:yb] < 140).astype(np.uint8), connectivity=8)
                 one = [(j,) for j in range(1, k)]
-                # [v10.0] m과 f가 떨어져 찍힌 mf(나무의 노래 7마디): 붙어 선 두 조각도 하나로 본다
+                # [v9.98] m과 f가 떨어져 찍힌 mf(나무의 노래 7마디): 붙어 선 두 조각도 하나로 본다
                 sz = [j for j in range(1, k) if 0.6 * il <= st[j][3] <= 2.9 * il and 0.6 * il <= st[j][2] <= 2.6 * il]
                 two = [(p_, q_) for p_ in sz for q_ in sz if p_ != q_ and st[p_][0] < st[q_][0]
                        and -0.7 * il <= st[q_][0] - st[p_][0] - st[p_][2] <= 0.3 * il and st[p_][1] < st[q_][1] + st[q_][3] and st[q_][1] < st[p_][1] + st[p_][3]]
@@ -1646,7 +1646,7 @@ def find_plain_dynamics(score, gray, staff_groups):
                         continue
                     # 둘레(좌우 1.6칸, 같은 높이)에 글자가 있으면 낱말의 한 글자다
                     x0, x1 = bx - 1.6 * il, bx + bw + 1.6 * il
-                    # [v10.0] 두 글자짜리(mp·mf…)는 모양이 또렷하면 옆에 코드 이름·숨표가 붙어 있어도 받는다(나무의 노래 7마디, 라쿠카라차 1마디)
+                    # [v9.98] 두 글자짜리(mp·mf…)는 모양이 또렷하면 옆에 코드 이름·숨표가 붙어 있어도 받는다(나무의 노래 7마디, 라쿠카라차 1마디)
                     near = [q for q in range(1, k) if q not in js and st[q][0] < bx + bw + 0.6 * il and st[q][0] + st[q][2] > bx - 0.6 * il
                             and 0.35 * il <= st[q][3] <= 3 * il and st[q][1] < by + bh - 0.2 * il and st[q][1] + st[q][3] > by + 0.2 * il]
                     alone = all(brush.match_templates(lab[st[q][1]:st[q][1] + st[q][3], st[q][0]:st[q][0] + st[q][2]] == q, il).get("breath", 0) >= 0.85
@@ -2182,7 +2182,7 @@ def find_gugak_marks(score, gray, staff_groups):
 
 
 def find_ink_hairpins(score, gray, staff_groups):
-    """[v10.0] 셈여림 쐐기를 원본의 두 곧은 선에서 직접 찾는다. 놓친 것(오 내 사랑 13마디, 줄을 넘어 이어진 음악사 71마디)은 넣고,
+    """[v9.98] 셈여림 쐐기를 원본의 두 곧은 선에서 직접 찾는다. 놓친 것(오 내 사랑 13마디, 줄을 넘어 이어진 음악사 71마디)은 넣고,
     이미 있는 것은 두 선을 원본에서 잰 자리로 바꾼다(아래 선이 밑의 이음줄·빔 쪽으로 끌려간 첫눈 25마디·하얀 겨울 19마디).
     한 덩어리(끝이 만남)이거나 양 끝이 나란한 두 가는 선(끝이 열림)만 본다. 반환 (넣은 마디들, 다시 잰 수)."""
     from score.model import Hairpin
@@ -2269,7 +2269,7 @@ def find_ink_hairpins(score, gray, staff_groups):
 
 
 def settle_leading_bars(score, barlines, barline_types):
-    """[v10.0] 줄 맨 앞의 도돌이 시작(굵은 선)을 Audiveris가 마디선으로도 세어, 마디선 수가 마디 수보다 하나 많은 줄(교과서 3018 5번째 줄):
+    """[v9.98] 줄 맨 앞의 도돌이 시작(굵은 선)을 Audiveris가 마디선으로도 세어, 마디선 수가 마디 수보다 하나 많은 줄(교과서 3018 5번째 줄):
     그 줄의 마디선이 모두 짐작한 자리에 그려지고 도돌이표가 빠졌다. 앞의 것은 마디선에서 빼고 도돌이 자리로 쓴다. 반환: 마디 번호들."""
     out = []
     for sid, xs in list((barlines or {}).items()):
@@ -2294,7 +2294,7 @@ def settle_leading_bars(score, barlines, barline_types):
 
 
 def reorder_added(score):
-    """[v10.0] 나중에 되살린 음·쉼표가 목록 끝에 붙어, 같은 성부에서 차례가 뒤바뀐 것(음악사 118마디: 셋잇단 가운데 음이 맨 뒤) — 재생 순서와
+    """[v9.98] 나중에 되살린 음·쉼표가 목록 끝에 붙어, 같은 성부에서 차례가 뒤바뀐 것(음악사 118마디: 셋잇단 가운데 음이 맨 뒤) — 재생 순서와
     셋잇단 묶음이 틀어진다. 원본의 가로 자리대로 제 성부의 알맞은 곳에 다시 넣는다. 반환: 마디 번호들."""
     out = []
     for m in score.measures:
@@ -2319,7 +2319,7 @@ def reorder_added(score):
 
 
 def tidy_groups(score, gray, staff_groups):
-    """[v10.0] ① 화음의 한 음만 빔 묶음 번호가 달라 빔이 옆 묶음까지 이어 그려진 것(하얀 겨울 35마디)을 화음의 묶음으로 맞춘다.
+    """[v9.98] ① 화음의 한 음만 빔 묶음 번호가 달라 빔이 옆 묶음까지 이어 그려진 것(하얀 겨울 35마디)을 화음의 묶음으로 맞춘다.
     ② 줄 첫 도돌이 시작의 점 자리를 원본에서 잰다(성가 295번)."""
     from omr_bridge.ink_check import _repeat_dots_at
     for m in score.measures:
@@ -2344,7 +2344,7 @@ def tidy_groups(score, gray, staff_groups):
 
 
 def pair_beamed_quarter(score, gray, staff_groups):
-    """[v10.0] 빔으로 묶인 8분음표 둘에서 빔이 코드 글자에 닿아 앞(뒤) 음만 4분음표로 읽힌 것(성가 204번 4마디: 라·솔 8분 둘을 라 4분으로 —
+    """[v9.98] 빔으로 묶인 8분음표 둘에서 빔이 코드 글자에 닿아 앞(뒤) 음만 4분음표로 읽힌 것(성가 204번 4마디: 라·솔 8분 둘을 라 4분으로 —
     박자가 맞아 드러나지 않았다). 읽히지 않은 머리의 기둥 끝과 이웃 4분음표의 기둥 끝을 굵은 빔이 잇고 있으면 둘 다 8분으로 한다.
     반환: 마디 번호들."""
     from score import editing as ed
@@ -2401,7 +2401,7 @@ def pair_beamed_quarter(score, gray, staff_groups):
 
 
 def locate_flag_rest(gray, ys, il, xa, xb, base, near=None):
-    """[v10.0] (xa~xb)에 찍힌 8분·16분쉼표의 자리 (x, y, w, h) — 보표 위아래 6칸까지 글꼴 모양으로 찾는다. 여럿이면 near에
+    """[v9.98] (xa~xb)에 찍힌 8분·16분쉼표의 자리 (x, y, w, h) — 보표 위아래 6칸까지 글꼴 모양으로 찾는다. 여럿이면 near에
     가까운 것. 없으면 None."""
     from . import brush
     H, W = gray.shape[:2]

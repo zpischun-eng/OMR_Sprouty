@@ -99,7 +99,7 @@ class EndingShape:
     number: int                # 표시할 번호(예: 1 → "1.")
     open_end: bool = True      # 오른쪽 끝을 닫는 훅 없이 열어 둘지
     label: dict = None         # [v9.44] 원본 번호 글자와 자리 {"text","x","y","h"}
-    leg: float = None          # [v10.0] 원본에서 잰 다리 길이(세계좌표)
+    leg: float = None          # [v9.98] 원본에서 잰 다리 길이(세계좌표)
     leg_r: float = None        # 오른쪽 다리
     cont: bool = False         # [v9.70] 앞줄에서 이어진 볼타(왼쪽 다리·번호 없음)
 
@@ -673,7 +673,7 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                 if getattr(start_m, "ending_cont", False):              # [v9.70] 앞줄에서 이어진 볼타: 왼쪽 다리·번호 없음
                     for q_ in layout.endings[-len(ys_src):]:
                         q_.cont = True
-                if getattr(start_m, "ending_leg", None):                # [v10.0] 원본 다리 길이
+                if getattr(start_m, "ending_leg", None):                # [v9.98] 원본 다리 길이
                     for q_ in layout.endings[-len(ys_src):]:
                         q_.leg = start_m.ending_leg * sy
                 if getattr(end_m, "ending_leg_r", None):
@@ -943,7 +943,7 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
         # 네모 쉼표는 늘, 다른 쉼표는 두 성부 마디에서만(높이가 성부를 가린다 — 한 성부 마디의 4분·8분쉼표는
         # 원본 글꼴과 모양이 달라 관례 자리가 오히려 더 잘 겹친다)
         s0_ = by_staff.get((g.measure.system, getattr(e, "staff_no", 1) or 1))
-        # [v10.0] 한 성부여도 1.2칸 넘게 옮겨 찍힌 쉼표는 원본 자리에(음악사 83마디: 위에 온쉼표가 따로 있어 아래로 내려감)
+        # [v9.98] 한 성부여도 1.2칸 넘게 옮겨 찍힌 쉼표는 원본 자리에(음악사 83마디: 위에 온쉼표가 따로 있어 아래로 내려감)
         moved_ = s0_ is not None and s0_.lines_y and abs((bb[1] + bb[3] / 2.0) * sy - s0_.lines_y[2]) > 1.2 * s0_.staff_space
         if e.duration_base not in (1, 2) and not moved_ and len({q.voice_no for q in g.measure.elements
                                                   if q.staff_no == e.staff_no}) < 2:
