@@ -1,0 +1,639 @@
+"""[v10.0] 자기 점검 — 다 만든 편집 악보를 원본과 겹쳐 보고(verify.diff_page), 남은 선을 원본에서 따라가 이음줄·붙임줄을 바로잡는다.
+
+고친 뒤 다시 겹쳐 보아 차이가 실제로 줄었을 때만 받아들이고, 아니면 되돌린다. 차이가 없는 쪽은 한 번 겹쳐 보는 것으로 끝난다."""
+import cv2
+import numpy as np
+
+_CURVES = ("src_curve", "src_curve_a", "src_curve_b", "src_poly", "src_above", "above", "no_half_a", "no_half_b")
+
+
+class _Page:
+    """이 쪽을 원본 크기로 그려 겹쳐 보는 도구."""
+
+    def __init__(self, pm, bgr):
+        from omr_bridge import verify as vf
+        self.pm, self.vf, self.gray = pm, vf, vf._gray(bgr)
+
+    def look(self):
+        from score import layout as sl, render as sr
+        pm, vf = self.pm, self.vf
+        lay = sl.layout_score_world(pm.score, staves_by_system=pm.by_sys, sx=pm.sx, sy=pm.sy, barlines=pm.barlines,
+                                    staff_groups=pm.staff_groups, staff_left_by_line=pm.staff_left, staff_clefs=pm.staff_clefs,
+                                    staff_parts=pm.staff_parts)
+        lay.header_items = pm.header_items
+        lay.no_measure_numbers = True
+        h, w = self.gray.shape[:2]
+        img, lm = sr.render(lay, w, h, F=1, return_margin=True)
+        ren = np.array(img.convert("L").crop((lm, 0, lm + w, h)))
+        il = vf._il_of(pm.staff_groups, pm.sy)
+        pd = vf.PageData(1, self.gray, ren, vf._staves_from_groups(pm.staff_groups, pm.sy), il,
+                         [(b.measure.number, b.measure.system, b.bbox[0], b.bbox[2]) for b in lay.measure_boxes],
+                         vf._harmony_boxes(pm.score, il, pm.sx, pm.sy, 0.0, h, pm.header_items))
+        self.pd = pd
+        res = vf.diff_page(pd)
+        return res["blobs"], res["_masks"], il
+
+
+def _weight(blobs):
+    return sum(b["miss"] + b["extra"] for b in blobs)
+
+
+def _trace(ink, lines, seed, il):
+    """씨앗 픽셀(따라갈 선의 일부)에서 양쪽으로 선을 따라간다. ink는 오선을 뺀 원본. 반환 (xs, ys) 또는 None."""
+    H, W = ink.shape
+    sy, sx = np.nonzero(seed)
+    if len(sx) < 6:
+        return None
+
+    def run(x, y):
+        i, r = int(round(y)), max(2, int(round(0.32 * il)))
+        a, b = max(0, i - r), min(H, i + r + 1)
+        if a >= b or not 0 <= x < W:
+            return None
+        q = np.nonzero(ink[a:b, x])[0]
+        if not len(q):
+            return None
+        k = a + int(q[np.argmin(np.abs(q + a - y))])
+        u = v = k
+        while u > 0 and ink[u - 1, x]:
+            u -= 1
+        while v < H - 1 and ink[v + 1, x]:
+            v += 1
+        return (u + v) / 2.0, v - u + 1
+    px, py = [], []
+    for x in range(int(sx.min()), int(sx.max()) + 1):
+        c = sy[sx == x]
+        if not len(c):
+            continue
+        r = run(x, float(np.median(c)))
+        if r and r[1] <= 0.42 * il:
+            px.append(float(x))
+            py.append(r[0])
+    if len(px) < max(5, 0.35 * il):
+        return None
+    for step in (1, -1):
+        gap = thick = 0
+        x = int(px[-1] if step > 0 else px[0])
+        while 0 < x + step < W - 1:
+            x += step
+            n = int(min(len(px), 3.0 * il))
+            qx, qy = (px[-n:], py[-n:]) if step > 0 else (px[:n], py[:n])
+            ref = qx[-1] if step > 0 else qx[0]
+            c = np.polyfit(np.array(qx) - ref, qy, 2 if n > 1.2 * il else 1)
+            y = float(np.polyval(c, x - ref))
+            if not 0 <= y < H:
+                break
+            r = run(x, y)
+            near_line = any(abs(y - l) < 0.3 * il for l in lines)      # 오선과 겹친 곳은 지워져 있다
+            if r is None:
+                gap += 1
+                if gap > (1.4 * il if near_line else 0.3 * il):
+                    break
+                continue
+            if r[1] > 0.42 * il:                               # 기둥·빔·머리를 지나는 곳
+                thick += 1
+                if thick > 1.0 * il:
+                    break
+                continue
+            if gap + thick and abs(r[0] - y) > 0.25 * il:
+                gap += 1
+                if gap > 1.4 * il:
+                    break
+                continue
+            gap = thick = 0
+            if step > 0:
+                px.append(float(x))
+                py.append(r[0])
+            else:
+                px.insert(0, float(x))
+                py.insert(0, r[0])
+    return np.array(px), np.array(py)
+
+
+def _shape(px, py, il):
+    """따라간 점들이 활 모양이면 (네 점 곡선, 점 목록, 위로 볼록한가), 아니면 None."""
+    L = px[-1] - px[0]
+    if L < 1.1 * il:
+        return None
+    mid, sc = (px[0] + px[-1]) / 2.0, L / 2.0
+    p = np.polyfit((px - mid) / sc, py, 6 if L > 20 * il else 4 if L > 6 * il else 3 if L > 2 * il else 2)
+    f = lambda x: float(np.polyval(p, (x - mid) / sc))
+    if np.mean(np.abs(np.polyval(p, (px - mid) / sc) - py)) > (0.25 if L > 20 * il else 0.12) * il:
+        return None
+    lo, hi = float(px[0]), float(px[-1])
+    bulge = f(mid) - (f(lo) + f(hi)) / 2.0
+    if abs(bulge) < max(0.10 * il, min(0.02 * L, 0.6 * il)) or abs(bulge) > 0.6 * L:
+        return None
+    ym = [f(lo), f(lo + L / 3.0), f(lo + 2 * L / 3.0), f(hi)]
+    q1, q2 = (-5 * ym[0] + 18 * ym[1] - 9 * ym[2] + 2 * ym[3]) / 6.0, (2 * ym[0] - 9 * ym[1] + 18 * ym[2] - 5 * ym[3]) / 6.0
+    curve = (lo, ym[0], lo + L / 3.0, q1, lo + 2 * L / 3.0, q2, hi, ym[3])
+    pts = []
+    for x in np.linspace(lo, hi, max(8, int(L / (0.35 * il)))):
+        q = np.abs(px - x) <= 0.3 * il
+        pts.append((float(x), float(np.median(py[q])) if q.sum() >= 2 and lo < x < hi else f(x)))
+    yy = np.array([v for _x, v in pts])
+    yy[1:-1] = (yy[:-2] + 2 * yy[1:-1] + yy[2:]) / 4.0
+    return curve, [(x, float(v)) for (x, _v), v in zip(pts, yy)], bulge < 0
+
+
+def _curve_pts(c, n=40):
+    t = np.linspace(0, 1, n)
+    b = ((1 - t) ** 3, 3 * (1 - t) ** 2 * t, 3 * (1 - t) * t ** 2, t ** 3)
+    return sum(k * c[2 * i] for i, k in enumerate(b)), sum(k * c[2 * i + 1] for i, k in enumerate(b))
+
+
+def _snap(score):
+    return list(score.arcs), [(a, {k: getattr(a, k) for k in _CURVES + ("kind", "start", "stop") if hasattr(a, k)}) for a in score.arcs]
+
+
+def _restore(score, snap):
+    arcs, st = snap
+    score.arcs[:] = arcs
+    for a, d in st:
+        for k in _CURVES:
+            if k in d:
+                setattr(a, k, d[k])
+            elif k in vars(a):
+                delattr(a, k)
+
+
+def _apply(score, sid, sn, il, shp, sx, sy):
+    """활 모양 하나를 알맞은 이음줄에 입히거나 새로 넣는다. 바꿨으면 마디 번호, 아니면 None. 모든 좌표는 악보 좌표로 바꿔 쓴다."""
+    from score.model import Arc
+    c, pts, above = shp
+    c = tuple(v / (sx if i % 2 == 0 else sy) for i, v in enumerate(c))
+    pts = [(x / sx, y / sy) for x, y in pts]
+    il = il / sy
+    x0, x1, ym = c[0], c[6], pts[len(pts) // 2][1]
+    where = {id(e): m for m in score.measures for e in m.elements}
+    heads = [(m, e, e.src_bbox[0] + e.src_bbox[2] / 2.0, e.src_bbox[1] + e.src_bbox[3] / 2.0) for m in score.measures
+             if m.system == sid for e in m.elements if e.kind == "note" and e.src_bbox and e.staff_no == sn]
+    cand = []
+    for a in score.arcs:
+        ms, me = where.get(id(a.start)), where.get(id(a.stop))
+        if ms is None or me is None:
+            continue
+        ks = [("src_curve", a.start, a.stop)] if ms.system == me.system else [("src_curve_a", a.start, None), ("src_curve_b", None, a.stop)]
+        for k, s, t in ks:
+            host = s or t
+            if (ms if s is not None else me).system != sid or host.staff_no != sn or not host.src_bbox:
+                continue
+            old = getattr(a, k, None)
+            sxx = s.src_bbox[0] + s.src_bbox[2] / 2.0 if s is not None and s.src_bbox else None
+            txx = t.src_bbox[0] + t.src_bbox[2] / 2.0 if t is not None and t.src_bbox else None
+            d = 0.0
+            for note_x, cur, new in ((sxx, old[0] if old else None, x0), (txx, old[6] if old else None, x1)):
+                if note_x is None:
+                    continue
+                d += min(abs(note_x - new), abs(cur - new) if cur is not None else 1e9)
+            if d > 2.6 * il:
+                continue
+            ys = [q.src_bbox[1] + q.src_bbox[3] / 2.0 for q in (s, t) if q is not None and q.src_bbox]
+            hy = abs(ym - sum(ys) / len(ys))
+            twin = old is not None and any(o is not a and getattr(o, "src_curve", None) is not None and k == "src_curve"
+                                           and max(abs(u - v) for u, v in zip(o.src_curve, old)) < 0.35 * il for o in score.arcs)
+            far = 0.0
+            if old is not None:
+                _ox, oy = _curve_pts(old)
+                far = abs(float(oy[len(oy) // 2]) - ym)
+            cand.append((d + 0.3 * hy + (0.0 if old is None or twin else 0.7 * max(0.0, far - 0.5 * il)), a, k, far, twin, old is None))
+    if cand:
+        _v, a, k, far, twin, none = min(cand, key=lambda t: t[0])
+        if none or twin or far < 1.3 * il or (above == getattr(a, "src_above", above) and far < 3.5 * il):
+            setattr(a, k, c)
+            if k == "src_curve":
+                a.src_poly = pts
+            a.src_above = a.above = above
+            return (where.get(id(a.start)) or where.get(id(a.stop))).number
+    # 새 이음줄: 양 끝 바로 옆 음(화음이면 선에 가까운 머리)
+    ya, yb = pts[0][1], pts[-1][1]
+
+    def pick(x, y):
+        q = [t for t in heads if abs(t[2] - x) < 2.0 * il and abs(t[3] - y) < 4.8 * il]
+        return min(q, key=lambda t: abs(t[2] - x) + 0.6 * abs(t[3] - y)) if q else None
+    s, t = pick(x0, ya), pick(x1, yb)
+    if s is None or t is None or s[1] is t[1] or t[2] - s[2] < 0.6 * il:
+        return None
+    if any(a.start is s[1] and a.stop is t[1] for a in score.arcs):
+        return None
+    if s[1].step == t[1].step and s[1].octave == t[1].octave:
+        nxt = [h for h in heads if s[2] + 0.6 * il < h[2] < t[2] - 0.6 * il and h[1].voice_no == s[1].voice_no]
+        kind = "slur" if nxt else "tie"
+    else:
+        kind = "slur"
+    for o in list(score.arcs):                              # 새 선의 토막을 따로 읽어 둔 것은 새 선 하나로 바꾼다(진도아리랑 4마디)
+        v = getattr(o, "src_curve", None)
+        if v is None or v[0] < x0 - 0.5 * il or v[6] > x1 + 0.5 * il or getattr(o, "kind", "") != "slur":
+            continue
+        ox, oy = _curve_pts(v)
+        if np.mean(np.abs(np.interp(ox, [q[0] for q in pts], [q[1] for q in pts]) - oy)) < 0.45 * il:
+            score.arcs.remove(o)
+    a = Arc(start=s[1], stop=t[1], kind=kind, above=above)
+    a.src_curve, a.src_poly, a.src_above, a.auto_added = c, pts, above, True
+    score.arcs.append(a)
+    return s[0].number
+
+
+def fix_arcs(pm, bgr, rounds=2):
+    """남은 차이가 이음줄·붙임줄이면 원본 선대로 고친다. 반환 (고친 마디들, 마지막 차이 덩어리들)."""
+    from omr_bridge.source_extras import _no_staff
+    score, page = pm.score, _Page(pm, bgr)
+    blobs, masks, il = page.look()
+    done = []
+    staff_px = [(sid, k + 1, [y * pm.sy for y in ys]) for sid, g in (pm.staff_groups or {}).items() for k, ys in enumerate(g)]
+    for _r in range(rounds):
+        thin = [b for b in blobs if b["type"] in ("hline", "big", "head", "dot", "moved", "symbol") and b["staff_dist"] < 7]
+        if not thin or not staff_px:
+            break
+        a, _b, miss, extra, _t = masks
+        jobs, used = [], []
+        for b in sorted(thin, key=lambda q: -q["miss"]):
+            m = int(0.3 * il)
+            X0, Y0, X1, Y1 = max(0, b["x"] - m), max(0, b["y"] - m), b["x"] + b["w"] + m, b["y"] + b["h"] + m
+            cy = b["y"] + b["h"] / 2.0
+            sid, sn, ys = min(staff_px, key=lambda s: max(s[2][0] - cy, cy - s[2][4], 0.0))
+            ya, yb = int(max(0, ys[0] - 7 * il)), int(min(a.shape[0], ys[4] + 7 * il))
+            clean = _no_staff(a[ya:yb].astype(np.uint8), ys, ya, il) > 0
+            sub = (miss[Y0:Y1, X0:X1]).astype(np.uint8)
+            n, lab, st, _c = cv2.connectedComponentsWithStats(sub, connectivity=8)
+            for j in sorted(range(1, n), key=lambda j: -st[j][2])[:3]:
+                if st[j][2] < 0.35 * il or st[j][4] > 0.45 * il * max(st[j][2], st[j][3]):
+                    continue
+                seed = np.zeros(clean.shape, bool)
+                q = lab == j
+                r0 = Y0 - ya
+                y_, x_ = np.nonzero(q)
+                keep = (y_ + r0 >= 0) & (y_ + r0 < clean.shape[0])
+                seed[y_[keep] + r0, x_[keep] + X0] = True
+                tr = _trace(clean, [v - ya for v in ys], seed & clean, il)
+                if tr is None:
+                    continue
+                px, py = tr[0], tr[1] + ya
+                if any(abs(px[0] - u[0]) < il and abs(px[-1] - u[1]) < il and abs(py.mean() - u[2]) < 0.5 * il for u in used):
+                    continue
+                shp = _shape(px, py, il)
+                if shp is None:
+                    continue
+                used.append((px[0], px[-1], py.mean()))
+                jobs.append((sid, sn, shp))
+        # 원본보다 길게(또는 다르게) 그린 이음줄 — 그 곡선 밑의 원본 선을 다시 따라간다
+        for b in blobs:
+            if b["extra"] <= 2 * b["miss"]:
+                continue
+            for q in score.arcs:
+                v = getattr(q, "src_curve", None)
+                if v is None:
+                    continue
+                cx, cy_ = _curve_pts(tuple(z * (pm.sx if i % 2 == 0 else pm.sy) for i, z in enumerate(v)), 80)
+                if not np.any((cx > b["x"] - 3) & (cx < b["x"] + b["w"] + 3) & (cy_ > b["y"] - 3) & (cy_ < b["y"] + b["h"] + 3)):
+                    continue
+                cm = float(cy_.mean())
+                sid, sn, ys = min(staff_px, key=lambda s: max(s[2][0] - cm, cm - s[2][4], 0.0))
+                ya, yb = int(max(0, ys[0] - 7 * il)), int(min(a.shape[0], ys[4] + 7 * il))
+                clean = _no_staff(a[ya:yb].astype(np.uint8), ys, ya, il) > 0
+                seed = np.zeros(clean.shape, np.uint8)
+                cv2.polylines(seed, [np.stack([cx, cy_ - ya], 1).round().astype(np.int32)], False, 1, max(3, int(0.2 * il)))
+                lo, hi = cx[0] + 0.25 * (cx[-1] - cx[0]), cx[0] + 0.75 * (cx[-1] - cx[0])
+                seed[:, :int(lo)] = 0
+                seed[:, int(hi):] = 0
+                tr = _trace(clean, [v_ - ya for v_ in ys], (seed > 0) & clean, il)
+                shp = _shape(tr[0], tr[1] + ya, il) if tr else None
+                if shp:
+                    jobs.append((sid, sn, shp))
+        # 원본에 선이 없는데 그린 이음줄(곡선을 잰 적이 없는 것) — 잉크가 거의 없으면 지운다
+        ghosts = []
+        if any(b["extra"] > 2 * b["miss"] and b["type"] in ("hline", "head", "dot", "symbol", "big") for b in blobs):
+            ghosts = [q for q in score.arcs if getattr(q, "src_curve", None) is None and getattr(q, "src_poly", None) is None
+                      and getattr(q, "src_curve_a", None) is None and getattr(q, "src_curve_b", None) is None]
+        if not jobs and not ghosts:
+            break
+
+        def attempt(js, gs):
+            """바꿔 보고 나아졌으면 그대로 둔다."""
+            nonlocal blobs, masks
+            snap = _snap(score)
+            got = [n_ for n_ in (_apply(score, s_, k_, il, h_, pm.sx, pm.sy) for s_, k_, h_ in js) if n_ is not None]
+            for g in gs:
+                if g in score.arcs:
+                    score.arcs.remove(g)
+            if not got and not gs:
+                return False
+            nb, nm, _il2 = page.look()
+            if _weight(nb) <= _weight(blobs) - 0.05 * il * il and len(nb) <= len(blobs):
+                blobs, masks = nb, nm
+                done.extend(got or [0])
+                return True
+            _restore(score, snap)
+            return False
+        ok = False
+        if len(jobs) > 1 and attempt(jobs, []):
+            ok = True
+        else:
+            for jb in jobs[:8]:
+                ok = attempt([jb], []) or ok
+        for g in ghosts[:6]:
+            ok = attempt([], [g]) or ok
+        if not ok:
+            break
+    return sorted({d for d in done if d}), blobs
+
+
+class _Undo:
+    """바꾼 속성을 적어 두었다가 되돌린다."""
+
+    def __init__(self):
+        self.log = []
+
+    def set(self, obj, **kw):
+        for k, v in kw.items():
+            self.log.append((obj, k, k in vars(obj), vars(obj).get(k)))
+            setattr(obj, k, v)
+
+    def back(self):
+        for obj, k, had, v in reversed(self.log):
+            if had:
+                setattr(obj, k, v)
+            elif k in vars(obj):
+                delattr(obj, k)
+
+
+def _fix_dot(score, blob, miss, il, sx, sy, u):
+    """원본에만 있는 점 → 점음표의 점을 그 칸으로(두 성부가 붙어 선 자리의 아래 점)."""
+    q = miss[blob["y"]:blob["y"] + blob["h"], blob["x"]:blob["x"] + blob["w"]]
+    ys, xs = np.nonzero(q)
+    if len(xs) < 5 or not (0.2 * il <= np.ptp(xs) + 1 <= 0.7 * il and 0.2 * il <= np.ptp(ys) + 1 <= 0.7 * il):
+        return False
+    cx, cy = (blob["x"] + (xs.min() + xs.max()) / 2.0) / sx, (blob["y"] + (ys.min() + ys.max()) / 2.0) / sy
+    il = il / sy
+    best = None
+    for m in score.measures:
+        for e in m.elements:
+            if e.kind != "note" or not e.dotted or not e.src_bbox or e.is_grace:
+                continue
+            hx, hy = e.src_bbox[0] + e.src_bbox[2] / 2.0, e.src_bbox[1] + e.src_bbox[3] / 2.0
+            if 0.7 * il <= cx - hx <= 3.0 * il and abs(cy - hy) <= 1.05 * il and (best is None or abs(cy - hy) < best[0]):
+                best = (abs(cy - hy), e, cx - hx, cy - hy)
+    if best is None:
+        return False
+    u.set(best[1], dot_dx=float(best[2]), dot_dy=float(best[3]))
+    return True
+
+
+def _fix_tuplet(score, blob, a, miss, il, sx, sy, u):
+    """원본에 없는 자리에 그린 잇단 숫자 → 원본의 3을 찾아 그 자리로, 어디에도 없으면 숨긴다."""
+    from omr_bridge import brush
+    from score.model import tuplet_groups
+    bx, by = blob["x"] + blob["w"] / 2.0, blob["y"] + blob["h"] / 2.0
+    best = None
+    for m in score.measures:
+        for els, _c in tuplet_groups(m.elements):
+            els = [e for e in els if e.src_bbox]
+            if not els or els[0].tup_actual != 3 or getattr(els[0], "tup_hide", False):
+                continue
+            gx = sum(e.src_bbox[0] + e.src_bbox[2] / 2.0 for e in els) / len(els) * sx
+            gy = sum(e.src_bbox[1] + e.src_bbox[3] / 2.0 for e in els) / len(els) * sy
+            if abs(gx - bx) < 4.0 * il and abs(gy - by) < 9 * il and (best is None or abs(gx - bx) < best[0]):
+                best = (abs(gx - bx), els, gx, gy)
+    if best is None:
+        return False
+    _d, els, gx, gy = best
+    x0 = int(max(0, min(e.src_bbox[0] for e in els) * sx - 1.0 * il))
+    x1 = int(max(e.src_bbox[0] + e.src_bbox[2] for e in els) * sx + 1.0 * il)
+    y0, y1 = int(max(0, gy - 9 * il)), int(gy + 9 * il)
+    found = None
+    reg = cv2.dilate(miss[y0:y1, x0:x1].astype(np.uint8), np.ones((3, 3), np.uint8)) & a[y0:y1, x0:x1].astype(np.uint8)
+    tp = brush.find_tuplet3(reg > 0, il) if reg.any() else None
+    if tp and tp[0] >= 0.62:
+        found = (x0 + tp[1], y0 + tp[2])
+    if found:
+        h = els[0].src_bbox
+        u.set(els[0], tup_src=(float((found[0] - gx) / sx), float(found[1] / sy - (h[1] + h[3] / 2.0))))
+    else:
+        u.set(els[0], tup_hide=True)
+    return True
+
+
+def _fix_mark(score, blob, a, il, sx, sy, u):
+    """원본에만 있는 악센트류 → 바로 위·아래 음에 붙인다(가사에 붙어 글자로 여겨진 것 포함)."""
+    from omr_bridge import brush
+    m_ = int(0.8 * il)
+    x0, y0 = max(0, blob["x"] - m_), max(0, blob["y"] - m_)
+    reg = a[y0:blob["y"] + blob["h"] + m_, x0:blob["x"] + blob["w"] + m_].astype(np.uint8)
+    n, lab, st, _c = cv2.connectedComponentsWithStats(reg, connectivity=8)
+    for j in range(1, n):
+        x, y, w, h, _ar = st[j]
+        if not (0.8 * il <= w <= 2.2 * il and 0.5 * il <= h <= 1.8 * il):
+            continue
+        if x0 + x + w <= blob["x"] or x0 + x >= blob["x"] + blob["w"] or y0 + y + h <= blob["y"] or y0 + y >= blob["y"] + blob["h"]:
+            continue
+        sc = brush.match_templates(lab[y:y + h, x:x + w] == j, il)
+        key = max(sc, key=sc.get) if sc else None
+        if key not in ("accent", "marcato") or sc[key] < 0.72:
+            continue
+        cx, cy = (x0 + x + w / 2.0) / sx, (y0 + y + h / 2.0) / sy
+        best = None
+        for m in score.measures:
+            for e in m.elements:
+                if e.kind != "note" or e.is_grace or not e.src_bbox:
+                    continue
+                hx, hy = e.src_bbox[0] + e.src_bbox[2] / 2.0, e.src_bbox[1] + e.src_bbox[3] / 2.0
+                if abs(hx - cx) < 1.0 * il / sx and abs(hy - cy) < 6.5 * il / sy and (best is None or abs(hy - cy) < best[0]):
+                    best = (abs(hy - cy), e, cx - hx, cy - hy)
+        if best is None or any(q.get("kind") == key for q in best[1].articulations or []):
+            return False
+        u.set(best[1], articulations=list(best[1].articulations or []) + [
+            {"kind": key, "above": bool(best[3] < 0), "dx": float(best[2]), "dy": float(best[3])}])
+        return True
+    return False
+
+
+def _shift(orig, ren, r):
+    """ren을 가로로 얼마나 밀면 orig에 가장 잘 겹치나(-r~r px). 나아지지 않으면 0."""
+    best = (int((orig & ren).sum()), 0)
+    for dx in range(-r, r + 1):
+        t = np.zeros_like(ren)
+        if dx >= 0:
+            t[:, dx:] = ren[:, :ren.shape[1] - dx]
+        else:
+            t[:, :dx] = ren[:, -dx:]
+        v = int((orig & t).sum())
+        if v > best[0] * 1.02:
+            best = (v, dx)
+    return best[1]
+
+
+def _fix_time(score, blob, a, b, il, sx, sy, staff_groups, u):
+    """자리가 조금 어긋난 박자표(마디 머리·줄 머리·줄 끝 예고) → 가로로 맞춘다."""
+    cx = blob["x"] + blob["w"] / 2.0
+    p_ = int(0.15 * il)                                    # 지금 그려진 숫자의 가운데
+    rb = b[blob["y"]:blob["y"] + blob["h"], max(0, blob["x"] - p_):blob["x"] + blob["w"] + p_].astype(np.uint8)
+    rb = cv2.subtract(rb, cv2.morphologyEx(rb, cv2.MORPH_OPEN, np.ones((1, max(5, int(1.8 * il))), np.uint8)))
+    cs = np.nonzero(rb.sum(0) >= 2)[0]
+    drawn = max(0, blob["x"] - p_) + (cs.min() + cs.max()) / 2.0 if len(cs) else cx
+    spots = [(m.ts_src_x, lambda v, m=m: u.set(m, ts_src_x=v)) for m in score.measures if getattr(m, "ts_src_x", None) is not None]
+    for sid, per in (getattr(score, "header_x", None) or {}).items():
+        for sn, d in per.items():
+            for k in ("tail_ts", "time"):
+                if (d or {}).get(k) is not None and not isinstance(d[k], list):
+                    def put(v, sid=sid, sn=sn, k=k):
+                        h = {p: {q: dict(r or {}) for q, r in t.items()} for p, t in score.header_x.items()}
+                        h[sid][sn][k] = v
+                        u.set(score, header_x=h)
+                    spots.append((d[k], put))
+    for m in score.measures:                                # 자리를 잰 적이 없는 것: 지금 그려진 자리에서 출발한다
+        if m.number == blob["measure"] and getattr(m, "time_sig_change", None) and getattr(m, "ts_src_x", None) is None:
+            spots.append((drawn / sx, lambda v, m=m: u.set(m, ts_src_x=v)))
+    if blob["measure"] is None:
+        for sid, grp in (staff_groups or {}).items():
+            last = max((m.number for m in score.measures if m.system == sid), default=None)
+            nxt = next((m for m in score.measures if last is not None and m.number == last + 1), None)
+            cy = (blob["y"] + blob["h"] / 2.0) / sy
+            if nxt is None or not getattr(nxt, "time_sig_change", None) or not grp[0][0] <= cy <= grp[-1][4] \
+                    or ((((getattr(score, "header_x", None) or {}).get(sid) or {}).get(1)) or {}).get("tail_ts") is not None:
+                continue
+
+            def put(v, sid=sid):
+                h = {p: {q: dict(r or {}) for q, r in t.items()} for p, t in (getattr(score, "header_x", None) or {}).items()}
+                h.setdefault(sid, {}).setdefault(1, {})["tail_ts"] = v
+                u.set(score, header_x=h)
+            spots.append((drawn / sx, put))
+    y0, y1 = max(0, blob["y"] - int(il)), blob["y"] + blob["h"] + int(il)
+    k = np.ones((1, max(5, int(3 * il))), np.uint8)
+    for x, put in spots:
+        if abs(x * sx - cx) > 2.0 * il:
+            continue
+        x0, x1 = int(max(0, blob["x"] - 0.5 * il)), int(blob["x"] + blob["w"] + 0.5 * il)      # 옆의 마디선·조표는 넣지 않는다
+        o, r = (cv2.subtract(q, cv2.morphologyEx(q, cv2.MORPH_OPEN, k)) > 0 for q in
+                (a[y0:y1, x0:x1].astype(np.uint8), b[y0:y1, x0:x1].astype(np.uint8)))
+        dx = _shift(o, r, int(1.2 * il))
+        if dx:
+            put(float(x + dx / sx))
+            return True
+    return False
+
+
+def _fix_rest(score, blob, a, il, sx, sy, u):
+    """엉뚱한 높이에 그린 쉼표 → 같은 세로줄에서 원본의 쉼표를 찾아 그 자리로."""
+    from omr_bridge import brush
+    bx, by = blob["x"] + blob["w"] / 2.0, blob["y"] + blob["h"] / 2.0
+    for m in score.measures:
+        for e in m.elements:
+            if e.kind != "rest" or not e.src_bbox or e.duration_base not in (4, 8, 16):
+                continue
+            x, y, w, h = e.src_bbox
+            if abs((x + w / 2.0) * sx - bx) > 1.2 * il or abs((y + h / 2.0) * sy - by) > 7 * il:
+                continue
+            x0, y0 = int(max(0, x * sx - 1.0 * il)), int(max(0, by - 9 * il))
+            wide = a[y0:int(by + 9 * il), max(0, x0 - int(3 * il)):int((x + w) * sx + 4 * il)].astype(np.uint8)
+            thin = cv2.morphologyEx(wide, cv2.MORPH_OPEN, np.ones((1, max(5, int(3 * il))), np.uint8))      # 오선 — 쉼표와 겹친 곳은 메운다
+            wide = cv2.morphologyEx(cv2.subtract(wide, thin), cv2.MORPH_CLOSE, np.ones((max(3, int(0.25 * il)), 1), np.uint8))
+            o_ = x0 - max(0, x0 - int(3 * il))
+            reg = wide[:, o_:o_ + int(w * sx + 2.0 * il)]
+            n, lab, st, _c = cv2.connectedComponentsWithStats(reg, connectivity=8)
+            hit = None
+            for j in range(1, n):
+                qx, qy, qw, qh, _ar = st[j]
+                if not (0.6 * il <= qw <= 1.7 * il and 1.3 * il <= qh <= 3.6 * il):
+                    continue
+                if brush.match_templates(lab[qy:qy + qh, qx:qx + qw] == j, il).get(f"rest:{e.duration_base}", 0.0) >= 0.62:
+                    d = abs(y0 + qy + qh / 2.0 - by)
+                    if d > 0.6 * il and (hit is None or d < hit[0]):
+                        hit = (d, (int((x0 + qx) / sx), int((y0 + qy) / sy), int(qw / sx), int(qh / sy)))
+            if hit:
+                u.set(e, src_bbox=hit[1], src_x=hit[1][0], synthetic=False, rest_in_print=True)
+                return True
+    return False
+
+
+def fix_marks(pm, bgr, blobs):
+    """이음줄 말고 남은 차이 — 점·잇단 숫자·악센트·박자표 자리·쉼표 높이. 하나씩 고쳐 보고 나아질 때만. 반환: 고친 마디들."""
+    page = _Page(pm, bgr)
+    score, sx, sy = pm.score, pm.sx, pm.sy
+    blobs, masks, il = page.look()
+    done, tried = [], set()
+    for _ in range(12):
+        a, b, miss, extra, _t = masks
+        hit = False
+        for q in blobs:
+            key = (q["x"] // 4, q["y"] // 4)
+            if key in tried:
+                continue
+            tried.add(key)
+            for fn in ((lambda u: _fix_dot(score, q, miss, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] and q["w"] < 1.4 * il else None,
+                       (lambda u: _fix_mark(score, q, a, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] else None,
+                       (lambda u: _fix_time(score, q, a, b, il, sx, sy, pm.staff_groups, u)) if q["miss"] and q["extra"] and q["h"] > 1.2 * il else None,
+                       (lambda u: _fix_rest(score, q, a, il, sx, sy, u)) if q["extra"] > 2 * q["miss"] and q["h"] > 1.0 * il else None,
+                       (lambda u: _fix_tuplet(score, q, a, miss, il, sx, sy, u))
+                       if q["h"] < 2.6 * il and q["w"] < 3.2 * il else None):
+                if fn is None:
+                    continue
+                u = _Undo()
+                if not fn(u):
+                    continue
+                nb, nm, _i = page.look()
+                if _weight(nb) <= _weight(blobs) - 0.05 * il * il and (len(nb) <= len(blobs) or _weight(nb) <= 0.65 * _weight(blobs)):
+                    blobs, masks, hit = nb, nm, True
+                    done.append(q["measure"])
+                    break
+                u.back()
+            if hit:
+                break
+        if not hit:
+            break
+    return sorted({d for d in done if d})
+
+
+def fix_hidden(pm, bgr):
+    """글자 띠에 가려진 셈여림·숨표·악센트를 넣는다(verify.hidden_symbols). 그려 보아 원본과 겹치지 않으면 되돌린다. 반환: 마디들."""
+    page = _Page(pm, bgr)
+    score, sx, sy = pm.score, pm.sx, pm.sy
+    _b, masks, il = page.look()
+    todo, out = page.vf.hidden_symbols(page.pd, masks), []
+    for q in todo:
+        cx, cy = (q["x"] + q["w"] / 2.0) / sx, (q["y"] + q["h"] / 2.0) / sy
+        px = (q["x"] + q["w"] / 2.0, q["y"] + q["h"] / 2.0)
+        sid, sn = min(((sid, k + 1, max(ys[0] * sy - px[1], px[1] - ys[4] * sy, 0.0)) for sid, g in pm.staff_groups.items()
+                       for k, ys in enumerate(g)), key=lambda t: t[2])[:2]
+        ns = [(m, e, e.src_bbox[0] + e.src_bbox[2] / 2.0, e.src_bbox[1] + e.src_bbox[3] / 2.0) for m in score.measures if m.system == sid
+              for e in m.elements if e.kind == "note" and not e.is_grace and e.src_bbox and e.staff_no == sn]
+        u = _Undo()
+        if q["key"].startswith("dyn:"):
+            c = [t for t in ns if not t[1].dynamic and abs(t[2] - cx) < 5 * il / sx]
+            if not c:
+                continue
+            m, e, _x, _y = min(c, key=lambda t: abs(t[2] - cx))
+            u.set(e, dynamic={"key": q["key"][4:], "x": float(cx), "y": float(cy), "auto": True})
+        else:
+            c = [t for t in ns if (0 < cx - t[2] < 40 * il / sx if q["key"] == "breath" else abs(cx - t[2]) < 0.9 * il / sx)]
+            if not c:
+                continue
+            m, e, hx, hy = (max(c, key=lambda t: t[2]) if q["key"] == "breath" else min(c, key=lambda t: abs(t[3] - cy)))
+            if any(z.get("kind") == q["key"] for z in e.articulations or []) or (q["key"] != "breath" and abs(hy - cy) > 5 * il / sy):
+                continue
+            u.set(e, articulations=list(e.articulations or []) + [
+                {"kind": q["key"], "above": bool(cy < hy), "dx": float(cx - hx), "dy": float(cy - hy)}])
+        _nb, nm, _i = page.look()
+        d = cv2.dilate(nm[1][q["y"]:q["y"] + q["h"], q["x"]:q["x"] + q["w"]].astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+        if (d & q["mask"]).sum() >= 0.7 * q["mask"].sum():
+            out.append(m.number)
+        else:
+            u.back()
+    return sorted(set(out))
+
+
+def run(pm, bgr):
+    """page_builder가 쪽을 다 만든 뒤 부른다. 반환: 안내 글 목록."""
+    if not pm.score.measures or not pm.staff_groups:
+        return []
+    out = []
+    got = fix_hidden(pm, bgr)
+    if got:
+        out.append("글자 사이에 가려진 셈여림·숨표를 넣었습니다: " + ", ".join(f"{q}마디" for q in got))
+    got, blobs = fix_arcs(pm, bgr)
+    if got:
+        out.append("원본과 겹쳐 보고 이음줄·붙임줄을 원본 선대로 고쳤습니다: " + ", ".join(f"{q}마디" for q in got))
+    if blobs:
+        got = fix_marks(pm, bgr, blobs)
+        if got:
+            out.append("원본과 겹쳐 보고 점·숫자·쉼표의 자리를 고쳤습니다: " + ", ".join(f"{q}마디" for q in got))
+    return out

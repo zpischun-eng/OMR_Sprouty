@@ -361,7 +361,8 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                 ya, yb = Y(grp_[0].lines_y[0]), Y(grp_[-1].lines_y[4])
                 _thick(bx0, ya, yb)
                 _thin(bx0 + ss * 0.6, ya, yb)
-                _dots(bx0 + ss * 1.25, grp_)
+                _dx = getattr(m_, "start_repeat_dot_x", None)               # [v10.0] 원본에서 잰 점의 자리
+                _dots(X(_dx * getattr(layout, "src_sx", 1.0)) if _dx is not None else bx0 + ss * 1.25, grp_)
 
     # [v3.90] 마지막 마디선(도돌이 끝) 뒤 빈 오선 토막의 마침줄
     for sid_, xr_ in getattr(layout, "tail_finals", []) or []:
@@ -458,7 +459,7 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
             _pf, _nf = _km.get("prev") or 0, _km["fifths"] or 0
             _ncan = abs(_pf) if (_pf and (_nf == 0 or (_pf > 0) != (_nf > 0) or abs(_nf) < abs(_pf))) else 0
             _nacc = _ncan + abs(_nf)
-            if _nacc and not (_km.get("xs") and _tsx is not None):
+            if _nacc and not (_tsx is not None and (_km.get("xs") or tx > X(_km["x"]) + (_nacc - 1) * ss * 0.8)):
                 tx = max(tx, X(_km["x"]) + (_nacc - 1) * ss * 1.0 + ss * 1.9)
         for sm in sys_members:
             sm_lines = _sysline(sm, F)
@@ -1393,9 +1394,9 @@ def _draw_ending(d, end, X, Y, ss, F):
     rx = x2 - hook_gap if not end.open_end else x2 - ss * 0.6
     d.line([lx, y, rx, y], fill=INK, width=w)               # 가로선
     if not getattr(end, "cont", False):
-        d.line([lx, y, lx, y + hook], fill=INK, width=w)     # 왼쪽 다리
+        d.line([lx, y, lx, y + (end.leg * F if getattr(end, "leg", None) else hook)], fill=INK, width=w)     # 왼쪽 다리
     if not end.open_end:
-        d.line([rx, y, rx, y + hook], fill=INK, width=w)     # 오른쪽 다리(닫힌 경우)
+        d.line([rx, y, rx, y + ((end.leg_r or end.leg) * F if (getattr(end, "leg_r", None) or getattr(end, "leg", None)) else hook)], fill=INK, width=w)     # 오른쪽 다리(닫힌 경우)
     if getattr(end, "cont", False):
         return
     lb = getattr(end, "label", None)
@@ -2400,8 +2401,9 @@ def _draw_group(d, gs, layout, F, ss, xoff=0):
                 # [v2.32] 반쪽 빔: 이웃 음까지 거리의 45%(정확히 절반보다 조금 짧아야 자연스럽다)
                 # [v9.30] 원본에 반쪽 빔이 있으면 그 길이로
                 near_ = (xs[i] - xs[i - 1]) if i > 0 else (xs[i + 1] - xs[i]) if i < len(xs) - 1 else 0
-                hook = [abs(b_[2] - b_[0]) * F for b_ in (getattr(notes[i].element, "src_beams", None) or [])
-                        if 0.5 * ss <= abs(b_[2] - b_[0]) * F < 0.7 * near_] if src_line is not None else []
+                kx_ = F * getattr(layout, "src_sx", 1.0)      # [v10.0] 확대해 인식한 악보는 배율까지(반쪽 빔이 길게 그려졌다)
+                hook = [abs(b_[2] - b_[0]) * kx_ for b_ in (getattr(notes[i].element, "src_beams", None) or [])
+                        if 0.5 * ss <= abs(b_[2] - b_[0]) * kx_ < 0.7 * near_] if src_line is not None else []
                 hl = min(hook) if hook else near_ * 0.45
                 if i > 0:
                     a, b = xs[i] - hl, xs[i]

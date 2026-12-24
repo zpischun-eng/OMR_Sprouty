@@ -2,7 +2,7 @@
 
 > 광학 악보 인식기 **콩나물지기(OMR_Sprouty)** 의 지금까지 개발 내용과 앞으로의 계획을 한 곳에 정리한 문서입니다.
 > 새 대화(채팅)에서 작업을 이어갈 때 **이 문서와 최신 코드 묶음(OMR_Sprouty_vX.XX.zip)** 을 함께 올리면 됩니다.
-> 기준 버전: **v9.74** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-24
+> 기준 버전: **v10.00** (v1.00 = 이전 이름 Sprouty_39 + 재생 캐시 수정) · 최종 수정: 2026-12-24
 
 ---
 
@@ -318,6 +318,15 @@ OMR_Sprouty_v1.00/
 ### v2.02 — 볼타 그리기·배포 zip
 - **볼타 꺾쇠**: 번호 글자가 옛 엔진 기준 크기(ss×2.6×3 ≈ 7칸)로 남아 오선을 덮었다 → 숫자 높이 약 2칸(_font(ss×2.7)). 다리 2칸, 선 굵기 0.1칸, 가로선은 왼쪽 다리에서 시작(마디선 쪽으로 삐져나오지 않게). 높이는 오선 위 4칸(원본과 같게). 줄 첫 마디의 볼타는 음자리표·조표 뒤(첫 음 1.2칸 앞)에서 시작. 오른쪽 다리는 되돌이(:|)로 끝나는 볼타만(마지막 볼타·줄을 넘는 볼타는 열린 끝).
 - **배포 zip 한글 파일명**: 리눅스 `zip` 명령은 파일명을 UTF-8로 넣으면서 'UTF-8 표시(일반 목적 플래그 11번)'를 켜지 않아, Windows가 CP949로 읽어 `OMR_Sprouty_媛쒕컻珥앷큵.md`처럼 깨졌다. 이제 파이썬 `zipfile`로 묶는다(한글 이름에 UTF-8 표시가 자동으로 켜짐). 개발총괄 문서는 소스의 `docs/`에 들어 있다.
+
+### v10.00 — 겹쳐 보기·겹쳐 보기 PDF·자기 점검(정식판)
+- `omr_bridge/overlay.py`: 비교는 `verify.diff_page` 그대로, 픽셀은 종류 번호(SAME·TEXT·MISS·EXTRA)로만 다루고 색은 `PALETTE` 한 곳. 편집기 `_toggle_overlay`·`_start_overlay`(그리기는 화면 쪽, 비교는 뒤 스레드, `_overlay_gen`으로 낡은 결과를 버림). 원본 칸을 접고 편집 칸에 겹친 그림을 올리므로 겹친 채 편집된다. F4.
+- 겹쳐 보기 PDF: 일괄 검증이 `overlay/*.png`(4비트 팔레트, 원본 해상도, 쪽당 약 75KB)를 남기고 `export_pdf`가 PNG 압축 자료를 풀지 않고 PDF에 넣는다. 표지·링크·책갈피. 명령줄 `--verify 폴더 --pdf 파일`.
+- `omr_bridge/selfcheck.py`: `build_page` 끝에서 겹쳐 보고, 남은 선을 따라가 이음줄을 고치고(`fix_arcs`) 점·잇단 숫자·악센트·박자표·쉼표 자리를 고친다(`fix_marks`). 차이가 줄지 않으면 되돌린다. 쪽당 1초쯤.
+- 검사기 구멍 셋: 오선을 '옆에 이어진 잉크'로 보아 숨표를 건너뜀, 회색 마디선을 건너뜀, 글자 띠에 든 셈여림(인식 쪽에서 해결).
+- 새 함수: `find_ink_hairpins`, `locate_flag_rest`, `reorder_added`, `settle_leading_bars`, `tidy_groups`, `pair_beamed_quarter`; `check_compound_dynamics`(ff·pp·mf·mp까지), `find_plain_dynamics`(두 글자·떨어진 m+f), `chord_ocr`(볼타 번호와 붙은 코드, 보표 위 7.6칸).
+- 실습실 v9.74: 580곡 · 틀린 0 · 확인할 1 · 차이 57 · 완전 일치 550곡.
+- 회귀(78곡): 틀린 1 · 확인할 0 · 차이 18(더 엄격해진 검사기로).
 
 ### v9.74 — '확인할 마디 0' 뒤에 숨어 있던 오류(X30·N50·N51·V22·G21)
 - `drop_ties_over_rests`: 원본 곡선이 없고 사이에 쉼표가 있는 붙임줄을 지운다. 성부가 1·2로 갈려 읽힌 두 음도 본다.
@@ -1650,4 +1659,4 @@ QT_QPA_PLATFORM=offscreen python3 ...      # 실행 후 win._loading 이 False �
 
 ## 14. 새 대화 첫 메시지 예시
 
-> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v9.74.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.
+> 콩나물지기(OMR_Sprouty) 개발을 이어서 하려고 해. 첨부한 `OMR_Sprouty_개발총괄.md`를 먼저 읽고, `OMR_Sprouty_v10.00.zip` 코드(또는 GitHub 저장소 zpischun-eng/OMR_Sprouty)를 기준으로 개발 환경(12절)을 준비한 다음, 로드맵의 **v2.00(여러 페이지)** 작업부터 시작해 줘. 시험 악보 PDF도 함께 올릴게.

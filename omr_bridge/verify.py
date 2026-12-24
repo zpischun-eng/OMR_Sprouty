@@ -900,6 +900,8 @@ def diff_page(pd):
     _kl = max(5, int(3 * il))
     _a8 = a.astype(np.uint8)
     a_nostaff = (_a8 - cv2.morphologyEx(_a8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (_kl, 1)))) > 0
+    _b8 = b.astype(np.uint8)
+    b_nostaff = (_b8 - cv2.morphologyEx(_b8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (_kl, 1)))) > 0
     lab_u = lab * union                                     # 실제 차이 픽셀에만 덩어리 번호
     miss_cnt = np.bincount(lab_u[miss_m].ravel(), minlength=n)
     extra_cnt = np.bincount(lab_u[extra].ravel(), minlength=n)
@@ -918,13 +920,17 @@ def diff_page(pd):
         if ep == 0 and bh2 <= 1.4 * il:
             pad_ = int(1.5 * il)
             ya_, yb_ = max(0, y), min(b.shape[0], y + bh)
-            left_ = b[ya_:yb_, max(0, x - pad_):x]
-            right_ = b[ya_:yb_, x + bw:min(b.shape[1], x + bw + pad_)]
+            # [v10.0] 이어지는 잉크에서 오선은 뺀다 — 오선 바로 위의 숨표·이음줄이 '선 길이 차이'로 가려졌다.
+            # 덩어리도 가로로 누운 조각이어야 선의 끝이다
+            left_ = b_nostaff[ya_:yb_, max(0, x - pad_):x]
+            right_ = b_nostaff[ya_:yb_, x + bw:min(b.shape[1], x + bw + pad_)]
             on_staff_ = any(top - 0.3 * il <= y + bh / 2.0 <= bot + 0.3 * il for _l, top, bot in pd.staves)
-            if not on_staff_ and (left_.sum() + right_.sum()) >= 0.3 * mp:
+            if not on_staff_ and bw2 >= 1.6 * bh2 and bw2 <= 2.5 * il and (left_.sum() + right_.sum()) >= 0.3 * mp:
                 continue
         # [v6.50] 음악 기호만: 원본 쪽 차이가 회색 잉크(회색 타원 속 글자·바탕 무늬)면 기호가 아니다
-        if mp > ep:
+        # [v10.0] 단, 오선 안의 세로로 긴 회색 선은 마디선이다(교과서는 마디선을 회색으로 찍는다)
+        bar_like_ = bh2 >= 2.5 * il and bw2 <= 1.6 * il and any(top - 0.6 * il <= y + bh / 2.0 <= bot + 0.6 * il for _l, top, bot in pd.staves)
+        if mp > ep and not bar_like_:
             sub_o = pd.orig[y:y + bh, x:x + bw][(lab_u[y:y + bh, x:x + bw] == j) & miss_m[y:y + bh, x:x + bw]]
             if sub_o.size >= 8 and float(np.median(sub_o)) >= 75:
                 continue
@@ -1013,6 +1019,65 @@ def diff_page(pd):
             "_masks": (a, b, miss_m, extra, text)}
 
 
+_HIDDEN_MIN = {"breath": 0.93, "accent": 0.93, "staccatissimo": 0.95}      # 셈여림(dyn:…)은 0.9
+
+
+def hidden_symbols(pd, masks):
+    """[v10.0] '글자'로 여긴 띠 속에 홀로 찍힌 악상 기호(셈여림·숨표·악센트) 가운데 편집 악보에 없는 것 — 코드 이름·빠르기말 줄에 함께
+    있어 차이에서 빠졌다(천개의 바람 mp, 산타 루치아 f). 글꼴 모양과 또렷이 닮고 옆에 글자가 붙어 있지 않은 것만.
+    반환 [{x, y, w, h, key, score, mask}]"""
+    from omr_bridge import brush
+    a, b, _miss, _extra, text = masks
+    il = pd.il
+    ink = a.astype(np.uint8)
+    ink = ink - cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((1, max(5, int(3 * il))), np.uint8))
+    n, lab, st, _c = _ccs(ink, 8)
+    drawn = cv2.dilate(b.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    out = []
+    for j in range(1, n):
+        x, y, w, h, ar = (int(v) for v in st[j])
+        if not (0.5 * il <= h <= 3.0 * il and 0.4 * il <= w <= 4.5 * il):
+            continue
+        if min((max(top - y - h / 2.0, y + h / 2.0 - bot, 0.0) for _l, top, bot in pd.staves), default=1e9) > 5 * il:
+            continue
+        q = lab[y:y + h, x:x + w] == j
+        if (drawn[y:y + h, x:x + w] & q).sum() > 0.45 * ar or (text[y:y + h, x:x + w] & q).sum() < 0.4 * ar:
+            continue
+        g = int(0.45 * il)
+        near = set(np.unique(lab[max(0, y + int(0.2 * h)):y + int(0.8 * h), max(0, x - g):x + w + g])) - {0, j}
+        if any(st[z][3] > 0.45 * il for z in near):
+            continue                                       # 낱말의 한 글자
+        sc = brush.match_templates(q, il)
+        key = max(sc, key=sc.get) if sc else None
+        if key is None or sc[key] < (0.9 if key.startswith("dyn:") else _HIDDEN_MIN.get(key, 9.0)):
+            continue
+        out.append({"x": x, "y": y, "w": w, "h": h, "key": key, "score": round(float(sc[key]), 2), "mask": q})
+    return out
+
+
+def diff_full(pd):
+    """diff_page + 글자 띠에 가려진 기호(빨강으로 바꾸고 차이 덩어리로 센다)."""
+    res = diff_page(pd)
+    a, b, miss, extra, text = res["_masks"]
+    for q in hidden_symbols(pd, res["_masks"]):
+        x, y, w, h = q["x"], q["y"], q["w"], q["h"]
+        red = q["mask"] & text[y:y + h, x:x + w]
+        text[y:y + h, x:x + w] &= ~q["mask"]
+        miss[y:y + h, x:x + w] |= red
+        cx, cy = x + w / 2.0, y + h / 2.0
+        line = min(pd.staves, key=lambda s: max(s[1] - cy, cy - s[2], 0.0))
+        d = max(line[1] - cy, cy - line[2], 0.0)
+        ms = [(0 if x0 <= cx <= x1 else min(abs(cx - x0), abs(cx - x1)), num) for num, sysno, x0, x1 in pd.boxes if sysno == line[0]]
+        meas = min(ms)[1] if ms else None
+        res["blobs"] = [z for z in res["blobs"] if not (z["x"] >= x - 3 and z["y"] >= y - 3 and z["x"] + z["w"] <= x + w + 3
+                                                        and z["y"] + z["h"] <= y + h + 3)]
+        res["blobs"].append({"page": pd.page_no, "x": x, "y": y, "w": w, "h": h, "miss": int(red.sum()), "extra": 0, "type": "symbol",
+                             "measure": meas, "staff_dist": round(d / pd.il, 2), "ident": "dyn" if q["key"].startswith("dyn:") else q["key"],
+                             "ident_score": q["score"], "suspect": meas is not None})
+        res["miss"] += int(red.sum())
+    return res
+
+
 def diff_image(masks):
     """차이 그림(BGR): 같은 잉크 회색, 원본에만 빨강, 편집 악보에만 파랑, 글자 연한 주황."""
     a, b, miss, extra, text = masks
@@ -1099,11 +1164,17 @@ def verify_file(path, out_dir, rel_name, progress=None, crops_per_file=10, timeo
         (out_dir / "crops").mkdir(parents=True, exist_ok=True)
         all_blobs = []
         for pd in pages:
-            res = diff_page(pd)
+            res = diff_full(pd)
             for k in ("ink_orig", "ink_ren", "miss", "extra", "text"):
                 item[k] += res[k]
             masks = res.pop("_masks")
             vis = diff_image(masks)
+            try:                                           # [v10.0] 겹쳐 보기 PDF용 — 원본 해상도 그대로(팔레트 PNG)
+                from omr_bridge import overlay as _ov
+                (out_dir / "overlay").mkdir(parents=True, exist_ok=True)
+                _ov.save_png(out_dir / "overlay" / f"{fid}_p{pd.page_no}.png", _ov.index_image(masks))
+            except Exception:
+                pass
             sc = min(1.0, 1500.0 / vis.shape[1])
             if sc < 1.0:
                 vis = cv2.resize(vis, (int(vis.shape[1] * sc), int(vis.shape[0] * sc)), interpolation=cv2.INTER_AREA)

@@ -10,6 +10,7 @@
 # 결과는 PDF 글자와 같은 꼴({text, x0, x1, y}, 그 페이지 그림 좌표)로 돌려 page_builder.attach_pdf_chords가 붙인다.
 # ---------------------------------------------------------------------------
 import os
+import re
 import subprocess
 import tempfile
 
@@ -327,8 +328,8 @@ def _word_boxes(gray, score, staff_groups, il0, covered):
         pb = staff_groups[lines[li - 1]][-1][4] if li else 0
         # [v9.60] 큰보표 안 보표 사이(그대를 사랑해 32마디 dim.)도 — 코드·세뇨는 찾지 않는 '아래' 띠로
         mids = [(False, a_[4] + 0.4 * il, b_[0] - 0.4 * il) for a_, b_ in zip(grp, grp[1:])]
-        for above, y0, y1 in [(True, max(pb + 0.4 * il, ptop - 6.0 * il), ptop - 0.3 * il),
-                              (False, pbot + 0.4 * il, min(ntop - 0.4 * il, pbot + 6.0 * il))] + mids:
+        for above, y0, y1 in [(True, max(pb + 0.4 * il, ptop - (7.6 if pb + 7.0 * il < ptop - 7.6 * il else 6.0) * il), ptop - 0.3 * il),
+                              (False, pbot + 0.15 * il, min(ntop - 0.4 * il, pbot + 6.0 * il))] + mids:
             y0, y1 = int(max(0, y0)), int(min(H, y1))
             if y1 - y0 < 1.5 * il:
                 continue
@@ -509,6 +510,20 @@ def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=
                           "y": (y0 + y1) / 2.0, "h": float(y1 - y0), "src": "ocr"})
             continue
         q = _normalize(t.replace(" ", ""))
+        vm = re.match(r"^[1-3][.,]?([A-Ga-g].*)$", t.replace(" ", "")) if above else None
+        if vm and cf >= 55:
+            # [v10.0] 볼타 번호와 붙어 읽힌 코드(행진 21마디 '1.C'): 번호와 점 뒤의 조각들이 코드다
+            c_ = (gray[y0:y1, x0:x1] < 140).astype(np.uint8)
+            nn, _lb, stt, _cc = cv2.connectedComponentsWithStats(c_, connectivity=8)
+            cs = sorted((int(stt[j][0]), int(stt[j][0] + stt[j][2]), int(stt[j][1]), int(stt[j][1] + stt[j][3])) for j in range(1, nn)
+                        if stt[j][4] >= 0.01 * il * il)
+            q2 = _normalize(vm.group(1)[0].upper() + vm.group(1)[1:])
+            if len(cs) >= 3 and cs[1][3] - cs[1][2] <= 0.6 * il and _ch.is_chord_text(q2):
+                cx0, cx1 = min(c[0] for c in cs[2:]), max(c[1] for c in cs[2:])
+                cy0, cy1 = min(c[2] for c in cs[2:]), max(c[3] for c in cs[2:])
+                chords.append({"text": q2, "kind": "text", "x0": float(x0 + cx0), "x1": float(x0 + cx1), "y": y0 + (cy0 + cy1) / 2.0,
+                               "h": float(cy1 - cy0), "src": "ocr"})
+                continue
         if above and q and q[0] in "ABCDEFG" and _ch.is_chord_text(q) and cf >= 60 and y1 - y0 <= 2.3 * il \
                 and (len(q) > 1 or (cf >= 80 and offs)) and on_row(b):      # 한 글자는 같은 쪽에 다른 코드가 있을 때만
             chords.append({"text": q, "kind": "text", "x0": float(x0), "x1": float(x1), "y": (y0 + y1) / 2.0,

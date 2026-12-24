@@ -3569,12 +3569,14 @@ def recover_breath_marks(score, gray, staff_groups, _dbg=None):
                     continue
                 if by == 0:
                     continue
+                need_ = 0.72
                 if by + bh >= band.shape[0]:
                     # [v9.70] 줄 끝 마디선에 끝이 닿은 숨표(즐거운 봄 12마디) — 마디선 위이고 닿은 폭이 가늘 때만
                     bar_ = any(b_ and b_[1] < 1e8 and abs(bx + bw / 2.0 - b_[1]) < 0.9 * il
                                for b_ in (getattr(m, "_src_bounds", None) for m in by_sys.get(sid, [])))
-                    if not bar_ or (lab[by + bh - 1, bx:bx + bw] == j).sum() > 0.35 * il:
+                    if (lab[by + bh - 1, bx:bx + bw] == j).sum() > 0.35 * il:
                         continue
+                    need_ = 0.72 if bar_ else 0.8          # [v10.0] 꼬리 끝이 오선 첫 줄에 닿은 숨표(첫사랑 6곳) — 모양이 또렷할 때
                 # 혼자 떨어져 있어야 한다(글자·코드 이름의 일부가 아님)
                 px, py = int(0.7 * il), int(0.3 * il)
                 nb = band[max(0, by - py):by + bh + py, max(0, bx - px):bx + bw + px]
@@ -3589,7 +3591,7 @@ def recover_breath_marks(score, gray, staff_groups, _dbg=None):
                 sc = brush.match_templates(ink, il).get("breath", 0.0)
                 if _dbg is not None:
                     _dbg.append((sid, bx, ya + by, bw, bh, round(float(sc), 2)))
-                if sc < 0.72:
+                if sc < need_:
                     continue
                 tcx, tcy = bx + bw / 2.0, ya + by + bh / 2.0
                 left = [t for t in notes if 0 < tcx - t[1] <= 40.0 * il]      # 온음표 마디 끝의 숨표는 멀다(성가 17번: 13.5칸)
@@ -8692,7 +8694,13 @@ def fill_triplet_gaps(score, blobs, staff_groups, gray=None):
                                          synthetic=True)
                             r_.in_triplet, r_.tup_actual, r_.tup_normal = True, g0[0].tup_actual, g0[0].tup_normal
                             r_.auto_added = True
-                            m.elements.append(r_)
+                            # [v10.0] 원본에 찍힌 높이에(어머니 30마디: 아래 성부 쉼표가 보표 아래에 있다), 순서도 묶음 맨 앞에
+                            from omr_bridge import source_extras as _sx
+                            bx_ = _sx.locate_flag_rest(gray_, ys, il, xr - 2.4 * il, xr - 0.1 * il, g0[0].duration_base,
+                                                       near=g0[0].src_bbox[1])
+                            if bx_:
+                                r_.src_bbox, r_.src_x, r_.synthetic = bx_, bx_[0], False
+                            m.elements.insert(m.elements.index(g0[0]), r_)
                             if ed.validate(score).get(m.number, ("",))[0] in ("ok", "anacrusis", "time_change"):
                                 out.append(m.number)
                                 v = ed.validate(score)
