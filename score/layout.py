@@ -412,10 +412,12 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                     _drew = True
                 if getattr(_nx, "time_sig_change", None):
                     _tsx = (((getattr(score, "header_x", None) or {}).get(sid) or {}).get(1) or {}).get("tail_ts")   # [v9.60]
+                    _tg = getattr(_last, "ts_tail_g", None)
                     _tsx = _tsx * sx if _tsx is not None else None
                     layout.ts_courtesy = getattr(layout, "ts_courtesy", []) + [
                         (sid, _tsx if _tsx is not None else max(_kx + space * 0.6, (_st * sx) - space * 1.0), _nx.time_sig_change,
-                         (getattr(_nx, "ts_printed", None) or (0, 0, None))[2])]
+                         (getattr(_nx, "ts_printed", None) or (0, 0, None))[2],
+                         [q * sx if q is not None else None for q in _tg] if _tg else None)]        # [v10.02] 국악식 머리·점·숫자 자리
                     _drew = True
                 if _drew:
                     x_right = _st * sx
@@ -435,6 +437,8 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                 if not hasattr(layout, "ts_x"):
                     layout.ts_x = {}
                 layout.ts_x[m_.number] = m_.ts_src_x * sx
+                if getattr(m_, "ts_g", None):            # [v10.02] 곡 가운데 국악식 박자표의 머리·점·숫자 자리
+                    layout.ts_g = {**getattr(layout, "ts_g", {}), m_.number: [q * sx if q is not None else None for q in m_.ts_g]}
         sys_ts = getattr(m_first_, "ts_printed", None)
         if sys_ts is not None and getattr(m_first_, "time_sig_change", None):
             sys_ts = None                     # 박자가 바뀌는 줄 첫 마디는 render의 박자 바뀜 그리기가 맡는다
@@ -1321,6 +1325,8 @@ def page_view(layout, y0: float):
         out.tail_finals = list(layout.tail_finals)
     if hasattr(layout, "ts_x"):
         out.ts_x = dict(layout.ts_x)
+    if hasattr(layout, "ts_g"):
+        out.ts_g = dict(layout.ts_g)
     out.clef_marks = list(getattr(layout, "clef_marks", []))
     out.header_items = [dict(it, y=it["y"] - y0) for it in (getattr(layout, "header_items", None) or [])]
     # [v7.42] 한 줄 타악기 오선·장구 네모 칸 등(그리기 때 y_shift로 페이지 자리를 맞춘다)

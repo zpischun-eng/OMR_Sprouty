@@ -465,11 +465,13 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
             sm_lines = _sysline(sm, F)
             sm_top = sm.staff_top * F
             _draw_time_sig_at(d, tx, sm_lines, sm_top, ss * _sk(layout, sm), beats_val, beat_type_val,
-                              (getattr(m, "ts_printed", None) or (0, 0, None))[2])   # [v3.40] C·₵ 기호
+                              (getattr(m, "ts_printed", None) or (0, 0, None))[2],   # [v3.40] C·₵ 기호
+                              _tg_xs((getattr(layout, "ts_g", None) or {}).get(m.number), X))
 
-    for sid_c, x_c, ts_c, sym_c in getattr(layout, "ts_courtesy", []) or []:          # [v6.74] 줄 끝 예고 박자표
+    for sid_c, x_c, ts_c, sym_c, *tg_c in getattr(layout, "ts_courtesy", []) or []:          # [v6.74] 줄 끝 예고 박자표
         for sm in systems_by_index.get(sid_c, []):
-            _draw_time_sig_at(d, X(x_c), _sysline(sm, F), sm.staff_top * F, ss * _sk(layout, sm), ts_c[0], ts_c[1], sym_c)
+            _draw_time_sig_at(d, X(x_c), _sysline(sm, F), sm.staff_top * F, ss * _sk(layout, sm), ts_c[0], ts_c[1], sym_c,
+                              _tg_xs(tg_c[0] if tg_c else None, X))
     # [v1.10 조표 바뀜] 줄 중간에서 바뀐 조표 — 그 줄의 모든 보표에(각 보표의 음자리표 기준)
     for km in getattr(layout, "key_marks", []):
         for sm in systems_by_index.get(km["sid"], []):
@@ -1626,6 +1628,11 @@ def _draw_key_sig(d, kx, top, ss, fifths, clef_k, prev=None, gap=None, xs=None):
         else:
             _draw_natural(d, x, fy, ss)
     return kx + len(items) * acc_gap
+
+
+def _tg_xs(g, X):
+    """[v10.02] 원본에서 잰 국악식 박자표의 (머리, 점, 숫자) x를 그림 좌표로."""
+    return [X(q) if q is not None else None for q in g] if g else None
 
 
 TS_SRC_DX = 0.0     # 박자표 그리기 기준점(가운데)과 원본 가운데 x의 차이(칸)

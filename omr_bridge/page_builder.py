@@ -153,7 +153,17 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         notes.append("PDF 글자 층의 박자표를 그대로 썼습니다: " + ", ".join(pdf_ts[:8]) + (" …" if len(pdf_ts) > 8 else ""))
     # [v7.14] Audiveris가 국악식 박자표의 숫자 '10'을 ₵·C 기호로 읽은 경우도 본다(천재교육 강원도 아리랑: 10/8을 2/2로)
     _sym_ts = (getattr(score, "ts_symbol", None) in ("cut", "common")) and not pdf_ts
-    if not getattr(score, "time_sig_known", True) or _sym_ts:
+    _gin = []
+    if not pdf_ts:                                     # [v10.02] 곡 가운데에서 바뀌는 국악식 박자표(수심가·엮음수심가)
+        try:
+            from omr_bridge import ink_check as _ik, gugak_ts as _gt
+            _gin = _gt.apply(score, _ik._gray(img, ctx.get("_upscale_factor") or 1.0), ctx.get("staff_groups") or {})
+        except Exception:
+            _gin = []
+        if _gin:
+            _sym_ts = False
+            notes.append("국악식 박자표(숫자 위에 음표)가 곡 가운데에서 바뀝니다: " + ", ".join(f"{n_}마디 {v_}박" for n_, v_, _b, _d in _gin))
+    if not _gin and (not getattr(score, "time_sig_known", True) or _sym_ts):
         # [v4.50] 국악식 박자표(숫자 위·음표 아래) — Audiveris는 아래 음표를 1마디 첫 음으로 읽는다
         try:
             from omr_bridge import ink_check as _ik

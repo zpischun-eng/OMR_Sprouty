@@ -287,6 +287,8 @@ def measure_tail_ts(score, gray, staff_groups):
             continue
         ys = grp[0]
         il = _il(ys)
+        if getattr(last, "ts_tail_g", None):
+            continue                                         # [v10.02] 국악식 예고 박자표는 이미 쟀다
         x0, x1, y0 = int(bd[1] - 0.3 * il), int(min(gray.shape[1], xe + 0.5 * il)), int(ys[0] - 0.2 * il)
         reg = _no_staff((gray[y0:int(ys[4] + 0.2 * il), x0:x1] < 140).astype(np.uint8), ys, y0, il)
         if reg.size == 0:
