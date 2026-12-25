@@ -2123,7 +2123,11 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
         xs = x + stem_rx if up else x - stem_rx
         d.line([xs, y_st, xs, beam_y], fill=INK, width=stem_w)
         if getattr(e, "is_grace", False) and not getattr(e, "grace_plain", False):
-            _draw_grace_slash(d, xs, y, up, ss)
+            sl_ = getattr(e, "grace_slash", None)
+            if sl_ and _lay_pristine(e):                       # [v10.02] 빔으로 묶인 꾸밈음의 원본 빗금 자리
+                d.line([x + sl_[0] * KX, y + sl_[1] * KY, x + sl_[2] * KX, y + sl_[3] * KY], fill=INK, width=max(2, int(ss * 0.14)))
+            else:
+                _draw_grace_slash(d, xs, y, up, ss)
     else:
         n = sl.beam_count(e.duration_base)
         # 기둥 길이: 표준 3.5 staff-space. 꼬리(깃발)가 있으면 꼬리 높이만큼
@@ -2332,6 +2336,8 @@ def _draw_group(d, gs, layout, F, ss, xoff=0):
     vd = [g.stem_up for g in notes if getattr(g, "stem_up", None) is not None]
     if vd:                                 # [v1.10 다성부] 위 성부는 위로, 아래 성부는 아래로
         stem_up = vd[0]
+    elif all(getattr(g.element, "is_grace", False) and getattr(g.element, "stem_dir_img", None) for g in notes):
+        stem_up = notes[0].element.stem_dir_img == "up"                    # [v10.02] 빔으로 묶인 꾸밈음은 원본 방향으로
 
     # [화음 기둥] 화음(chord_group)마다 기준 음 하나만 기둥을 긋고, 빔은 그 기둥들을 잇는다.
     slots = {}
@@ -2400,6 +2406,10 @@ def _draw_group(d, gs, layout, F, ss, xoff=0):
     gap = ss * 0.68
     if all(getattr(g.element, "is_grace", False) for g in notes):          # [v9.50] 꾸밈음 빔은 작게
         thick, gap = max(2, int(round(thick * 0.68))), gap * 0.7
+        gb_ = getattr(notes[0].element, "grace_beam", None)
+        if gb_ and _lay_pristine(notes[0].element):                        # [v10.02] 원본에서 잰 굵기·간격
+            k_ = F * getattr(layout, "src_sx", 1.0)
+            thick, gap = max(2, int(round(gb_[0] * k_))), gb_[1] * k_
     if src_line is not None:
         # [v9.30] 겹빔 줄 간격도 원본대로: 같은 기둥에 붙은 바깥 빔과 그다음 빔의 가운데 거리
         ds = []

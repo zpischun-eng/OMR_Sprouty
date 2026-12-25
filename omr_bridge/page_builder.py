@@ -593,6 +593,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             try:
                 notes += ik.drop_stem_tip_heads(score, groups)              # [v9.43]
                 from omr_bridge import source_extras as _sx
+                from omr_bridge import grace_ink as _gin1
+                _gin1.sync(score, ik._gray(img, up), groups)                # [v10.02] 빔으로 묶인 꾸밈음을 먼저 바로잡는다
                 _ngh = _sx.drop_grace_beam_halves(score, blobs, ik._gray(img, up), groups)           # [v9.60]
                 if _ngh:
                     notes.append("꾸밈음 빔을 2분음표로 읽은 것을 지웠습니다: " + ", ".join(f"{q_}마디" for q_ in _ngh))
@@ -986,6 +988,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             notes.append("쉼표를 건너뛴 붙임줄(원본에 없음)을 지웠습니다: " + ", ".join(f"{q_}마디" for q_ in _ntr))
         _ikf.mark_printed_rests(score, _gf)                                            # [v9.50]
         _ikf.link_grace_beams(score, _gf, ctx.get("staff_groups") or {})              # [v9.50]
+        from omr_bridge import grace_ink as _gin2
+        _gin2.sync(score, _gf, ctx.get("staff_groups") or {})                          # [v10.02]
         _n_sa = _ikf.drop_staffline_arcs(score, _ikf._gray(img, ctx.get("_upscale_factor") or 1.0),
                                          ctx.get("staff_groups") or {})               # [v4.53]
         if _n_sa:

@@ -75,7 +75,8 @@ def _align_by_pitch(geo, slots, groups):
     ys = []
     for s in slots:
         mb = chord_to_members(geo, s.chord_id)
-        ys.append((mb[0].y + mb[0].h / 2.0, mb[0].h) if len(mb) == 1 else None)
+        ys.append((mb[0].y + mb[0].h / 2.0, mb[0].h) if len(mb) == 1 and "rest" not in str(getattr(mb[0], "shape", "") or "").lower()
+                  and "rest" not in str(getattr(mb[0], "kind", "") or "").lower() else None)      # [v10.02] 쉼표는 높이를 견주지 않는다
     ds = [((g[0].octave or 0) * 7 + _stp.index(g[0].step)) if len(g) == 1 and g[0].kind == "note" and g[0].step else None
           for g in groups]
     hs = sorted(y[1] for y in ys if y)

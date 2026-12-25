@@ -1248,15 +1248,16 @@ def find_graces(score, img_bgr, staff_groups, omr_path=None, scale=1.0, _dbg=Non
     out, seen = [], set()
     for m in score.measures:
         grp = staff_groups.get(m.system) or []
-        has_grace = {id(e) for e in m.elements if e.is_grace}
+        graces_ = [e for e in m.elements if e.is_grace and e.src_bbox]
         for main in sorted(m.elements, key=lambda e: e.src_x):
             if main.kind != "note" or main.is_grace or not main.src_bbox or main.staff_no - 1 >= len(grp):
                 continue
-            if has_grace:
-                continue                             # 이미 꾸밈음이 있는 마디는 건드리지 않는다
             ys = grp[main.staff_no - 1]
             il = (ys[4] - ys[0]) / 4.0
             mx, my, mw, mh = main.src_bbox
+            # 이미 꾸밈음이 있는 음은 건드리지 않는다([v10.02] 전에는 꾸밈음이 하나라도 있는 마디를 통째로 건너뛰었다 — 자진농부가 1마디)
+            if any(q.staff_no == main.staff_no and mx - 3.6 * il < q.src_bbox[0] < mx + 0.5 * mw for q in graces_):
+                continue
             x0, x1 = int(max(0, mx - 3.4 * il)), int(max(0, mx - 0.3 * il))
             y0, y1 = int(max(0, my + mh / 2 - 3 * il)), int(min(H, my + mh / 2 + 3 * il))
             if x1 - x0 < il:

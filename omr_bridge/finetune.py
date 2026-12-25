@@ -98,6 +98,41 @@ def measure_hooks(score, gray, staff_groups):
     return n
 
 
+def slash_line(gray, ys, c, t, cx, cy, h):
+    """꾸밈음 기둥(가로 c, 위 끝 t)을 지나는 빗금의 두 끝점(머리 가운데에서 잰 거리) 또는 None."""
+    H, W = gray.shape[:2]
+    il = _il(ys)
+    lines = list(ys) + [ys[0] - k * il for k in (1, 2, 3)] + [ys[4] + k * il for k in (1, 2, 3)]
+
+    def at(xx):
+        """기둥 왼쪽 한 열의 가는 잉크 가운데들(오선·덧줄 자리는 뺀다)"""
+        r = _runs(gray[t:int(cy - 0.5 * h), xx] < 170)
+        return [(p + q - 1) / 2.0 + t for p, q in r if q - p <= 0.35 * il
+                and (q - p > 0.16 * il or min(abs((p + q - 1) / 2.0 + t - l) for l in lines) > 0.13 * il)]
+    pts = []
+    for xx in range(int(c - 0.12 * il) - 1, int(max(0, c - 0.9 * il)), -1):
+        q = at(xx)
+        if pts:
+            q = [v for v in q if -0.05 * il <= v - pts[-1][1] <= 0.25 * il]
+        if not q:
+            if pts or xx < c - 0.35 * il:
+                break
+            continue
+        pts.append((xx, min(q, key=lambda v: abs(v - (pts[-1][1] if pts else v)))))
+    if len(pts) >= 3 and pts[-1][1] - pts[0][1] > 0.02 * il:
+        px, py = np.array([p[0] for p in pts], float), np.array([p[1] for p in pts], float)
+        k_, b_ = np.polyfit(px, py, 1)
+        if -1.6 <= k_ <= -0.25:
+            x0, x1 = float(px.min()), c + 0.1 * il
+            while x1 < min(W - 1, c + 1.4 * il):          # 오른쪽 끝까지
+                yy = int(round(k_ * x1 + b_))
+                if yy < 1 or not (gray[yy - 1:yy + 2, int(x1)] < 170).any():
+                    break
+                x1 += 1
+            return tuple(float(v) for v in (x0 - cx, k_ * x0 + b_ - cy, x1 - cx, k_ * x1 + b_ - cy))
+    return None
+
+
 def measure_grace(score, gray, staff_groups):
     """꼬리 달린 홑 꾸밈음의 기둥 끝(src_stem)과 빗금 자리(grace_slash: 머리 가운데에서 잰 두 끝점). 반환: 잰 수."""
     H, W = gray.shape[:2]
@@ -133,35 +168,9 @@ def measure_grace(score, gray, staff_groups):
             n += 1
             if getattr(e, "grace_plain", False):
                 continue
-            ys = grp[e.staff_no - 1]
-            lines = list(ys) + [ys[0] - k * il for k in (1, 2, 3)] + [ys[4] + k * il for k in (1, 2, 3)]
-
-            def at(xx):
-                """기둥 왼쪽 한 열의 가는 잉크 가운데들(오선·덧줄 자리는 뺀다)"""
-                r = _runs(gray[t:int(cy - 0.5 * h), xx] < 170)
-                return [(p + q - 1) / 2.0 + t for p, q in r if q - p <= 0.35 * il
-                        and (q - p > 0.16 * il or min(abs((p + q - 1) / 2.0 + t - l) for l in lines) > 0.13 * il)]
-            pts = []
-            for xx in range(int(c - 0.12 * il) - 1, int(max(0, c - 0.9 * il)), -1):
-                q = at(xx)
-                if pts:
-                    q = [v for v in q if -0.05 * il <= v - pts[-1][1] <= 0.25 * il]
-                if not q:
-                    if pts or xx < c - 0.35 * il:
-                        break
-                    continue
-                pts.append((xx, min(q, key=lambda v: abs(v - (pts[-1][1] if pts else v)))))
-            if len(pts) >= 3 and pts[-1][1] - pts[0][1] > 0.02 * il:
-                px, py = np.array([p[0] for p in pts], float), np.array([p[1] for p in pts], float)
-                k_, b_ = np.polyfit(px, py, 1)
-                if -1.6 <= k_ <= -0.25:
-                    x0, x1 = float(px.min()), c + 0.1 * il
-                    while x1 < min(W - 1, c + 1.4 * il):          # 오른쪽 끝까지
-                        yy = int(round(k_ * x1 + b_))
-                        if yy < 1 or not (gray[yy - 1:yy + 2, int(x1)] < 170).any():
-                            break
-                        x1 += 1
-                    e.grace_slash = tuple(float(v) for v in (x0 - cx, k_ * x0 + b_ - cy, x1 - cx, k_ * x1 + b_ - cy))
+            sl = slash_line(gray, grp[e.staff_no - 1], c, t, cx, cy, h)
+            if sl:
+                e.grace_slash = sl
     return n
 
 
