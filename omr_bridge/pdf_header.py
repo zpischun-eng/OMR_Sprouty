@@ -165,6 +165,13 @@ _NON_LYRIC_WORDS = {"fine", "d.s.", "d.c.", "al", "coda", "segno", "d.s", "d.c",
                     # 셈여림·빠르기 등(가사 자리에 글자로 들어 있는 경우) — 가사가 아님
                     "p", "pp", "ppp", "mp", "mf", "f", "ff", "fff", "sf", "sfz", "fp",
                     "cresc.", "dim.", "rit.", "rall.", "piano"}
+_DOTTED_NAV = re.compile(r"D\.*[CS]\.*")
+
+
+def _is_nav_word(t):
+    """[v10.1] 이동 기호 낱말인가 — 점의 차례·수가 어긋난 것('D..C' — 성가 40번)도. 점이 하나는 있어야 한다."""
+    t = t.strip()
+    return t.lower().strip(".") in _NAV_WORDS or ("." in t and _DOTTED_NAV.fullmatch(t) is not None)
 
 
 _MUSIC_FONT_RE = re.compile(r"opus|maestro|petrucci|sonata|jazz|engraver|broadway|bravura|leland|"
@@ -377,6 +384,12 @@ def extract_lyric_tokens(pdf_path, page_index, dpi, crop_x0, crop_y0, staves, in
                     words[-1].append(c)
                 else:
                     words.append([c])
+            # [v10.1] 'D..' 'C'처럼 갈라진 이동 기호는 이어 보고 가사에서 뺀다(성가 40번 14마디)
+            words = [w for i_, w in enumerate(words) if not any(
+                0 <= k_ <= i_ < k_ + n_ <= len(words) and n_ > 1 and len(words[k_][0][4]) == 1 and words[k_][0][4] == "D"
+                and words[k_ + n_ - 1][-1][3] - words[k_][0][2] < 5 * il
+                and _is_nav_word("".join(c[4] for q_ in words[k_:k_ + n_] for c in q_))
+                for n_ in (2, 3, 4) for k_ in range(i_ - n_ + 1, i_ + 1))]
             row_tokens = []
             verse_left = None
             for w in words:
@@ -384,7 +397,7 @@ def extract_lyric_tokens(pdf_path, page_index, dpi, crop_x0, crop_y0, staves, in
                 if re.fullmatch(r"\d+[.)]?", text):
                     verse_left = w[0][2]         # 절 번호(1. 2.)는 가사가 아님 — 바로 뒤 음절과 한 덩어리로 놓인다
                     continue
-                if text.lower() in _NON_LYRIC_WORDS:
+                if text.lower() in _NON_LYRIC_WORDS or _is_nav_word(text):
                     continue                     # 셈여림 글자 등
                 x_ = x_src = (w[0][2] + w[-1][3]) / 2
                 if verse_left is not None:
@@ -448,7 +461,7 @@ def extract_other_text(pdf_path, page_index, dpi, crop_x0, crop_y0, header_limit
                 if -0.4 * max(1.0, p_[1] - p_[0]) <= c[2] - p_[3] < 0.35 * max(1.0, p_[1] - p_[0]) and not _is_hangul(c[4]):
                     word.append(i)
                     continue
-            if word and "".join(chars[k][4] for k in word).lower().strip(".") in _NAV_WORDS:
+            if word and _is_nav_word("".join(chars[k][4] for k in word)):
                 rescue.update(word)
             word = [i] if (i is not None and not _is_hangul(chars[i][4])) else []
     keep = []
@@ -513,7 +526,7 @@ def extract_other_text(pdf_path, page_index, dpi, crop_x0, crop_y0, header_limit
             cxs = cxs[len(text) - len(text.lstrip()):][:len(text.strip())]      # [v10.0] 글자마다 왼쪽·오른쪽 끝(나눌 때 쓴다)
             text = text.strip()
             for nav_ in ("D.C.", "D.S."):              # [v10.0] 기울어진 큰 글자의 점이 앞 글자 밑으로 들어가 'D..C'로 읽힌 것(성가 40번)
-                if text != nav_ and text[:1] == "D" and sorted(text.replace(" ", "")) == sorted(nav_):
+                if text != nav_ and _DOTTED_NAV.fullmatch(text.replace(" ", "")) and text.replace(" ", "").replace(".", "").upper() == nav_.replace(".", ""):
                     text, cxs = nav_, []
             # 절 번호: 가사 줄 안 + 보표 시작선보다 충분히 안쪽(마디 번호는 시작선 근처 위쪽)
             in_lyric_run = any(lo < (run[0][0] + run[0][1]) / 2 < hi and run[0][2] > xl + 2.5 * il

@@ -28,32 +28,44 @@ def measure_hooks(score, gray, staff_groups):
         grp = (staff_groups or {}).get(m.system) or []
         by = {}
         for e in m.elements:
-            if e.kind == "note" and not e.is_grace and e.src_bbox and getattr(e, "src_stem", None) and e.beam_group not in (-1, None) \
+            if e.kind == "note" and not e.is_grace and e.src_bbox and e.beam_group not in (-1, None) \
                     and e.staff_no - 1 < len(grp):
-                by.setdefault((e.staff_no, e.beam_group), {}).setdefault(round(e.src_stem[0] / 3.0), e)
-        for (sn, _g), d in by.items():
-            g = sorted(d.values(), key=lambda e: e.src_stem[0])
-            if len(g) < 2:
-                continue
+                by.setdefault((e.staff_no, e.beam_group), []).append(e)
+        for (sn, _g), al in by.items():
             il = _il(grp[sn - 1])
-            ups = {(e.src_bbox[1] + e.src_bbox[3] / 2.0) > (e.src_stem[1] + e.src_stem[2]) / 2.0 for e in g}
+            # [v10.1] 빔·기둥이 묶음의 한 음에만 적혀 있어도 재도록 — 온 빔은 묶음 전체에서, 기둥이 없으면 머리 가장자리에서
+            main = max((b for e in al for b in (getattr(e, "src_beams", None) or [])), key=lambda t: abs(t[2] - t[0]), default=None)
+            if main is None or abs(main[2] - main[0]) < il:
+                continue
+            ups = {(e.src_bbox[1] + e.src_bbox[3] / 2.0) > (main[1] + main[3]) / 2.0 for e in al}
             if len(ups) != 1:
                 continue
             up = ups.pop()
+
+            def sx(e):
+                st = getattr(e, "src_stem", None)
+                return st[0] if st else float(e.src_bbox[0] + (e.src_bbox[2] - 1 if up else 1))
+            d = {}
+            for e in sorted(al, key=lambda e: getattr(e, "src_stem", None) is None):
+                if not any(abs(k - sx(e)) < 0.35 * il for k in d):
+                    d[sx(e)] = e
+            g = [d[k] for k in sorted(d)]
+            if len(g) < 2:
+                continue
             for level, spans in sl.beam_segments([sl.beam_count(e.duration_base) for e in g]).items():
                 for i, j in spans:
                     if i != j or level < 2:
                         continue
                     e = g[i]
-                    near = min(abs(q.src_stem[0] - e.src_stem[0]) for q in g if q is not e)
+                    near = min(abs(sx(q) - sx(e)) for q in g if q is not e)
                     bms = list(getattr(e, "src_beams", None) or [])
-                    if any(0.5 * il <= abs(b[2] - b[0]) < 0.7 * near for b in bms) or not bms or near < 1.2 * il:
+                    if any(0.5 * il <= abs(b[2] - b[0]) < 0.7 * near for b in bms) or near < 1.2 * il:
                         continue
-                    b = max(bms, key=lambda t: abs(t[2] - t[0]))
+                    b = main
                     if abs(b[2] - b[0]) < 0.7 * near:
                         continue
                     k = (b[3] - b[1]) / (b[2] - b[0])
-                    xs, best = e.src_stem[0], None
+                    xs, best = sx(e), None
                     for sd in (-1, 1):
                         if (i == 0 and sd < 0) or (i == len(g) - 1 and sd > 0):
                             continue
@@ -81,7 +93,7 @@ def measure_hooks(score, gray, staff_groups):
                             best = q if best is None or L > best[4] else best
                     if best:
                         (x0, x1), c, xa, th, _L = best
-                        e.src_beams = bms + [(float(x0), float(c + k * (x0 - xa)), float(x1), float(c + k * (x1 - xa)), th)]
+                        e.src_beams = (bms or [main]) + [(float(x0), float(c + k * (x0 - xa)), float(x1), float(c + k * (x1 - xa)), th)]
                         n += 1
     return n
 
@@ -319,6 +331,12 @@ def gugak_time_note(score, gray, staff_groups):
         if len(hd) != 1:
             continue
         d["g_head"] = (hd[0][0] + hd[0][1] - 1) / 2.0
+        # [v10.1] 위 숫자의 가로 가운데(강원도아리랑 '10': 0.2칸 왼쪽)
+        yn = [int(round(ys[0] + k * il)) for k in (0.25, 0.8, 1.2, 1.75)]
+        nx = np.nonzero(((gray[yn[0]:yn[1], x0:x1] < 140).any(axis=0)) | ((gray[yn[2]:yn[3], x0:x1] < 140).any(axis=0)))[0]
+        if len(nx) and 0.8 * il <= nx[-1] - nx[0] <= 3.4 * il and nx[0] > 0 and nx[-1] < x1 - x0 - 1 \
+                and abs((nx[0] + nx[-1]) / 2.0 + x0 - d["time"]) < 0.5 * il:
+            d["g_num"] = float((nx[0] + nx[-1]) / 2.0 + x0)
         dt = [r for r in rr if 0.15 * il <= r[1] - r[0] <= 0.6 * il and 0.05 * il <= r[0] - hd[0][1] <= 1.2 * il]
         if ts.endswith(":1") and len(dt) == 1:
             d["g_dot"] = (dt[0][0] + dt[0][1] - 1) / 2.0
@@ -412,10 +430,12 @@ def stems_in_text(score, gray, staff_groups):
             il = _il(grp[e.staff_no - 1])
             hy = e.src_bbox[1] + e.src_bbox[3] / 2.0
             for x0, y0, x1, y1 in box:
-                if x0 <= st[0] <= x1 and y0 - 0.2 * il <= st[1] < y1 - 0.25 * il and hy - y1 >= 2.2 * il \
-                        and flag(st[0], y1, il) > flag(st[0], st[1], il) + 0.12:      # 정말 글자와 겹쳐 찍힌 꼬리(성가 57·310번)는 그대로
-                    e.src_stem = (st[0], float(y1), st[2])
-                    n += 1
+                if x0 <= st[0] <= x1 and y0 - 0.2 * il <= st[1] < y1 - 0.25 * il and hy - y1 >= 2.0 * il:
+                    # [v10.1] 꼬리가 가장 잘 덮이는 끝을 찾는다. 정말 글자와 겹쳐 찍힌 꼬리(성가 57·310번)는 그대로
+                    v, t = max((flag(st[0], q, il), -q) for q in range(int(st[1]), int(min(y1 + 0.6 * il, hy - 2.0 * il)) + 1))
+                    if v >= 0.5 and v > flag(st[0], st[1], il) + 0.09:      # (꼬리가 가는 글꼴은 0.5쯤)
+                        e.src_stem = (st[0], float(-t), st[2])
+                        n += 1
                     break
     return n
 

@@ -343,8 +343,14 @@ def _word_boxes(gray, score, staff_groups, il0, covered):
                 # [v10.0] 옆 기호(f) 상자에 가장자리만 걸친 글자는 통째로 남긴다(중학생의 꿈 13마디: 'f' 옆 C의 왼쪽이 잘려 못 읽음)
                 n_, l_, s_, _c = cv2.connectedComponentsWithStats((band < 140).astype(np.uint8), connectivity=8)
                 in_ = np.bincount(l_[cov_], minlength=n_)
-                keep_ = [j for j in range(1, n_) if 0 < in_[j] < 0.25 * s_[j][4] and 0.8 * il <= s_[j][3] <= 1.9 * il
-                         and 0.5 * il <= s_[j][2] <= 1.5 * il]                 # (큰 ff까지 남기면 옆의 코다와 한 묶음이 된다)
+
+                def edge_(j):
+                    """덮인 부분이 글자 너비의 0.3 이하인 가장자리뿐인가 — [v10.1] C는 왼쪽 세로획이 가장자리라 넓이로는 0.3을 넘는다"""
+                    x_, y_, w_, h_ = (int(v) for v in s_[j][:4])
+                    q_ = np.nonzero((cov_[y_:y_ + h_, x_:x_ + w_] & (l_[y_:y_ + h_, x_:x_ + w_] == j)).any(axis=0))[0]
+                    return len(q_) > 0 and q_[-1] - q_[0] + 1 <= 0.3 * w_ and (q_[0] == 0 or q_[-1] == w_ - 1)
+                keep_ = [j for j in range(1, n_) if 0 < in_[j] < 0.5 * s_[j][4] and 0.8 * il <= s_[j][3] <= 1.9 * il
+                         and 0.5 * il <= s_[j][2] <= 1.5 * il and (in_[j] < 0.25 * s_[j][4] or edge_(j))]                 # (큰 ff까지 남기면 옆의 코다와 한 묶음이 된다)
                 if keep_:
                     cov_ &= ~np.isin(l_, keep_)
                 band[cov_] = 255

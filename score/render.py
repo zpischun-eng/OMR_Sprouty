@@ -1564,7 +1564,7 @@ def _draw_system(d, sysL, header, F, ss, xoff, skip_header=False, one_line=False
             _draw_time_sig_at(d, tx, lines, top, ss, sys_ts[0], sys_ts[1], sys_ts[2])
         else:
             _draw_time_sig_at(d, tx, lines, top, ss, header["beats"], header["beat_type"],
-                              header.get("ts_symbol"), [X(sh_[k_]) if sh_.get(k_) is not None else None for k_ in ("g_head", "g_dot")])
+                              header.get("ts_symbol"), [X(sh_[k_]) if sh_.get(k_) is not None else None for k_ in ("g_head", "g_dot", "g_num")])
 
 
 def _draw_clef_glyph(d, clef_k, cx, lines, ss):
@@ -1667,7 +1667,7 @@ def _draw_gugak_time(d, tx, lines, top, ss, sym, use_font, note_x=None):
     except ValueError:
         return
     if use_font:
-        _sig_num(d, str(n), tx, lines[1], ss)
+        _sig_num(d, str(n), note_x[2] if note_x and len(note_x) > 2 and note_x[2] is not None else tx, lines[1], ss)   # [v10.1]
     else:
         d.text((tx, top + ss * 0.1), str(n), fill=INK, font=_font(ss * 2.0), anchor="mm")
     hy = lines[2] + ss * 0.5                           # 아래에서 둘째 칸(원본처럼 — 높은음자리 라4 자리)

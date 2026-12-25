@@ -457,6 +457,8 @@ def locate(gray, ctx, data, il, known_boxes=()):
                         t, bx0 = num + t, min(bx0, lab[0])
                     tk = {"text": t, "x": (bx0 + bx1) / 2.0, "y": cy, "h": h,
                           "line": st["line"], "staff": st["sn"], "row": vi, "src": "ai"}
+                    if t in _DASHES and by1 <= by0 and (ink[max(0, by0 - 1):by0 + 2, bx0:bx1 + 1] > 0).any(axis=0).mean() < 0.6:
+                        continue            # [v10.1] AI만 읽었고 인쇄되지 않은 붙임표 — 앞뒤 글자 사이를 통째로 긋던 것(음악사 73마디)
                     if t in _DASHES:
                         tk.update(text="-", hdy=(by0 + by1) / 2.0 - cy, hw=float(bx1 - bx0 + 1))
                     tokens.append(tk)
