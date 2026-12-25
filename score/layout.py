@@ -712,6 +712,10 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                 return s
         return None
 
+    for g_ in layout.glyphs:                                 # [v10.02] 한쪽 끝에만 음이 있는 반쪽 이음줄(도돌이·볼타 앞뒤, 줄 끝)
+        for h_ in getattr(g_.element, "half_arcs", None) or []:
+            if _pristine(g_.element):
+                layout.arcs.append(_arc_from_curve(h_["curve"], sx, sy, "slur"))
     for arc in getattr(score, "arcs", []):
         g1 = gmap.get(id(arc.start))
         g2 = gmap.get(id(arc.stop))

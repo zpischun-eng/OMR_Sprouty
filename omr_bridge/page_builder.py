@@ -209,6 +209,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     try:
         from omr_bridge import ink_check as _ik
         try:
+            from omr_bridge import finetune as _ft0
+            _ft0.close_lines(score, _ik._gray(img, ctx.get("_upscale_factor") or 1.0), ctx.get("staff_groups") or {}, ctx.get("barlines"))
             _ik.reconcile_barlines(score, ctx.get("barlines"))            # [v9.20] '12'의 '1'을 읽은 가짜 마디선
         except Exception:
             pass

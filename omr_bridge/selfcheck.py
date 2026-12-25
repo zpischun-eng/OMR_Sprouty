@@ -143,12 +143,18 @@ def _curve_pts(c, n=40):
 
 
 def _snap(score):
-    return list(score.arcs), [(a, {k: getattr(a, k) for k in _CURVES + ("kind", "start", "stop") if hasattr(a, k)}) for a in score.arcs]
+    return (list(score.arcs), [(a, {k: getattr(a, k) for k in _CURVES + ("kind", "start", "stop") if hasattr(a, k)}) for a in score.arcs],
+            [(e, getattr(e, "half_arcs", None)) for m in score.measures for e in m.elements])
 
 
 def _restore(score, snap):
-    arcs, st = snap
+    arcs, st, half = snap
     score.arcs[:] = arcs
+    for e, v in half:
+        if v is not None:
+            e.half_arcs = v
+        elif "half_arcs" in vars(e):
+            del e.half_arcs
     for a, d in st:
         for k in _CURVES:
             if k in d:
@@ -157,7 +163,7 @@ def _restore(score, snap):
                 delattr(a, k)
 
 
-def _apply(score, sid, sn, il, shp, sx, sy):
+def _apply(score, sid, sn, il, shp, sx, sy, new_only=False, ink=None):
     """활 모양 하나를 알맞은 이음줄에 입히거나 새로 넣는다. 바꿨으면 마디 번호, 아니면 None. 모든 좌표는 악보 좌표로 바꿔 쓴다."""
     from score.model import Arc
     c, pts, above = shp
@@ -196,8 +202,15 @@ def _apply(score, sid, sn, il, shp, sx, sy):
             if old is not None:
                 _ox, oy = _curve_pts(old)
                 far = abs(float(oy[len(oy) // 2]) - ym)
+                # [v10.02] 그 이음줄이 이미 제 잉크 위에 놓여 있고 새 선과 떨어져 있으면 둘은 서로 다른 겹친 선이다(Let It Be 15마디)
+                if ink is not None and not twin and _ox[0] < x1 and _ox[-1] > x0:
+                    vx = np.linspace(max(_ox[0], x0), min(_ox[-1], x1), 25)
+                    vo, vn = np.interp(vx, _ox, oy), np.interp(vx, [q[0] for q in pts], [q[1] for q in pts])
+                    px_, py_ = np.clip((_ox * sx).astype(int), 0, ink.shape[1] - 1), np.clip((oy * sy).astype(int), 1, ink.shape[0] - 2)
+                    if np.median(np.abs(vo - vn)) > 0.28 * il and np.mean(ink[py_, px_] | ink[py_ - 1, px_] | ink[py_ + 1, px_]) > 0.9:
+                        continue
             cand.append((d + 0.3 * hy + (0.0 if old is None or twin else 0.7 * max(0.0, far - 0.5 * il)), a, k, far, twin, old is None))
-    if cand:
+    if cand and not new_only:
         _v, a, k, far, twin, none = min(cand, key=lambda t: t[0])
         if none or twin or far < 1.3 * il or (above == getattr(a, "src_above", above) and far < 3.5 * il):
             setattr(a, k, c)
@@ -210,8 +223,14 @@ def _apply(score, sid, sn, il, shp, sx, sy):
 
     def pick(x, y):
         q = [t for t in heads if abs(t[2] - x) < 2.0 * il and abs(t[3] - y) < 4.8 * il]
+        if not q and x1 - x0 > 7 * il:                       # [v10.02] 여러 음을 덮는 긴 구절 이음줄은 음에서 멀리 떠 있다(내 맘의 강물 4마디)
+            q = [t for t in heads if abs(t[2] - x) < 2.4 * il and abs(t[3] - y) < 8.0 * il]
         return min(q, key=lambda t: abs(t[2] - x) + 0.6 * abs(t[3] - y)) if q else None
     s, t = pick(x0, ya), pick(x1, yb)
+    if s is not None and t is not None and s[1] is t[1]:     # 짧은 반쪽: 두 끝이 한 음을 가리키면 가까운 끝만(Let It Be 2마디)
+        s, t = (s, None) if abs(s[2] - x0) < abs(t[2] - x1) else (None, t)
+    if (s is None) != (t is None):
+        return _half(score, sid, sn, il, c, above, s, t, heads)
     if s is None or t is None or s[1] is t[1] or t[2] - s[2] < 0.6 * il:
         return None
     if any(a.start is s[1] and a.stop is t[1] for a in score.arcs):
@@ -232,6 +251,62 @@ def _apply(score, sid, sn, il, shp, sx, sy):
     a.src_curve, a.src_poly, a.src_above, a.auto_added = c, pts, above, True
     score.arcs.append(a)
     return s[0].number
+
+
+def _half(score, sid, sn, il, c, above, s, t, heads):
+    """[v10.02] 한쪽 끝에만 음이 있는 선 — 줄 머리·줄 끝, 도돌이·겹세로줄 앞뒤에서 끊긴 반쪽(내 맘의 강물 4·5마디, Let It Be 2마디).
+    그 음에 half_arcs로 적어 두고, 앞줄 끝 반쪽과 다음 줄 머리 반쪽이 짝이 되면 pair_halves가 한 이음줄로 묶는다."""
+    ms = sorted((m for m in score.measures if m.system == sid), key=lambda m: m.number)
+    xs = {m.number: sorted(h[2] for h in heads if h[0] is m) for m in ms}
+    for k, m in enumerate(ms):
+        b = getattr(m, "_src_bounds", None)
+        if not b or not xs[m.number]:
+            continue
+        if s is None:                                       # 왼쪽 끝: 줄 첫 마디나 도돌이·겹세로줄 다음 마디의 첫 음 앞
+            if (k == 0 or ms[k - 1].end_barline != "normal" or getattr(m, "start_repeat", False)) \
+                    and (k == 0 or b[0] - 0.8 * il <= c[0]) and c[0] < xs[m.number][0] - 0.4 * il and t[2] >= xs[m.number][0] - 0.1 * il:
+                break
+        elif (k == len(ms) - 1 or m.end_barline != "normal") and (k == len(ms) - 1 or c[6] <= b[1] + 0.8 * il) \
+                and c[6] > xs[m.number][-1] + 0.4 * il and s[2] <= xs[m.number][-1] + 0.1 * il:
+            break
+    else:
+        return None
+    n = s or t
+    old = list(getattr(n[1], "half_arcs", None) or [])
+    if any(abs(q["curve"][0] - c[0]) < 0.6 * il and abs(q["curve"][6] - c[6]) < 0.6 * il and abs(q["curve"][3] - c[3]) < 0.5 * il for q in old):
+        return None
+    n[1].half_arcs = old + [{"curve": c, "above": above, "side": "out" if t is None else "in"}]
+    return n[0].number
+
+
+def pair_halves(score):
+    """앞줄 끝의 나가는 반쪽과 다음 줄 머리의 들어오는 반쪽(같은 보표, 같은 쪽으로 굽음)이 하나씩이면 두 줄에 걸친 한 이음줄로. 반환: 묶은 수."""
+    from score.model import Arc
+    ms = sorted(score.measures, key=lambda m: m.number)
+    outs, ins, n = {}, {}, 0
+    for m in ms:
+        for e in m.elements:
+            for h in getattr(e, "half_arcs", None) or []:
+                last = all(q.system != m.system or q.number <= m.number for q in ms)
+                first = all(q.system != m.system or q.number >= m.number for q in ms)
+                if h["side"] == "out" and (last or not any(q.end_barline != "normal" and q.system == m.system and q.number >= m.number for q in ms)):
+                    outs.setdefault((m.system, e.staff_no, h["above"]), []).append((e, h))
+                elif h["side"] == "in" and (first or not any(q.end_barline != "normal" and q.system == m.system and q.number < m.number for q in ms)):
+                    ins.setdefault((m.system - 1, e.staff_no, h["above"]), []).append((e, h))
+    for k, o in outs.items():
+        i = ins.get(k) or []
+        if len(o) != 1 or len(i) != 1:
+            continue
+        (a, ha), (b, hb) = o[0], i[0]
+        if any(x.start is a and x.stop is b for x in score.arcs):
+            continue
+        arc = Arc(start=a, stop=b, kind="slur", above=k[2])
+        arc.src_curve_a, arc.src_curve_b, arc.src_above, arc.auto_added = ha["curve"], hb["curve"], k[2], True
+        score.arcs.append(arc)
+        for e, h in ((a, ha), (b, hb)):
+            e.half_arcs = [q for q in e.half_arcs if q is not h] or None
+        n += 1
+    return n
 
 
 def fix_arcs(pm, bgr, rounds=2):
@@ -308,11 +383,11 @@ def fix_arcs(pm, bgr, rounds=2):
         if not jobs and not ghosts:
             break
 
-        def attempt(js, gs):
+        def attempt(js, gs, new_only=False):
             """바꿔 보고 나아졌으면 그대로 둔다."""
             nonlocal blobs, masks
             snap = _snap(score)
-            got = [n_ for n_ in (_apply(score, s_, k_, il, h_, pm.sx, pm.sy) for s_, k_, h_ in js) if n_ is not None]
+            got = [n_ for n_ in (_apply(score, s_, k_, il, h_, pm.sx, pm.sy, new_only, masks[0] > 0) for s_, k_, h_ in js) if n_ is not None]
             for g in gs:
                 if g in score.arcs:
                     score.arcs.remove(g)
@@ -330,11 +405,12 @@ def fix_arcs(pm, bgr, rounds=2):
             ok = True
         else:
             for jb in jobs[:8]:
-                ok = attempt([jb], []) or ok
+                ok = attempt([jb], []) or attempt([jb], [], True) or ok      # [v10.02] 옆 선에 입혀 나아지지 않으면 겹친 둘째 선으로
         for g in ghosts[:6]:
             ok = attempt([], [g]) or ok
         if not ok:
             break
+    pair_halves(score)
     return sorted({d for d in done if d}), blobs
 
 

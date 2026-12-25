@@ -405,6 +405,8 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
         m.page = page_no
         for e in m.elements:
             _shift_el(e, dy)
+            if getattr(e, "half_arcs", None):                # [v10.02]
+                e.half_arcs = [dict(h, curve=tuple(v + dy if i % 2 else v for i, v in enumerate(h["curve"]))) for h in e.half_arcs]
         if getattr(m, "unexplained_heads", None) is None:
             m.unexplained_heads = {}
     for hp in getattr(sc, "hairpins", []):

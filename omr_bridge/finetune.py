@@ -98,6 +98,40 @@ def measure_hooks(score, gray, staff_groups):
     return n
 
 
+def close_lines(score, gray, staff_groups, barlines):
+    """[v10.02] 줄의 마지막 마디선을 Audiveris가 놓쳐(이음줄 둘이 마디선에 닿음 — Let It Be 12마디) 끝이 열린 줄: 오선 오른쪽 끝의
+    세로줄을 원본에서 찾아 넣는다. 음이 있는 마지막 마디만. 반환: 넣은 줄 수."""
+    if not isinstance(barlines, dict):
+        return 0
+    H, W = gray.shape[:2]
+    n = 0
+    for sid, grp in (staff_groups or {}).items():
+        ms = sorted((m for m in score.measures if m.system == sid), key=lambda m: m.number)
+        b = getattr(ms[-1], "_src_bounds", None) if ms else None
+        if not grp or not b or b[1] < 1e8:
+            continue
+        nx = [e.src_bbox[0] + e.src_bbox[2] for e in ms[-1].elements if e.kind in ("note", "rest") and e.src_bbox]
+        if not nx:
+            continue
+        il = _il(grp[0])
+        x0 = int(max(nx) + 0.15 * il)
+        cols = np.ones(W - x0, bool)
+        for ys in grp:
+            cols &= (gray[int(ys[0]):int(ys[4]) + 1, x0:W] < 160).mean(axis=0) > 0.95
+        r = _runs(cols)
+        if len(r) != 1 or r[0][1] - r[0][0] > 0.35 * il:
+            continue
+        x = x0 + (r[0][0] + r[0][1] - 1) / 2.0
+        rt = gray[int(grp[0][0]) - 1:int(grp[0][0]) + 2, int(x + 0.4 * il):int(min(W, x + 1.2 * il))] < 160
+        if rt.size and rt.any(axis=0).mean() > 0.5:              # 오선이 더 이어진다 — 끝 마디선이 아니다
+            continue
+        barlines.setdefault(sid, []).append(float(x))
+        barlines[sid].sort()
+        ms[-1]._src_bounds = (b[0], float(x)) + tuple(b[2:])
+        n += 1
+    return n
+
+
 def slash_line(gray, ys, c, t, cx, cy, h):
     """꾸밈음 기둥(가로 c, 위 끝 t)을 지나는 빗금의 두 끝점(머리 가운데에서 잰 거리) 또는 None."""
     H, W = gray.shape[:2]
