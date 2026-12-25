@@ -554,6 +554,28 @@ def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=
                 continue
         if n >= 2 or above:
             rest.append(b)
+    # [v10.02] 겹세로줄 위에 걸쳐 오선까지 내려온 코다(지금 이 순간 18마디): 띠의 아래 끝에 닿아 위에서 빠진다
+    for m in score.measures:
+        g = (staff_groups or {}).get(m.system) or []
+        bd = getattr(m, "_src_bounds", None)
+        if not g or not bd or bd[1] > 1e8 or getattr(m, "end_barline", "normal") not in ("double", "repeat_end", "final"):
+            continue
+        il = (g[0][4] - g[0][0]) / 4.0
+        if any(abs(q["x"] - bd[1]) < 4 * il and q["line"] == m.system for q in syms):
+            continue
+        xa, ya = int(max(0, bd[1] - 3.2 * il)), int(max(0, g[0][0] - 5.5 * il))
+        reg = (gray[ya:int(g[0][0] + 0.8 * il), xa:int(bd[1] + 3.2 * il)] < 140).astype(np.uint8)
+        reg[max(0, int(round(g[0][0] - 0.1 * il)) - ya):] = 0          # 오선 첫 줄에서 자른다(코다는 그 위로 3칸 넘게 남는다)
+        n_, l_, s_, _c = cv2.connectedComponentsWithStats(reg, connectivity=8)
+        for j in range(1, n_):
+            x_, y_, w_, h_ = (int(v) for v in s_[j][:4])
+            if not (2.2 * il <= h_ <= 4.3 * il and 1.4 * il <= w_ <= 3.0 * il) or y_ == 0:
+                continue
+            t = max((brush._iou_centered(l_[y_:y_ + h_, x_:x_ + w_] == j, q) for q in (
+                brush._template("\uE048", 4 * il * float(f)) for f in np.arange(0.6, 1.45, 0.05)) if q is not None), default=0.0)
+            if t >= 0.68:
+                syms.append({"kind": "coda", "x": xa + x_ + w_ / 2.0, "y": ya + y_ + h_ / 2.0, "h": float(h_), "line": m.system, "score": round(float(t), 2)})
+                break
     if not tess:
         return words, chords, syms
     # 가사 줄(같은 높이에 다섯 낱말 넘게 나란한 것)은 글자 인식에 넣지 않는다

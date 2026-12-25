@@ -9439,6 +9439,32 @@ def detect_brackets(gray, staff_groups, staff_left):
     return out
 
 
+def detect_part_brackets(score, gray, staff_groups, staff_left):
+    """[v10.02] 줄의 일부 보표만 묶은 대괄호(남촌: 노래 두 보표만, 피아노는 중괄호) → 그 줄 첫 마디의 bracket_span = (첫 보표, 끝 보표)."""
+    H, W = gray.shape[:2]
+    n = 0
+    for ln, grp in (staff_groups or {}).items():
+        xl = (staff_left or {}).get(ln)
+        ms = [m for m in score.measures if m.system == ln]
+        if len(grp) < 3 or xl is None or not ms or ln in (getattr(score, "bracket_systems", None) or ()):
+            continue
+        il = (grp[0][4] - grp[0][0]) / 4.0
+        xa, xb = int(max(0, xl - 1.8 * il)), int(max(0, xl - 0.12 * il))
+        best = None
+        for i in range(len(grp) - 1):
+            for j in range(i + 1, len(grp)):
+                y0, y1 = int(grp[i][0]), int(grp[j][4])
+                if xb - xa < 3 or y1 - y0 < 4 * il:
+                    continue
+                cov = (gray[y0:y1 + 1, xa:xb] < 140).mean(axis=0) > 0.93
+                if int(cov.sum()) >= max(3, 0.2 * il) and (best is None or j - i > best[1] - best[0]):
+                    best = (i, j)
+        if best:
+            min(ms, key=lambda m: m.number).bracket_span = (best[0] + 1, best[1] + 1)
+            n += 1
+    return n
+
+
 def drop_flag_arcs(score, staff_groups):
     """[v4.50] 8분음표 꼬리를 이음줄로 읽은 것 지우기 — 곡선이 시작 음의 기둥 끝에서 시작해 꼬리처럼 한쪽으로
     1칸 가까이 내려(아래 기둥이면 올라)간다(이어도 사나 9·11마디). 진짜 이음줄은 양 끝 높이가 비슷하거나

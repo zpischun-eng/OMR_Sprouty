@@ -139,12 +139,12 @@ def drop_text_rests(score, staff_groups):
     for m in score.measures:
         grp = (staff_groups or {}).get(m.system) or []
         for e in list(m.elements):
-            if e.kind != "rest" or e.duration_base not in (8, 16) or not e.src_bbox or e.staff_no - 1 >= len(grp) or getattr(e, "synthetic", False):
+            if e.kind != "rest" or e.duration_base not in (4, 8, 16) or not e.src_bbox or e.staff_no - 1 >= len(grp) or getattr(e, "synthetic", False):
                 continue
             ys = grp[e.staff_no - 1]
             il = _il(ys)
             y, h = e.src_bbox[1] + e.src_bbox[3] / 2.0, e.src_bbox[3]
-            if h < 1.55 * il and max(ys[0] - y, y - ys[4]) > 1.2 * il:
+            if h < (1.9 if e.duration_base == 4 else 1.55) * il and max(ys[0] - y, y - ys[4]) > 1.2 * il:
                 m.elements.remove(e)
                 out.append(m.number)
     return out
@@ -542,3 +542,64 @@ def run(score, gray, staff_groups):
             import traceback
             traceback.print_exc()
     return notes
+
+
+def fill_triplet(score, blobs, gray, staff_groups):
+    """[v10.02] 한 박이 모자란 마디에 못 읽은 검은 머리 셋이 나란하고 그 위나 아래에 '3'이 찍혀 있으면 셋잇단음표로 넣는다
+    (지금 이 순간 26마디: 코다 뒤 음자리표를 2분음표로 읽느라 Audiveris가 뒤의 셋잇단을 버렸다). 반환: 마디 번호들."""
+    from score.model import Element, _alter_map
+    from .ink_check import _ink_stem_probe, _flag_strokes, _DIA_TOP, _STEP
+    from . import brush
+    from score import editing as ed
+    clefs = getattr(score, "staff_clefs", None) or {}
+    H, W = gray.shape[:2]
+    out = []
+    v = ed.validate(score)
+    for m in score.measures:
+        st = v.get(m.number)
+        grp = (staff_groups or {}).get(m.system) or []
+        es = [e for e in m.elements if not e.is_grace]
+        if not st or st[0] != "under" or not es or len({e.staff_no for e in es}) != 1 or any(e.chord_group not in (-1, None) for e in es):
+            continue
+        if abs(st[2] - sum(e.quarter_length() for e in es) - 1.0) > 0.02:      # (한 줄로 이어지는 음이 두 성부로 나뉘어 있어도 모두 더해 본다)
+            continue
+        sn = m.elements[0].staff_no
+        if sn - 1 >= len(grp):
+            continue
+        ys = grp[sn - 1]
+        il = _il(ys)
+        hb = sorted((b for b in blobs or [] if b.get("kind") == "head" and b.get("measure") == m.number and b.get("staff_no", sn) == sn
+                     and not b.get("hollow")), key=lambda b: b["box"][0])
+        if len(hb) != 3:
+            continue
+        x0, x1 = hb[0]["box"][0], hb[2]["box"][2]
+        if x1 - x0 > 9 * il or any(e.src_bbox and x0 - 0.3 * il < e.src_bbox[0] + e.src_bbox[2] / 2.0 < x1 + 0.3 * il for e in m.elements):
+            continue
+        ok = False
+        for ya, yb in ((min(b["box"][1] for b in hb) - 6.5 * il, min(b["box"][1] for b in hb) - 0.5 * il),
+                       (max(b["box"][3] for b in hb) + 0.5 * il, max(b["box"][3] for b in hb) + 6.0 * il)):
+            r = gray[int(max(0, ya)):int(min(H, yb)), int(x0):int(x1 + 0.8 * il)] < 140
+            t = brush.find_tuplet3(r, il) if r.size else None
+            ok = ok or bool(t and t[0] >= 0.72)
+        pr = [_ink_stem_probe(gray, (b["box"][0], b["box"][1], b["box"][2] - b["box"][0], b["box"][3] - b["box"][1]), il, sn) for b in hb]
+        if not ok or any(p is None for p in pr):
+            continue
+        cl = clefs.get(m.system) or []
+        clef = cl[sn - 1] if sn - 1 < len(cl) else ("F" if sn >= 2 else "G")
+        vo = es[0].voice_no
+        for e in es:
+            e.voice_no = vo
+        for b, p in zip(hb, pr):
+            a0, b0, a1, b1 = b["box"]
+            dia = _DIA_TOP.get(clef, 38) - int(round(((b0 + b1) / 2.0 - ys[0]) / (il / 2.0)))
+            e = Element(kind="note", duration_base=8, dotted=False, step=_STEP[dia % 7], octave=dia // 7,
+                        alter=_alter_map(score.key_at(m.number)).get(_STEP[dia % 7], 0), src_bbox=(int(a0), int(b0), int(a1 - a0), int(b1 - b0)),
+                        src_x=int(a0), staff_no=sn, voice_no=vo, synthetic=True, in_triplet=True)
+            e.tup_actual, e.tup_normal, e.auto_added = 3, 2, True
+            e.src_stem, e.stem_dir_img = p.src_stem, p.stem_dir_img
+            m.elements.append(e)
+            b["kind"] = "done"
+        m.unexplained_heads = {k: q for k, q in (getattr(m, "unexplained_heads", None) or {}).items() if k != sn}
+        m.elements.sort(key=lambda e: (e.src_x or 0))
+        out.append(m.number)
+    return out

@@ -131,6 +131,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         from omr_bridge import ink_check as _ikb
         score.bracket_systems = _ikb.detect_brackets(_ikb._gray(img, ctx.get("_upscale_factor") or 1.0),
                                                      ctx.get("staff_groups") or {}, ctx.get("staff_left") or {})
+        _ikb.detect_part_brackets(score, _ikb._gray(img, ctx.get("_upscale_factor") or 1.0), ctx.get("staff_groups") or {},
+                                  ctx.get("staff_left") or {})                    # [v10.02]
     except Exception:
         score.bracket_systems = set()
     try:                                               # [v4.50] X 머리 자리의 음표에 표시(인식 때는 검은 머리로 칠해 넣었다)
@@ -449,6 +451,20 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         except Exception:
             pass
         notes += ik.recover_dropped_notes(score, blobs, ik._gray(img, up), groups)     # [v3.90]
+        try:
+            from omr_bridge import whole_notes as _wn
+            _wn.split_staves(score, ik._gray(img, up), groups, ctx.get("staff_left") or {})
+            for _mg in score.measures:                                  # [v10.02] 코다 뒤에 다시 찍은 음자리표·조표의 잉크는 음표가 아니다
+                if getattr(_mg, "staff_gap", None):
+                    _yg = groups[_mg.system]
+                    blobs[:] = [b_ for b_ in blobs if not (_yg[0][0] - 60 < (b_["box"][1] + b_["box"][3]) / 2.0 < _yg[-1][4] + 60
+                                                           and _mg.staff_gap[0] < (b_["box"][0] + b_["box"][2]) / 2.0 < _mg._src_bounds[0])]
+            _nwn = _wn.fix(score, ik._gray(img, up), groups, ctx.get("barlines"))         # [v10.02]
+            if _nwn:
+                notes.append("빠진 온음표(화음)를 원본에서 찾아 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _nwn))
+        except Exception:
+            import traceback
+            traceback.print_exc()
         notes += ik.fill_empty_measures(score, ik._gray(img, up), groups)              # [v6.50]
         try:
             notes += ik.fix_staff_key_disagreement(score, omr, groups, sheet)          # [v8.20] 보표마다 다른 조표
@@ -603,6 +619,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                 notes += ik.drop_stem_tip_heads(score, groups)              # [v9.43]
                 from omr_bridge import source_extras as _sx
                 from omr_bridge import grace_ink as _gin1
+                from omr_bridge import finetune as _ft3
+                _ft3.fill_triplet(score, blobs, ik._gray(img, up), groups)   # [v10.02]
                 _gin1.sync(score, ik._gray(img, up), groups)                # [v10.02] 빔으로 묶인 꾸밈음을 먼저 바로잡는다
                 _ngh = _sx.drop_grace_beam_halves(score, blobs, ik._gray(img, up), groups)           # [v9.60]
                 if _ngh:

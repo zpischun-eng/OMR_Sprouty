@@ -1484,10 +1484,31 @@ def _draw_system(d, sysL, header, F, ss, xoff, skip_header=False, one_line=False
         # 0.15칸(약 8px)이면 같은 축소에서도 1px 이상으로 또렷하다.
         # [v1.10] 축소 피라미드(진한 픽셀 보존) 덕분에 굵힐 필요가 없어져 원래 굵기로 되돌린다.
         # [v6.10] 원본에서 잰 굵기·진하기(몽금포타령: 원본 오선은 회색 — 새까만 오선이 칙칙해 보였다)
-        d.line([x0, ly, x1, ly], fill=_staff_color(), width=_ew("staff", ss, 1))
+        xa_ = x0
+        for ga_, gb_, _o in sorted(getattr(sysL, "gaps", None) or []):      # [v10.02] 코다 앞에서 끊긴 오선
+            d.line([xa_, ly, X(ga_), ly], fill=_staff_color(), width=_ew("staff", ss, 1))
+            xa_ = X(gb_)
+        d.line([xa_, ly, x1, ly], fill=_staff_color(), width=_ew("staff", ss, 1))
+    if not skip_header:
+        for _a, gb_, off_ in getattr(sysL, "gaps", None) or []:            # 다시 시작하는 곳의 음자리표·조표
+            import copy as _cp
+            s2 = _cp.copy(sysL)
+            s2.gaps, s2.index, s2.time_sig, s2.x_left, s2.lines_y = None, 10 ** 6, None, gb_, []
+            s2.src_head = {k_: ([q_ + off_ for q_ in v_] if isinstance(v_, list) else v_ + off_) for k_, v_ in (getattr(sysL, "src_head", None) or {}).items()
+                           if k_ in ("clef", "key", "key_xs")}
+            if getattr(sysL, "src_head", None) and sysL.src_head.get("key_w"):
+                s2.src_head["key_w"] = sysL.src_head["key_w"]
+            _draw_system_header(d, s2, header, F, ss, xoff, lines)
     if skip_header:
         return                                          # 음자리표/조표/박자표는 원본 조각으로 대체
+    _draw_system_header(d, sysL, header, F, ss, xoff, lines)
 
+
+def _draw_system_header(d, sysL, header, F, ss, xoff, lines):
+    x0 = sysL.x_left * F + xoff
+
+    def X(wx):
+        return wx * F + xoff
     top = sysL.staff_top * F
     g4_line = lines[3]                                   # 아래에서 둘째 줄(G4)
     use_font = smufl.font_available()

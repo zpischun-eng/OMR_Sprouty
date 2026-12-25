@@ -490,6 +490,82 @@ def _fix_add_dots(score, blob, miss, il, sx, sy, u):
     return True
 
 
+def _alter_at(score, m, e):
+    """임시표가 없을 때 그 음의 반음 값 — 같은 마디에서 앞선 같은 자리의 임시표, 없으면 조표."""
+    from score.model import _alter_map
+    v = _alter_map(score.key_at(m.number)).get(e.step, 0)
+    for q in sorted((q for q in m.elements if q.kind == "note" and q.staff_no == e.staff_no and q is not e and q.accidental and q.step == e.step
+                     and q.octave == e.octave and (q.src_x or 0) < (e.src_x or 0)), key=lambda q: q.src_x or 0):
+        v = {"sharp": 1, "flat": -1, "natural": 0}.get(q.accidental, v)
+    return v
+
+
+def _fix_accidental(score, blob, a, miss, il, sx, sy, u):
+    """[v10.02] 원본에만 있는 ♯·♭·♮를 바로 오른쪽 음에 넣고(남촌 15마디), 원본에 없는데 그린 임시표는 뺀다(지금 이 순간 24마디)."""
+    from omr_bridge import brush
+    ns = [(m, e, e.src_bbox[0] * sx, (e.src_bbox[1] + e.src_bbox[3] / 2.0) * sy) for m in score.measures for e in m.elements
+          if e.kind == "note" and not e.is_grace and e.src_bbox]
+    if blob["extra"] > 1.2 * blob["miss"]:
+        bx, by = blob["x"] + blob["w"] / 2.0, blob["y"] + blob["h"] / 2.0
+        c = [t for t in ns if t[1].accidental and 0 < t[2] - bx < 2.2 * il and abs(t[3] - by) < 1.7 * il]
+        if not c or blob["w"] > 1.9 * il or blob["h"] > 3.6 * il:
+            return False
+        m, e, _x, _y = min(c, key=lambda t: t[2] - bx)
+        old = e.accidental
+        u.set(e, accidental=None)
+        u.set(e, alter=_alter_at(score, m, e))
+        return old is not None
+    m_ = int(0.7 * il)
+    x0, y0 = max(0, blob["x"] - m_), max(0, blob["y"] - m_)
+    reg = a[y0:blob["y"] + blob["h"] + m_, x0:blob["x"] + blob["w"] + m_].astype(np.uint8)
+    thin = cv2.morphologyEx(a[y0:blob["y"] + blob["h"] + m_, max(0, x0 - int(3 * il)):x0 + reg.shape[1] + int(3 * il)].astype(np.uint8),
+                            cv2.MORPH_OPEN, np.ones((1, max(5, int(3 * il))), np.uint8))
+    o_ = x0 - max(0, x0 - int(3 * il))
+    reg = cv2.morphologyEx(cv2.subtract(reg, thin[:, o_:o_ + reg.shape[1]]), cv2.MORPH_CLOSE, np.ones((max(3, int(0.25 * il)), 1), np.uint8))
+    n, lab, st, _c = cv2.connectedComponentsWithStats(reg, connectivity=8)
+    for j in range(1, n):
+        x, y, w, h, _ar = st[j]
+        if not (0.5 * il <= w <= 1.5 * il and 1.6 * il <= h <= 3.7 * il):
+            continue
+        sc = brush.match_templates(lab[y:y + h, x:x + w] == j, il)
+        key = max(("sharp", "flat", "natural"), key=lambda k: sc.get(k, 0.0))
+        if sc.get(key, 0.0) < 0.62 or sc[key] < max(sc.values()) - 0.03:
+            continue
+        cx, cy = x0 + x + w / 2.0, y0 + y + (h / 2.0 if key != "flat" else 0.7 * h)
+        c = [t for t in ns if 0.2 * il < t[2] - cx < 2.4 * il and abs(t[3] - cy) < 0.45 * il and not t[1].accidental]
+        if not c:
+            continue
+        _m, e, _x, _y = min(c, key=lambda t: t[2] - cx + 2 * abs(t[3] - cy))
+        u.set(e, accidental=key, acc_dx=float(cx / sx - e.src_bbox[0] - e.src_bbox[2] / 2.0), alter={"sharp": 1, "flat": -1, "natural": 0}[key])
+        return True
+    return False
+
+
+def _fix_tenuto(score, blob, miss, il, sx, sy, u):
+    """[v10.02] 원본에만 있는 테누토(머리 위·아래의 짧은 가로줄 — 남촌 2·18마디)를 그 음에 붙인다."""
+    q = miss[blob["y"]:blob["y"] + blob["h"], blob["x"]:blob["x"] + blob["w"]]
+    ys, xs = np.nonzero(q)
+    if len(xs) < 8:
+        return False
+    w, h = np.ptp(xs) + 1, np.ptp(ys) + 1
+    if not (0.75 * il <= w <= 1.7 * il and h <= 0.35 * il and len(xs) >= 0.75 * w * h):
+        return False
+    cx, cy = (blob["x"] + (xs.min() + xs.max()) / 2.0) / sx, (blob["y"] + (ys.min() + ys.max()) / 2.0) / sy
+    best = None
+    for m in score.measures:
+        for e in m.elements:
+            if e.kind != "note" or e.is_grace or not e.src_bbox:
+                continue
+            hx, hy = e.src_bbox[0] + e.src_bbox[2] / 2.0, e.src_bbox[1] + e.src_bbox[3] / 2.0
+            if abs(hx - cx) < 0.6 * il / sx and 0.7 * il / sy < abs(hy - cy) < 5.0 * il / sy and (best is None or abs(hy - cy) < best[0]):
+                best = (abs(hy - cy), e, cx - hx, cy - hy)
+    if best is None or any(z.get("kind") == "tenuto" for z in best[1].articulations or []):
+        return False
+    u.set(best[1], articulations=list(best[1].articulations or []) + [
+        {"kind": "tenuto", "above": bool(best[3] < 0), "dx": float(best[2]), "dy": float(best[3])}])
+    return True
+
+
 def _fix_hook(score, blob, miss, il, sx, sy, u):
     """[v10.02] 원본에는 반쪽 빔이 있는데 온 빔 하나로만 읽은 음(Seasons of Love 28마디: 점8분 + 16분) → 16분으로."""
     if not (0.4 * il <= blob["w"] <= 1.7 * il and 0.25 * il <= blob["h"] <= 1.3 * il):
@@ -694,6 +770,8 @@ def fix_marks(pm, bgr, blobs):
                 continue
             tried.add(key)
             for fn in ((lambda u: _fix_add_dots(score, q, miss, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] and q["w"] < 1.4 * il else None,
+                       (lambda u: _fix_tenuto(score, q, miss, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] and q["h"] < 1.2 * il else None,
+                       (lambda u: _fix_accidental(score, q, a, miss, il, sx, sy, u)) if q["h"] > 0.6 * il and q["w"] < 3.0 * il else None,
                        (lambda u: _fix_hook(score, q, miss, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] else None,
                        (lambda u: _fix_dot(score, q, miss, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] and q["w"] < 1.4 * il else None,
                        (lambda u: _fix_mark(score, q, a, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] else None,
