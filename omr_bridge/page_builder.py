@@ -154,6 +154,13 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     # [v7.14] Audiveris가 국악식 박자표의 숫자 '10'을 ₵·C 기호로 읽은 경우도 본다(천재교육 강원도 아리랑: 10/8을 2/2로)
     _sym_ts = (getattr(score, "ts_symbol", None) in ("cut", "common")) and not pdf_ts
     _gin = []
+    try:
+        from omr_bridge import finetune as _ftr
+        _ftr.drop_text_rests(score, ctx.get("staff_groups") or {})      # [v10.02]
+        from omr_bridge import ink_check as _ikr
+        _ftr.drop_pale_heads(score, _ikr._gray(img, ctx.get("_upscale_factor") or 1.0))
+    except Exception:
+        pass
     if not pdf_ts:                                     # [v10.02] 곡 가운데에서 바뀌는 국악식 박자표(수심가·엮음수심가)
         try:
             from omr_bridge import ink_check as _ik, gugak_ts as _gt
@@ -990,7 +997,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             notes.append("쉼표를 건너뛴 붙임줄(원본에 없음)을 지웠습니다: " + ", ".join(f"{q_}마디" for q_ in _ntr))
         _ikf.mark_printed_rests(score, _gf)                                            # [v9.50]
         _ikf.link_grace_beams(score, _gf, ctx.get("staff_groups") or {})              # [v9.50]
-        from omr_bridge import grace_ink as _gin2
+        from omr_bridge import grace_ink as _gin2, finetune as _ftp
+        _ftp.drop_pale_heads(score, _gf)                                               # [v10.02]
         _gin2.sync(score, _gf, ctx.get("staff_groups") or {})                          # [v10.02]
         _n_sa = _ikf.drop_staffline_arcs(score, _ikf._gray(img, ctx.get("_upscale_factor") or 1.0),
                                          ctx.get("staff_groups") or {})               # [v4.53]

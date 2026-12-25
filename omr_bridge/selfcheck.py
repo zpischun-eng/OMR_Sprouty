@@ -455,6 +455,64 @@ def _fix_dot(score, blob, miss, il, sx, sy, u):
     return True
 
 
+def _fix_add_dots(score, blob, miss, il, sx, sy, u):
+    """[v10.02] 원본에는 점이 찍혔는데 점 없는 음으로 읽은 음·화음(Seasons of Love 22·28마디, 오 샹젤리제 16·17마디) → 점음표로."""
+    y0, x0 = max(0, blob["y"] - int(0.3 * il)), max(0, blob["x"] - int(0.3 * il))
+    q = miss[y0:blob["y"] + blob["h"] + int(0.3 * il), x0:blob["x"] + blob["w"] + int(0.3 * il)].astype(np.uint8)
+    n, _l, st, cc = cv2.connectedComponentsWithStats(q, connectivity=8)
+    dots = [((cc[j][0] + x0) / sx, (cc[j][1] + y0) / sy) for j in range(1, n)
+            if 0.2 * il <= st[j][2] <= 0.6 * il and 0.2 * il <= st[j][3] <= 0.6 * il and st[j][4] >= 0.6 * st[j][2] * st[j][3]]
+    big = sum(1 for j in range(1, n) if st[j][4] > 0.08 * il * il)
+    if not dots or len(dots) != big or len(dots) > 4 or max(d[0] for d in dots) - min(d[0] for d in dots) > 0.35 * il / sx:
+        return False
+    il = il / sy
+    best = None
+    for m in score.measures:
+        by = {}
+        for e in m.elements:
+            if e.kind == "note" and not e.is_grace and e.src_bbox and e.src_bbox[2]:
+                by.setdefault((e.staff_no, e.voice_no, e.chord_group if e.chord_group not in (-1, None) else -id(e)), []).append(e)
+        for es in by.values():
+            if any(e.dotted for e in es) or len(es) != len(dots):
+                continue
+            es = sorted(es, key=lambda e: e.src_bbox[1])
+            ds = sorted(dots, key=lambda d: d[1])
+            r = max(e.src_bbox[0] + e.src_bbox[2] for e in es)
+            if not 0.1 * il <= ds[0][0] - r <= 1.3 * il:
+                continue
+            off = max(abs(d[1] - e.src_bbox[1] - e.src_bbox[3] / 2.0) for d, e in zip(ds, es))
+            if off <= 0.75 * il and (best is None or ds[0][0] - r < best[0]):
+                best = (ds[0][0] - r, es, ds)
+    if best is None:
+        return False
+    for e, d in zip(best[1], best[2]):
+        u.set(e, dotted=True, dot_dx=float(d[0] - e.src_bbox[0] - e.src_bbox[2] / 2.0), dot_dy=float(d[1] - e.src_bbox[1] - e.src_bbox[3] / 2.0))
+    return True
+
+
+def _fix_hook(score, blob, miss, il, sx, sy, u):
+    """[v10.02] 원본에는 반쪽 빔이 있는데 온 빔 하나로만 읽은 음(Seasons of Love 28마디: 점8분 + 16분) → 16분으로."""
+    if not (0.4 * il <= blob["w"] <= 1.7 * il and 0.25 * il <= blob["h"] <= 1.3 * il):
+        return False
+    x0, x1, cy = blob["x"] / sx, (blob["x"] + blob["w"]) / sx, (blob["y"] + blob["h"] / 2.0) / sy
+    il = il / sy
+    for m in score.measures:
+        es = [e for e in m.elements if e.kind == "note" and not e.is_grace and e.duration_base == 8 and e.beam_group not in (-1, None)
+              and getattr(e, "src_stem", None) and e.src_bbox
+              and min(abs(e.src_stem[0] - x0), abs(e.src_stem[0] - x1)) < 0.4 * il and e.src_stem[1] - 0.3 * il <= cy <= e.src_stem[2] + 0.3 * il]
+        if not es:
+            continue
+        s = es[0]
+        mem = [e for e in m.elements if e is s or (s.chord_group not in (-1, None) and e.chord_group == s.chord_group and e.staff_no == s.staff_no)]
+        if any(e.dotted for e in mem):
+            continue
+        for e in mem:
+            u.set(e, duration_base=16, src_beams=list(getattr(e, "src_beams", None) or []) + [(float(x0), float(cy), float(x1), float(cy), 0.45 * il)],
+                  _orig=(e.step, e.octave, 16, e.src_x))
+        return True
+    return False
+
+
 def _fix_tuplet(score, blob, a, miss, il, sx, sy, u):
     """원본에 없는 자리에 그린 잇단 숫자 → 원본의 3을 찾아 그 자리로, 어디에도 없으면 숨긴다."""
     from omr_bridge import brush
@@ -635,7 +693,9 @@ def fix_marks(pm, bgr, blobs):
             if key in tried:
                 continue
             tried.add(key)
-            for fn in ((lambda u: _fix_dot(score, q, miss, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] and q["w"] < 1.4 * il else None,
+            for fn in ((lambda u: _fix_add_dots(score, q, miss, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] and q["w"] < 1.4 * il else None,
+                       (lambda u: _fix_hook(score, q, miss, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] else None,
+                       (lambda u: _fix_dot(score, q, miss, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] and q["w"] < 1.4 * il else None,
                        (lambda u: _fix_mark(score, q, a, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] else None,
                        (lambda u: _fix_time(score, q, a, b, il, sx, sy, pm.staff_groups, u)) if q["miss"] and q["extra"] and q["h"] > 1.2 * il else None,
                        (lambda u: _fix_rest(score, q, a, il, sx, sy, u)) if q["extra"] > 2 * q["miss"] and q["h"] > 1.0 * il else None,

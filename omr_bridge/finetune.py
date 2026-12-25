@@ -132,6 +132,45 @@ def close_lines(score, gray, staff_groups, barlines):
     return n
 
 
+def drop_text_rests(score, staff_groups):
+    """[v10.02] 코드 이름의 '7'을 8분쉼표로 읽은 것(Seasons of Love 8마디 'Gm7'): 오선 밖에 한 칸 넘게 떨어져 있고 보통 쉼표(1.9칸)보다
+    뚜렷이 작은 8·16분쉼표를 지운다. 반환: 마디 번호들."""
+    out = []
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        for e in list(m.elements):
+            if e.kind != "rest" or e.duration_base not in (8, 16) or not e.src_bbox or e.staff_no - 1 >= len(grp) or getattr(e, "synthetic", False):
+                continue
+            ys = grp[e.staff_no - 1]
+            il = _il(ys)
+            y, h = e.src_bbox[1] + e.src_bbox[3] / 2.0, e.src_bbox[3]
+            if h < 1.55 * il and max(ys[0] - y, y - ys[4]) > 1.2 * il:
+                m.elements.remove(e)
+                out.append(m.number)
+    return out
+
+
+def drop_pale_heads(score, gray):
+    """[v10.02] 악보 위에 옅은 색으로 덧그린 화살표 촉 등을 음표 머리로 읽은 것(오 샹젤리제 16마디): 다른 머리는 모두 새까만데 혼자 옅은
+    회색이고 기둥도 없는 머리를 지운다. 반환: 마디 번호들."""
+    def tone(e):
+        x, y, w, h = (int(v) for v in e.src_bbox)
+        r = gray[y + h // 3:y + h - h // 3, x + w // 3:x + w - w // 3]
+        return float(np.median(r)) if r.size else None
+    al = [(m, e, tone(e)) for m in score.measures for e in m.elements if e.kind == "note" and e.src_bbox and e.duration_base >= 4]
+    al = [t for t in al if t[2] is not None]
+    if len(al) < 12:
+        return []
+    med = float(np.median([t[2] for t in al]))
+    out = []
+    for m, e, v in al:
+        if v > med + 45 and v < 200 and not getattr(e, "src_stem", None):
+            m.elements.remove(e)
+            score.arcs[:] = [a for a in score.arcs if a.start is not e and a.stop is not e]
+            out.append(m.number)
+    return out
+
+
 def slash_line(gray, ys, c, t, cx, cy, h):
     """꾸밈음 기둥(가로 c, 위 끝 t)을 지나는 빗금의 두 끝점(머리 가운데에서 잰 거리) 또는 None."""
     H, W = gray.shape[:2]
