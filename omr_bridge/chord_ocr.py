@@ -453,6 +453,12 @@ def _syn_scores(ink):
     return out
 
 
+def _syn_ok(ink, q):
+    """한 글자 q가 고딕 글꼴 모양과 가장 잘 맞나(0.7 이상, 둘째보다 0.04 이상)."""
+    s = sorted(((v, k) for k, v in _syn_scores(ink).items()), reverse=True)
+    return bool(s) and s[0][1] == q and s[0][0] >= 0.7 and (len(s) < 2 or s[0][0] - s[1][0] >= 0.04)
+
+
 def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=110, ds_boxes=()):
     """[v9.40] 그림으로만 찍힌 지시어(Fine·D.C.·rit. 등), 빠진 코드 이름(한 글자 C·F·G 포함), 세뇨·코다 기호.
     covered: 이미 읽은 글자 상자들, chord_boxes: [(글자, x0, y0, x1, y1)] 이미 읽은 코드(한 글자 코드의 본보기).
@@ -515,6 +521,10 @@ def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=
         o = tops[b[6]] - (b[1] + b[3]) / 2.0
         return offs[0] - 0.8 * b[7] <= o <= offs[-1] + up * b[7]
 
+    def below_row(b):
+        """[v10.02] 다른 줄의 코드보다 보표에 가까이 내려온 자리(라쿠카라차: 빠르기말이 있는 첫 줄만 코드가 높다) — 글꼴 모양까지 맞아야 받는다"""
+        return bool(offs) and b[5] and 1.3 * b[7] <= tops[b[6]] - (b[1] + b[3]) / 2.0 < offs[0] - 0.8 * b[7]
+
     def right_mate(b):
         """바로 오른쪽 0.9칸 안에 떨어져 읽힌 조각(B♭의 ♭ 등)"""
         return next((q for q in left if q is not b and q[6] == b[6] and q[5] == b[5] and 0 <= q[0] - b[2] <= 0.9 * b[7]
@@ -533,7 +543,7 @@ def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=
         if mate is not None:
             rest.append((x0, min(y0, mate[1]), mate[2], max(y1, mate[3]), n + mate[4], above, line, il))
             continue
-        if above and n == 1 and on_row(b, 2.2) and 0.45 <= w / float(h) <= 1.3 and hs and 0.8 <= h / float(hs[len(hs) // 2]) <= 1.25:
+        if above and n == 1 and (on_row(b, 2.2) or below_row(b)) and 0.45 <= w / float(h) <= 1.3 and hs and 0.8 <= h / float(hs[len(hs) // 2]) <= 1.25:
             ink = gray[y0:y1, x0:x1] < 140
             sc = sorted(((max(brush._iou_centered(ink, t) for t in v), k) for k, v in tpl.items()), reverse=True)
             # [v10.0] 이 쪽에 본보기가 없는 글자와도 견준다(본보기에 G만 있으면 C를 G로 읽었다)
@@ -591,7 +601,8 @@ def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=
             sy_ = sorted(((v, k) for k, v in _syn_scores(gray[y0:y1, x0:x1] < 140).items()), reverse=True)
             sure = bool(sy_) and sy_[0][1] == q and sy_[0][0] >= 0.7 and (len(sy_) < 2 or sy_[0][0] - sy_[1][0] >= 0.04)
         if above and q and q[0] in "ABCDEFG" and _ch.is_chord_text(q) and cf >= 60 and y1 - y0 <= 2.3 * il \
-                and (len(q) > 1 or ((cf >= 80 or sure) and offs)) and on_row(b):      # 한 글자는 같은 쪽에 다른 코드가 있을 때만
+                and (len(q) > 1 or ((cf >= 80 or sure) and offs)) and (on_row(b) or (below_row(b) and (
+                    _syn_ok(gray[y0:y1, x0:x1] < 140, q) if len(q) == 1 else cf >= 80))):      # 한 글자는 같은 쪽에 다른 코드가 있을 때만
             chords.append({"text": q, "kind": "text", "x0": float(x0), "x1": float(x1), "y": (y0 + y1) / 2.0,
                            "h": float(y1 - y0), "src": "ocr"})
     return words, chords, syms
