@@ -460,7 +460,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                     blobs[:] = [b_ for b_ in blobs if not (_yg[0][0] - 60 < (b_["box"][1] + b_["box"][3]) / 2.0 < _yg[-1][4] + 60
                                                            and _mg.staff_gap[0] < (b_["box"][0] + b_["box"][2]) / 2.0 < _mg._src_bounds[0])]
             from omr_bridge import grace_ink as _gin0
-            _gin0.sync(score, ik._gray(img, up), groups)                # 빔 꾸밈음을 음표로 읽은 것은 빠진 음을 채우기 전에 지운다
+            _gin0.sync(score, ik._gray(img, up), groups, blobs)                # 빔 꾸밈음을 음표로 읽은 것은 빠진 음을 채우기 전에 지운다
             _nwn = _wn.fix(score, ik._gray(img, up), groups, ctx.get("barlines"))         # [v10.02]
             if _nwn:
                 notes.append("빠진 온음표(화음)를 원본에서 찾아 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _nwn))
@@ -623,7 +623,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                 from omr_bridge import grace_ink as _gin1
                 from omr_bridge import finetune as _ft3
                 _ft3.fill_triplet(score, blobs, ik._gray(img, up), groups)   # [v10.02]
-                _gin1.sync(score, ik._gray(img, up), groups)                # [v10.02] 빔으로 묶인 꾸밈음을 먼저 바로잡는다
+                _gin1.sync(score, ik._gray(img, up), groups, blobs)                # [v10.02] 빔으로 묶인 꾸밈음을 먼저 바로잡는다
                 _ngh = _sx.drop_grace_beam_halves(score, blobs, ik._gray(img, up), groups)           # [v9.60]
                 if _ngh:
                     notes.append("꾸밈음 빔을 2분음표로 읽은 것을 지웠습니다: " + ", ".join(f"{q_}마디" for q_ in _ngh))
@@ -1019,7 +1019,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         _ikf.link_grace_beams(score, _gf, ctx.get("staff_groups") or {})              # [v9.50]
         from omr_bridge import grace_ink as _gin2, finetune as _ftp
         _ftp.drop_pale_heads(score, _gf)                                               # [v10.02]
-        _gin2.sync(score, _gf, ctx.get("staff_groups") or {})                          # [v10.02]
+        _gin2.sync(score, _gf, ctx.get("staff_groups") or {}, singles=True)                          # [v10.02]
         _n_sa = _ikf.drop_staffline_arcs(score, _ikf._gray(img, ctx.get("_upscale_factor") or 1.0),
                                          ctx.get("staff_groups") or {})               # [v4.53]
         if _n_sa:

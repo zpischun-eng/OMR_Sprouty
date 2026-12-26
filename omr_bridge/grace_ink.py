@@ -102,6 +102,14 @@ def find(gray, ys, x0=0, x1=None):
             r = [q for q in _runs(gray[t0:t1, min(W - 1, c)] < 140) if q[1] - q[0] >= 0.14 * il]
             r = [q for q in r if not any(abs((q[0] + q[1]) / 2.0 + t0 - ly) < 0.12 * il for ly in ys) or q[1] - q[0] > 0.25 * il]
             fl = 1 if r else 0
+            tp = []                                           # 진짜 꼬리는 기둥 끝에서 오른쪽 아래로 흘러내린다 → 2(또렷함)
+            for f in (0.14, 0.27, 0.42):
+                q = _runs(gray[t0:int(a["top"] + 1.5 * il), min(W - 1, int(a["sx"] + f * il))] < 140)
+                q = [v for v in q if v[1] - v[0] > 0.15 * il or min(abs((v[0] + v[1]) / 2.0 + t0 - ly) for ly in ys) > 0.14 * il]
+                tp.append(max(q, key=lambda v: v[1] - v[0]) if q else None)
+            if all(tp) and tp[0][1] - tp[0][0] >= 0.25 * il and any(      # (기둥 끝이 오선에 닿으면 위쪽 가장자리 대신 아래쪽으로)
+                    tp[0][z] < tp[1][z] < tp[2][z] and 0.12 * il <= tp[2][z] - tp[0][z] <= 0.9 * il for z in (0, 1)):
+                fl = 2
             if not fl:
                 continue
         bx = a["box"]
@@ -110,7 +118,7 @@ def find(gray, ys, x0=0, x1=None):
     return out
 
 
-def sync(score, gray, staff_groups):
+def sync(score, gray, staff_groups, blobs=None, singles=False):
     """빔으로 묶인 꾸밈음을 원본대로 맞춘다. 반환: 고친 마디 번호들."""
     from score.model import Element, _alter_map
     from .ink_check import _DIA_TOP, _STEP
@@ -135,16 +143,31 @@ def sync(score, gray, staff_groups):
                 mains = [(m, e) for m, e in al if e.kind == "note" and not e.is_grace and e in m.elements and e.src_bbox[2] >= 1.05 * il
                          and cen(e)[0] > gx1 + 0.1 * il and e.src_bbox[0] - gx1 < 3.0 * il
                          and not (gx0 - 0.3 * il <= cen(e)[0] <= gx1 - 0.1 * il and gy0 - 0.4 * il <= cen(e)[1] <= gy1 + 0.2 * il)]
-                if not mains:
+                for b in blobs or []:                        # 꾸밈음 머리의 잉크는 '못 읽은 음'이 아니다
+                    if len(g) > 1 and b.get("kind") in ("head", "other", "dot") and any(
+                            abs((b["box"][0] + b["box"][2]) / 2.0 - q["cx"]) < 0.4 * il and abs((b["box"][1] + b["box"][3]) / 2.0 - q["cy"]) < 0.4 * il for q in g):
+                        b["kind"] = "used"
+                if not mains and len(g) > 1:                 # 본음까지 통째로 놓친 마디(오 내 사랑 30마디): 꾸밈음부터 넣어 둔다
+                    m = next((q for q in ms if getattr(q, "_src_bounds", None) and q._src_bounds[0] < gx0 and gx1 < q._src_bounds[1]
+                              and not any(e.staff_no == sn and e.kind == "note" for e in q.elements)), None)
+                    main = None
+                elif not mains:
                     continue
-                m, main = min(mains, key=lambda t: t[1].src_bbox[0])
+                else:
+                    m, main = min(mains, key=lambda t: t[1].src_bbox[0])
+                if m is None:
+                    continue
                 if getattr(main, "cue", None):
                     continue
                 have = [e for e in m.elements if e.is_grace and e.staff_no == sn and e.src_bbox and any(
                     abs(cen(e)[0] - q["cx"]) < 0.45 * il and abs(cen(e)[1] - q["cy"]) < 0.45 * il for q in g)]
                 false = [e for m_, e in al if m_ is m and e.kind == "note" and not e.is_grace and e is not main and e in m.elements
                          and gx0 - 0.35 * il <= cen(e)[0] <= gx1 + 0.05 * il and gy0 - 0.4 * il <= cen(e)[1] <= gy1 + 0.2 * il]
-                if len(g) == 1:
+                if len(g) == 1 and singles and (slash or fl == 2) and not have and not false and main is not None and not any(
+                        e.kind in ("note", "rest") and not e.is_grace and e.src_bbox and abs(cen(e)[0] - g[0]["cx"]) < 0.9 * il
+                        for m_, e in al if m_ is m):
+                    pass                                     # 빗금까지 또렷한 홑 꾸밈음인데 앞 단계가 놓쳤다(빔 밑의 꾸밈음 — 자진농부가 1마디)
+                elif len(g) == 1:
                     if have or not false or len(false) > 1 or false[0].src_bbox[2] > 1.05 * il or getattr(false[0], "cue", None) or any(
                             e is not false[0] and e.kind == "note" and not e.is_grace and abs(cen(e)[0] - g[0]["cx"]) < 1.0 * il
                             for m_, e in al if m_ is m):     # (작은 음표로 찍은 다른 성부는 큰 음과 같은 자리에 선다 — 꾸밈음이 아니다)
@@ -176,11 +199,13 @@ def sync(score, gray, staff_groups):
                         step, octave = _STEP[dia % 7], dia // 7
                         e = Element(kind="note", duration_base=8, dotted=False, step=step, octave=octave,
                                     alter=_alter_map(score.key_at(m.number)).get(step, 0), src_bbox=(x0, y0, x1 - x0, y1 - y0),
-                                    src_x=x0, staff_no=sn, voice_no=main.voice_no, synthetic=True, is_grace=True)
+                                    src_x=x0, staff_no=sn, voice_no=main.voice_no if main is not None else 1, synthetic=True, is_grace=True)
                         e.auto_added = True
                         m.elements.append(e)
                     e.stem_dir_img = "up"
                     e.src_stem = (q["sx"], float(q["top"]), float(q["cy"]))
+                    if len(g) == 1 and slash:
+                        e.grace_slash = slash
                     if len(g) > 1:
                         e.duration_base, e.beam_group = max(8, 4 * 2 ** nb), nxt
                         e.grace_plain = not (q is g[0] and slash)       # 빗금은 첫 기둥에만
