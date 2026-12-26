@@ -254,6 +254,24 @@ def attach_pdf_text(ctx, pdf_meta, pdf_page_warnings):
                 pdf_meta["pdf"], pdf_meta["page"], pdf_meta["dpi"], pdf_meta["x0"], pdf_meta["y0"])
         except Exception:
             ctx["pdf_time_sigs"] = []
+        try:                                                  # [v11.00] 음악 글꼴을 모양으로 읽는다(어느 악보 프로그램이든)
+            from omr_bridge import pdf_glyphs as _pg
+            ctx["glyphs"] = _pg.from_pdf(pdf_meta, ctx["staves"])
+            if ctx["glyphs"]:
+                _st = [ctx["staves"][i:i + 5] for i in range(0, len(ctx["staves"]) - 4, 5)]
+                _old, _tsg = ctx["pdf_time_sigs"], [g for g in ctx["glyphs"] if g["key"].startswith("ts")]
+                ctx["pdf_time_sigs"] = _pg.time_signatures(ctx["glyphs"], _st)
+                # 글자 번호로 읽은 것도, 그 숫자 가운데 하나가 모양으로 확인되면 쓴다
+                ctx["pdf_time_sigs"] += [q for q in _old if not any(abs(q["x0"] - n["x0"]) < 20 and abs(q["y0"] - n["y0"]) < 40 for n in ctx["pdf_time_sigs"])
+                                         and any(q["x0"] - 9 < (g["x0"] + g["x1"]) / 2.0 < q["x1"] + 9 and q["y0"] - 9 < (g["y0"] + g["y1"]) / 2.0 < q["y1"] + 9
+                                                 and int(g["key"][2]) in (q["beats"] % 10, q["beat_type"] % 10) for g in _tsg)]
+                _have = list(ctx.get("pdf_glyphs") or [])
+                ctx["pdf_glyphs"] = _have + [q for q in _pg.as_letters(ctx["glyphs"]) if not any(
+                    q[0] == h[0] and abs(q[1] - h[1]) < 8 and abs(q[2] - h[2]) < 8 for h in _have)]
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            ctx["glyphs"] = []
     ctx["lyric_tokens"] = []
     if pdf_meta and ctx["staves"]:
         try:

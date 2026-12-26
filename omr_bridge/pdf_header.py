@@ -264,6 +264,18 @@ def _pdf_chars(pdf_path, page_index, dpi, crop_x0, crop_y0, music_marks=None, mu
                 shape_music.add(fn)
         if len(shape_music) == len(stat) and len(stat) > 0:
             shape_music = set()                  # 전부 악보 글꼴일 리는 없다 — 판단 보류
+    try:                                          # [v11.00] 글자 번호와 실제 모양이 다른 글꼴(기호 글꼴 · 번호를 다시 매긴 글꼴)
+        from . import pdf_glyphs as _pg
+        shape_music |= _pg.distrusted_fonts(pdf_path, page_index)
+    except Exception:
+        pass
+    mtx = raw.FS_MATRIX()
+
+    def _tilted(i):
+        """비스듬히 찍힌 글자(악보 위에 겹친 사이트 이름 같은 것)인가."""
+        if not raw.FPDFText_GetMatrix(tp.raw, i, ctypes.byref(mtx)):
+            return False
+        return abs(mtx.b) > 0.17 * (abs(mtx.a) + abs(mtx.b))
 
     out = []
     pending_space = False
@@ -287,7 +299,7 @@ def _pdf_chars(pdf_path, page_index, dpi, crop_x0, crop_y0, music_marks=None, mu
             l, b, r, t = tp.get_charbox(i, loose=False)      # [v3.80] 악보 글꼴의 숫자 = 박자표 숫자
             music_digits.append(((page_h - t) * scale - crop_y0, (page_h - b) * scale - crop_y0,
                                  l * scale - crop_x0, r * scale - crop_x0, ch))
-        if not is_text or in_music_font or not _visible(i):
+        if not is_text or in_music_font or not _visible(i) or _tilted(i):
             continue
         l, b, r, t = tp.get_charbox(i)
         if r - l < 0.05 and t - b < 0.05:       # 크기 0 찌꺼기(점(.)처럼 작은 글자는 남긴다)

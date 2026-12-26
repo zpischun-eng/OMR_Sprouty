@@ -273,6 +273,12 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
         _bw = None
         if _bh.get("brace_l") is not None and _bh.get("brace_r") is not None:      # [v9.60] 원본 중괄호의 좌우 끝
             x_brace, _bw = X(_bh["brace_r"]), (_bh["brace_r"] - _bh["brace_l"]) * F
+        if _bh.get("brace_poly") and _bh.get("brace_h"):                           # [v11.00] 원본 중괄호의 윤곽 그대로
+            _k = (y1 - y0) / _bh["brace_h"]
+            for _p in (_bh["brace_poly"], _bh.get("brace_poly2")):
+                if _p:
+                    d.polygon([(X(_p[_i]), y0 + _p[_i + 1] * _k) for _i in range(0, len(_p) - 1, 2)], fill=INK)
+            continue
         _draw_brace(img, d, x_brace, y0, y1, ss, _bw)
 
     # [v4.50] 대괄호: 파트가 둘 이상인 줄을 묶는 [ (메기는소리·받는소리, 합창) + 줄 머리 세로선
@@ -485,7 +491,7 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                    if s_.staff_no == cm["staff_no"]), None)
         if sm is None or not smufl.font_available():
             continue
-        cx = X(cm["x"]) - ss * (3.3 if cm.get("acc") else 2.3)
+        cx = X(cm["src"]) if cm.get("src") else X(cm["x"]) - ss * (3.3 if cm.get("acc") else 2.3)      # [v11.00] 원본 자리
         _draw_clef_glyph(d, cm["clef"], cx, _sysline(sm, F), ss * 0.75 * _sk(layout, sm))
 
     # 마디 번호: 각 보표(시스템)의 첫 마디 번호를 오선 위 왼쪽에 작게 표시.
@@ -683,7 +689,11 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                     tick = ss * 0.35 * (1 if above else -1)   # 양 끝 눈금은 음표 쪽으로 꺾인다
                     if len(glyphs_in_group) >= 2 and not beamed:
                         _sl = (getattr(group_els[0], "tup_slope", None) or 0.0) if _ts0 is not None else 0.0
-                        _yl = lambda x_: ty + _sl * (x_ - tx)      # [v9.40] 원본 괄호의 기울기
+                        _tl = getattr(group_els[0], "tup_line", None) if _ts0 is not None else None      # [v11.00] 원본 괄호의 높이와 굵기
+                        _to = _tl[0] * F * getattr(layout, "src_sy", 1.0) if _tl else 0.0
+                        if _tl:
+                            bw = max(1, int(round(_tl[1] * F * getattr(layout, "src_sx", 1.0))))
+                        _yl = lambda x_: ty + _to + _sl * (x_ - tx)      # [v9.40] 원본 괄호의 기울기
                         if x1 - x0 > gap * 1.1:
                             d.line([x0, _yl(x0), tx - gap / 2, _yl(tx - gap / 2)], fill=INK, width=bw)
                             d.line([tx + gap / 2, _yl(tx + gap / 2), x1, _yl(x1)], fill=INK, width=bw)
@@ -1329,6 +1339,12 @@ def _draw_mark(d, mk, X, Y, ss, F):
         d.line([X(mk["x"]) - hw, Y(mk["y"]), X(mk["x"]) + hw, Y(mk["y"])], fill=INK,
                width=max(2, int(round((mk.get("h") or ss) * F * 0.07))))
         return
+    if kind in ("segno", "coda") and mk.get("poly"):          # [v11.00] 원본 글꼴의 윤곽
+        k_ = F * (mk.get("ky") or 1.0)
+        for p_ in mk["poly"]:
+            if len(p_) >= 3:
+                d.polygon([(X(mk["x"]) + a_ * k_, Y(mk["y"]) + b_ * k_) for a_, b_ in p_], fill=INK)
+        return
     if kind in ("segno", "coda"):
         # [v9.40] 원본에서 잰 높이가 있으면 그 크기로(세뇨는 악보마다 크기가 달라 글꼴 기본 크기로는 어긋났다)
         base_ = 3.0 if kind == "segno" else 3.4
@@ -1541,6 +1557,12 @@ def _draw_system_header(d, sysL, header, F, ss, xoff, lines):
         clef_x = X(sh_["clef"])                          # [v2.30] 원본 음자리표 자리
     if sh_.get("noclef"):
         pass                                             # [v9.41] 원본에 음자리표가 찍히지 않은 줄
+    elif sh_.get("clef_poly0") and sh_.get("clef_h") and is_bass:       # [v11.00] 원본 글꼴의 윤곽
+        _k = (lines[-1] - lines[0]) / sh_["clef_h"]
+        for _i in range(3):
+            _p = sh_.get(f"clef_poly{_i}")
+            if _p:
+                d.polygon([(X(_p[_j]), lines[0] + _p[_j + 1] * _k) for _j in range(0, len(_p) - 1, 2)], fill=INK)
     elif use_font:
         _draw_clef_glyph(d, clef_k, clef_x, lines, ss)
     elif is_bass:
@@ -2093,6 +2115,8 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
                      "natural": "accidentalNatural"}.get(acc)
             if glyph:
                 _smufl(d, smufl.GLYPHS[glyph], ax, y, ss)
+            elif acc in ("flat-flat", "double-flat", "double-sharp"):        # [v11.00] 겹내림표·겹올림표를 그리지 않고 있었다(안되나요 5마디)
+                _smufl(d, "\uE263" if acc == "double-sharp" else "\uE264", ax, y, ss)
         elif acc == "sharp":
             _draw_sharp(d, ax, y, ss)
         elif acc == "flat":
@@ -2184,7 +2208,12 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
             else:
                 _draw_grace_slash(d, xs, y, up, ss)
         if draw_flags:
-            if use_font and n >= 1:
+            _fp = getattr(e, "flag_poly", None)
+            if _fp and n >= 1 and _lay_pristine(e) and e.src_stem and _src_stem_tip(e, up, layout, F) is not None:      # [v11.00] 원본 글꼴의 꼬리
+                for _p in _fp:
+                    if len(_p) >= 3:
+                        d.polygon([(xs + _a * KX, tip + _b * KY) for _a, _b in _p], fill=INK)
+            elif use_font and n >= 1:
                 _smufl_flags(d, xs, tip, up, e.duration_base, ss, stem_w, _src_stem_tip(e, up, layout, F) is not None,
                              getattr(e, "flag_kx", 1.0) if _lay_pristine(e) else 1.0)
             elif n >= 1:
@@ -2286,6 +2315,10 @@ def _draw_rest(d, g, layout, F, ss, xoff=0):
         if getattr(g, "rest_exact", False):
             # [v8.20] 원본 잉크 가운데 높이(L은 rest_dy만큼 옮겨져 L[2] = 원본 가운데)에 잉크 상자 가운데를 맞춘다
             _smufl_center(d, glyph, x, L[2], ss)
+            if e.dotted and getattr(e, "rest_dot", None) and not getattr(e, "double_dot", False):     # [v11.00] 점도 원본 자리
+                L0 = _sysline(sysL, F)
+                _dot(d, x + e.rest_dot[0] * F * getattr(layout, "src_sx", 1.0), L0[0] + e.rest_dot[1] * ss, ss)
+                return
             if e.dotted or getattr(e, "double_dot", False):
                 # 점은 원래 오선의 칸 가운데(쉼표 가운데보다 조금 위의 가장 가까운 칸)
                 L0 = _sysline(sysL, F)
@@ -2304,7 +2337,10 @@ def _draw_rest(d, g, layout, F, ss, xoff=0):
             ry = L[2]            # 4/8/16/32분: 가운뎃줄 기준
         _smufl(d, glyph, x, ry, ss, anchor="mm")
         if e.dotted:
-            _dot(d, x + w + ss * 0.4, L[2] - ss * 0.5, ss)
+            if getattr(e, "rest_dot", None):
+                _dot(d, x + e.rest_dot[0] * F * getattr(layout, "src_sx", 1.0), _sysline(sysL, F)[0] + e.rest_dot[1] * ss, ss)
+            else:
+                _dot(d, x + w + ss * 0.4, L[2] - ss * 0.5, ss)
         if getattr(e, "double_dot", False):
             _dot(d, x + w + ss * 0.9, L[2] - ss * 0.5, ss)
         return

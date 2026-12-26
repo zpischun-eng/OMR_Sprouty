@@ -409,6 +409,8 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                                              "xs": [q * sx for q in _tk] if _tk else None})
                     _n_cancel = abs(_pf) if (_pf and (_nx.key_change == 0 or (_pf > 0) != (_nx.key_change > 0)
                                                     or abs(_nx.key_change) < abs(_pf))) else 0
+                    if _tk and len(_tk) == abs(_nx.key_change) and _n_cancel:       # [v11.00] 제자리표 없이 새 조표만 찍는 악보(안되나요)
+                        layout.key_marks[-1]["prev"], _n_cancel = 0, 0
                     if _tk and len(_tk) != _n_cancel + abs(_nx.key_change):
                         layout.key_marks[-1]["xs"] = None
                     _kx += space * (1.0 * (_n_cancel + abs(_nx.key_change)) + 1.2)
@@ -493,7 +495,8 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                 if cc != prev_c:
                     layout.clef_marks.append({"x": cx * sx, "sid": sid, "staff_no": sn_,
                                               "clef": cc, "acc": bool(getattr(ce, "accidental", None)),
-                                              "measure": cn})
+                                              "measure": cn,
+                                              "src": getattr(ce, "clef_x", None) * sx if getattr(ce, "clef_x", None) else None})
                 prev_c = cc
 
         cap = score.capacity()
@@ -921,7 +924,7 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
         for nv in (getattr(m, "nav", None) or []):
             if nv.get("text_drawn"):
                 continue                            # [v9.40] 원본 글자(머리글 항목)로 이미 그려진다
-            layout.marks.append({"kind": nv["kind"], "x": nv["x"] * sx, "y": nv["y"] * sy,
+            layout.marks.append({"kind": nv["kind"], "x": nv["x"] * sx, "y": nv["y"] * sy, "poly": nv.get("poly"), "ky": sy,
                                  "h": nv["h"] * sy if nv.get("h") else None,
                                  "hw": nv["hw"] * sx if nv.get("hw") else None, "text": nv.get("text")})
             if nv.get("ink"):                       # [v10.0] 원본 잉크 윤곽 그대로(가운데에서 잰 거리)

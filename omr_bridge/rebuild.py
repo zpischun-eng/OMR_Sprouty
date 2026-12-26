@@ -179,26 +179,196 @@ def _joined(gray, a, b, il):
     return np.mean(ok) >= 0.92
 
 
-def read_staff(gray, ys, x0, x1, size=1.0, ylim=None):
+def glyph_heads(glyphs, ys, x0, x1, ylim=None, dy=0.45, size=1.0):
+    """[v11.00] PDF 음악 글꼴에서 읽은 머리 — find_heads와 같은 꼴 [(cx, cy, 계단, 속 빔?, w, h)] 과 온음표 [(…)]."""
+    il = _il(ys)
+    out, whole = [], []
+    for g in glyphs:
+        if g["key"] not in ("head", "half", "whole", "xhead") or g["size"] < 0.85 * min(1.0, size):
+            continue
+        cx, cy = (g["x0"] + g["x1"]) / 2.0, (g["y0"] + g["y1"]) / 2.0
+        if not x0 <= cx <= x1 or not ys[0] - 5.2 * il <= cy <= ys[4] + 5.2 * il or (ylim and not ylim[0] < cy < ylim[1]):
+            continue
+        p = (cy - ys[0]) / (il / 2.0)
+        if abs(p - round(p)) > dy:
+            continue
+        (whole if g["key"] == "whole" else out).append((cx, cy, int(round(p)), g["key"] in ("half", "whole"), g["x1"] - g["x0"], g["y1"] - g["y0"]))
+    return sorted(out), sorted(whole)
+
+
+def _line_thickness(gray, ys, x0, x1):
+    """오선 줄의 굵기(화소, 가운데값)."""
+    v = []
+    for x in np.linspace(max(0, x0), min(gray.shape[1] - 1, x1), 24).astype(int):
+        for y in ys:
+            c = gray[max(0, int(y) - 12):int(y) + 13, x] < _DARK
+            k = min(12, int(y))
+            if k < len(c) and c[k]:
+                a = b = k
+                while a > 0 and c[a - 1]:
+                    a -= 1
+                while b < len(c) - 1 and c[b + 1]:
+                    b += 1
+                v.append(b - a + 1)
+    return float(np.median(v)) if v else 3.0
+
+
+def _ink_flags(gray, c, il, lt):
+    """[v11.00] 꼬리 수: 기둥 끝에서 가장 가까운 머리 앞까지, 기둥 바로 오른쪽의 잉크 토막(오선보다 두꺼운 것)만 센다.
+    (굵은 오선·화음 안쪽 머리를 꼬리로 세어 4분음표 화음이 8분이 되던 것 — 눈의 꽃)"""
+    x, y0, y1 = c["stem"]
+    H, W = gray.shape[:2]
+    if c["up"]:
+        a, b = int(y0 - 0.2 * il), int(min(min(h[1] for h in c["heads"]) - 0.6 * il, y0 + 2.4 * il))
+    else:
+        a, b = int(max(max(h[1] for h in c["heads"]) + 0.6 * il, y1 - 2.4 * il)), int(y1 + 0.2 * il)
+    a, b = max(0, a), min(H, b)
+    cn = []
+    for f in (0.22, 0.32, 0.45):
+        xx = int(x + f * il)
+        if 0 <= xx < W and b > a:
+            cn.append(sum(1 for r in _runs(gray[a:b, xx] < _DARK) if r[1] - r[0] >= max(0.2 * il, lt + 0.1 * il)))
+    return sorted(cn)[len(cn) // 2] if cn else 0
+
+
+def _glyph_flag(glyphs, c, il):
+    """[v11.00] 이 기둥 끝에 찍힌 꼬리 글자의 개수. 음악 글꼴이 없으면 None."""
+    if not glyphs:
+        return None
+    x, y0, y1 = c["stem"]
+    end = y0 if c["up"] else y1
+    for g in glyphs:
+        if g["key"].startswith("flag") and g["key"].endswith("u" if c["up"] else "d") and abs(g["x0"] - x) < 0.35 * il \
+                and abs((g["y0"] if c["up"] else g["y1"]) - end) < 0.9 * il:
+            return {"flag8": 1, "flag16": 2, "flag32": 3}[g["key"][:-1]]
+    return 0                                             # 꼬리도 글자다 — 없으면 꼬리가 없는 것(빔이 아니면 4분음표)
+
+
+def _own_stem(gray, hd, heads, st, il, up):
+    """기둥 st가 이 머리(또는 같은 화음의 머리)에서 끝나는가. 머리를 지나 계속 뻗으면 끝에 다른 머리가 있어야 한다."""
+    if not st:
+        return False
+    H, W = gray.shape[:2]
+    x, y, s_, gap = int(round(st[0])), int(hd[1]), 1 if up else -1, 0
+    end = y
+    while 0 <= y < H and gap <= 2 and abs(y - hd[1]) < 9 * il:
+        if gray[y, max(0, x - 1):x + 2].min() < _DARK:
+            end, gap = y, 0
+        else:
+            gap += 1
+        y += s_
+    if abs(end - hd[1]) < 0.85 * il:
+        return True
+    # 같은 자리에 선 두 성부(2도·3도): 한 줄로 이어진 기둥의 저쪽 반은 다른 성부의 것이다(거짓말 36마디)
+    if any(h is not hd and abs(h[1] - hd[1]) < 1.1 * il and abs(h[0] + (-0.5 if up else 0.5) * h[4] - st[0]) < 0.3 * il for h in heads):
+        return True
+    return any(abs(h[1] - end) < 0.85 * il and abs(abs(h[0] - st[0]) - h[4] / 2.0) < 0.3 * il for h in heads if h is not hd)
+
+
+def ink_rests(gray, ys, x0, x1, busy):
+    """[v11.00] 그림뿐인 악보의 쉼표(4분·8분·16분)를 모양으로 찾는다 — 제자리(오선 가운데)에 있고 옆이 비어 있을 때만. [(key, x0, y0, x1, y1)]"""
+    il = _il(ys)
+    out = []
+    ink = (gray < _DARK).astype(np.uint8)
+    ya, yb = int(max(0, ys[0] - 0.2 * il)), int(min(gray.shape[0], ys[4] + 0.2 * il))
+    xa, xb = int(max(0, x0)), int(min(gray.shape[1], x1))
+    if xb - xa < 1.5 * il:
+        return []
+    win = ink[ya:yb, xa:xb].astype(np.float32)
+    lines = np.zeros(win.shape[0], bool)
+    for y in ys:
+        lines[max(0, int(round(y)) - ya - 2):int(round(y)) - ya + 3] = True
+    for key, cp in (("rest4", "\uE4E5"), ("rest8", "\uE4E6"), ("rest16", "\uE4E7")):
+        g = _glyph(cp, il)
+        if g is None:
+            continue
+        g = g.astype(np.uint8)
+        y_, x_ = np.nonzero(g)
+        g = g[y_.min():y_.max() + 1, x_.min():x_.max() + 1]
+        for sc in (0.92, 1.0, 1.08):
+            t = cv2.resize(g, None, fx=sc, fy=sc, interpolation=cv2.INTER_NEAREST)
+            th, tw = t.shape
+            if th >= win.shape[0] or tw >= win.shape[1]:
+                continue
+            core = cv2.erode(t, np.ones((3, 3), np.uint8)).astype(np.float32)
+            pad = max(2, int(0.18 * il))
+            far = 1 - cv2.dilate(cv2.copyMakeBorder(t, 0, 0, pad, pad, cv2.BORDER_CONSTANT, value=0), np.ones((5, 5), np.uint8)).astype(np.float32)
+            if core.sum() < 8 or far.shape[1] >= win.shape[1]:
+                continue
+            c0 = (ys[2] - ya) - th / 2.0
+            for top in range(int(max(0, c0 - 0.7 * il)), int(min(win.shape[0] - th, c0 + 0.7 * il)) + 1, 2):
+                strip = win[top:top + th]
+                f = far.copy()
+                f[lines[top:top + th]] = 0
+                if f.sum() < 8:
+                    continue
+                a = cv2.matchTemplate(strip, core, cv2.TM_CCORR)[0] / core.sum()
+                b = cv2.matchTemplate(strip, f, cv2.TM_CCORR)[0] / f.sum()
+                m = min(len(a) - pad, len(b))
+                for i in np.nonzero((a[pad:pad + m] > 0.86) & (b[:m] < 0.10))[0]:
+                    out.append((float(a[pad + i] - 2 * b[i]), key, xa + pad + i, ya + top, xa + pad + i + tw, ya + top + th))
+    keep = []
+    for q in sorted(out, reverse=True):
+        if all(abs((q[2] + q[4]) / 2.0 - (k[2] + k[4]) / 2.0) > 0.9 * il for k in keep) and not any(q[2] - 0.2 * il < bx < q[4] + 0.2 * il for bx in busy):
+            keep.append(q)
+    return [q[1:] for q in keep]
+
+
+def read_staff(gray, ys, x0, x1, size=1.0, ylim=None, glyphs=None):
     """[{heads, stem, up, base, dotted, dot_x, beam}] 또는 None(확실히 읽지 못함)."""
     from .ink_check import _flag_strokes
     from types import SimpleNamespace
     il = _il(ys)
-    heads = find_heads(gray, ys, x0, x1, size)
+    lt = _line_thickness(gray, ys, x0, x1)
+    whole = []
+    if glyphs:
+        heads, whole = glyph_heads(glyphs, ys, x0, x1, ylim, size=size)
+        size = 1.0
+    else:
+        heads = find_heads(gray, ys, x0, x1, size)
     for z_ in ((1.1, 1.2) if size < 0.95 else ()):          # 작은 음표는 흰 머리가 검은 머리만큼 작지 않을 수 있다
         heads += [h for h in find_heads(gray, ys, x0, x1, size * z_) if not any(abs(h[0] - q[0]) < 0.75 * il and abs(h[1] - q[1]) < 0.36 * il for q in heads)]
         heads.sort()
     if ylim:                                             # 위아래 보표에 딸린 음은 뺀다
         heads = [h for h in heads if ylim[0] < h[1] < ylim[1]]
-    if not heads or len(heads) > 60:
+    if (not heads and not whole) or len(heads) > 60:
         return None
+    wh = []                                              # 온음표(기둥 없음): 한 자리에 선 것끼리 한 화음
+    for h in whole:
+        if wh and abs(wh[-1]["heads"][0][0] - h[0]) < 1.75 * il:
+            wh[-1]["heads"].append(h)
+            wh[-1]["stem"] = (wh[-1]["stem"][0], min(wh[-1]["stem"][1], h[1]), max(wh[-1]["stem"][2], h[1]))
+        else:
+            wh.append({"heads": [h], "stem": (h[0], h[1], h[1]), "up": True, "base": 1, "beam": None, "dotted": False, "dot_x": None})
+    for c in wh:
+        dx = [q for q in (_dot(gray, h, il, True) for h in c["heads"]) if q]
+        c["dotted"], c["dot_x"] = bool(dx), (dx[0] if dx else None)
+        lo_ = ys[2]
+        c["up"] = sum(h[1] for h in c["heads"]) / len(c["heads"]) < lo_ if heads else True
+    if not heads:
+        return [wh], []
     opts = []
     for hd in heads:
         u, d = _stem_of(gray, hd, il, True), _stem_of(gray, hd, il, False)
+        if glyphs:                                        # 옆 음의 긴 기둥이 스쳐 지나가는 것(분산화음 — 아시나요)을 가린다
+            u, d = (u if _own_stem(gray, hd, heads, u, il, True) else None), (d if _own_stem(gray, hd, heads, d, il, False) else None)
         opts.append([q for q in (("u", u), ("d", d)) if q[1]])
     # 기둥 없는 머리는 화음의 반대쪽에 붙은 머리(2도)일 수 있다 — 여기서는 버리지 않고 물러난다
     lone = [h for h, o in zip(heads, opts) if not o]
     heads2, opts2 = [h for h, o in zip(heads, opts) if o], [o for o in opts if o]
+    if lone:                                  # 화음의 기둥 반대쪽에 붙은 머리(2도)
+        left = []
+        for h in lone:
+            k = next((i for i, (q, o) in enumerate(zip(heads2, opts2)) if abs(q[2] - h[2]) == 1 and 0.7 * il < abs(q[0] - h[0]) < 1.6 * il and q[3] == h[3]
+                      and any((h[0] > q[0]) == (d == "u") for d, _s in o)), None)
+            if k is None:
+                left.append(h)
+            else:
+                heads2.append(h)
+                opts2.append([(d, s_) for d, s_ in opts2[k] if (h[0] > heads2[k][0]) == (d == "u")][:1])
+        lone = left
+        o_ = sorted(range(len(heads2)), key=lambda i: heads2[i])
+        heads2, opts2 = [heads2[i] for i in o_], [opts2[i] for i in o_]
     if not heads2:
         return None
     amb = [i for i, o in enumerate(opts2) if len(o) == 2]
@@ -239,11 +409,14 @@ def read_staff(gray, ys, x0, x1, size=1.0, ylim=None):
                 c["base"] = 4 * 2 ** min(3, max(1, k))
             else:
                 e = SimpleNamespace(src_stem=c["stem"], src_bbox=(c["heads"][0][0] - 0.6 * il, (max if c["up"] else min)(h[1] for h in c["heads"]) - 0.5 * il, 1.2 * il, il))
-                c["base"] = 4 * 2 ** min(2, _flag_strokes(gray, e, il) or 0)
+                fl = _glyph_flag(glyphs, c, il)
+                c["base"] = 4 * 2 ** min(3, fl) if fl is not None else 4 * 2 ** min(2, _flag_strokes(gray, e, il) or 0, _ink_flags(gray, c, il, lt))
         for c in ch:
             dx = [_dot(gray, h, il, c["up"]) for h in c["heads"]]
             dx = [q for q in dx if q is not None]
             c["dotted"], c["dot_x"] = bool(dx), (dx[0] if dx else None)
+        if wh:
+            ch = sorted(ch + [dict(c) for c in wh], key=lambda c: c["stem"][0])
         res.append(ch)
     return res, lone
 
@@ -252,11 +425,47 @@ def _len(base, dotted):
     return 4.0 / base * (1.5 if dotted else 1.0)
 
 
+def _clen(c):
+    return _len(c["base"], c["dotted"]) * (2.0 / 3.0 if c.get("tup") else 1.0)
+
+
+def _mark_triplets(ch, glyphs, ys, il, lim):
+    """[v11.00] 셋잇단 3이 가운데에 선 화음들(같은 기둥 방향, 짧은 음 셋의 길이)에 표시한다. 겹치거나 못 찾은 3이 있으면 False."""
+    for g in glyphs or []:
+        if g["key"] != "tup3":
+            continue
+        tx, ty = (g["x0"] + g["x1"]) / 2.0, (g["y0"] + g["y1"]) / 2.0
+        if not lim[0] < ty < lim[1] or not ch or not min(c["stem"][0] for c in ch) < tx < max(c["stem"][0] for c in ch) + il:
+            continue
+        best = None
+        for up in (True, False):
+            q = sorted((c for c in ch if c["up"] == up and c["base"] > 1), key=lambda c: c["stem"][0])
+            for i in range(len(q)):
+                for k in (2, 3, 4):
+                    r = q[i:i + k]
+                    if len(r) < k or any(c.get("tup") for c in r):
+                        continue
+                    ls = [_len(c["base"], c["dotted"]) for c in r]
+                    if abs(sum(ls) - 3 * min(ls)) > 0.001 or len({c["beam"] for c in r}) > (1 if r[0]["beam"] is not None else 3):
+                        continue
+                    hx = [sum(h[0] for h in c["heads"]) / len(c["heads"]) for c in r]
+                    d = min(abs((hx[0] + hx[-1]) / 2.0 - tx), abs((r[0]["stem"][0] + r[-1]["stem"][0]) / 2.0 - tx))
+                    tip = r[0]["stem"][1] if up else r[0]["stem"][2]
+                    d += 0.0 if (ty < tip) == up else 0.3 * il
+                    if d < 1.2 * il and (best is None or d < best[0]):
+                        best = (d, r)
+        if best is None:
+            return False
+        for c in best[1]:
+            c["tup"] = (tx, ty)
+    return True
+
+
 def _voices(ch, rests, cap, il):
     """화음·쉼표를 성부로 나눈다: (믿음 3~1, [(화음 목록, 쉼표 목록)]) 또는 None. 박자가 꼭 맞는 것만."""
-    L = lambda cs, rs: sum(_len(c["base"], c["dotted"]) for c in cs) + sum(r.quarter_length() for r in rs)
-    xs = sorted(c["stem"][0] + (-0.6 if c["up"] else 0.6) * il for c in ch)
-    clash = any(b - a < 0.9 * il for a, b in zip(xs, xs[1:]))
+    L = lambda cs, rs: sum(_clen(c) for c in cs) + sum(r.quarter_length() for r in rs)
+    xs = sorted((c["stem"][0] + (-0.6 if c["up"] else 0.6) * il, c["up"]) for c in ch)
+    clash = any(b[0] - a[0] < (0.9 if a[1] != b[1] else 0.6) * il for a, b in zip(xs, xs[1:]))      # [v11.00] 방향이 같으면 촘촘해도 한 성부(아시나요)
     n = len(rests)
     subs = [[r for i, r in enumerate(rests) if k >> i & 1] for k in range(2 ** n)] if n <= 4 else [list(rests)]
     subs.sort(key=lambda s: -len(s))
@@ -285,7 +494,7 @@ def _voices(ch, rests, cap, il):
 
 def _fits(main, rs, part, cap, il):
     """part의 음마다 같은 자리에 선 main의 음과 시각이 맞고, 끝이 마디 끝이나 main의 어느 음 앞에 닿는가."""
-    seq = sorted([(sum(h[0] for h in c["heads"]) / len(c["heads"]), _len(c["base"], c["dotted"])) for c in main]
+    seq = sorted([(sum(h[0] for h in c["heads"]) / len(c["heads"]), _clen(c)) for c in main]
                  + [(r.src_bbox[0] + r.src_bbox[2] / 2.0, r.quarter_length()) for r in rs])
     on, t = [], 0.0
     for x, d in seq:
@@ -303,10 +512,40 @@ def _fits(main, rs, part, cap, il):
             t0 = end
         else:
             return 0
-        end = t0 + _len(c["base"], c["dotted"])
+        end = t0 + _clen(c)
     if abs(end - cap) < 0.01:
         return 2
     return 1 if end < cap and any(abs(end - q[1]) < 0.01 for q in on) else 0
+
+
+def _glyph_rests(glyphs, gray, ys, x0, x1, old, sn):
+    """[v11.00] PDF 음악 글꼴의 쉼표들 — 이미 있는 쉼표는 그대로 쓰고 빠진 것은 새로 만든다. 글자가 없는 쉼표는 뺀다."""
+    from score.model import Element
+    il = _il(ys)
+    out, used = [], set()
+    for g in sorted(glyphs, key=lambda q: q["x0"]):
+        if not g["key"].startswith("rest") or g["size"] < 0.62:
+            continue
+        cx, cy = (g["x0"] + g["x1"]) / 2.0, (g["y0"] + g["y1"]) / 2.0
+        if not x0 <= cx <= x1 or not ys[0] - 3 * il <= cy <= ys[4] + 3 * il:
+            continue
+        base = int(g["key"][4:])
+        if base == 1:                                      # 줄 아래에 매달리면 온쉼표, 줄 위에 앉으면 2분쉼표
+            dt = min(abs(g["y0"] - y) for y in ys)
+            db = min(abs(g["y1"] - y) for y in ys)
+            base = 1 if dt <= db else 2
+        near = [e for e in old if id(e) not in used and abs(e.src_bbox[0] + e.src_bbox[2] / 2.0 - cx) < 0.8 * il and abs(e.src_bbox[1] + e.src_bbox[3] / 2.0 - cy) < 1.2 * il]
+        dot = _dot(gray, (cx, cy, 0, False, g["x1"] - g["x0"], il), il, True) if base > 1 else None
+        if near and near[0].duration_base == base:
+            e = near[0]
+            used.add(id(e))
+        else:
+            e = Element(kind="rest", duration_base=base, dotted=bool(dot), staff_no=sn, src_x=int(g["x0"]),
+                        src_bbox=(int(round(g["x0"])), int(round(g["y0"])), int(round(g["x1"] - g["x0"])), int(round(g["y1"] - g["y0"]))))
+            if near:
+                used.add(id(near[0]))
+        out.append(e)
+    return out
 
 
 def rebuild(score, gray, staff_groups, m, sn):
@@ -320,7 +559,8 @@ def rebuild(score, gray, staff_groups, m, sn):
     ys = grp[sn - 1]
     il = _il(ys)
     old = [e for e in m.elements if e.staff_no == sn]
-    if any(e.in_triplet and getattr(e, "tup_src", None) is not None for e in old) or any(e.kind == "note" and e.duration_base == 1 for e in old):
+    gl = getattr(score, "_glyphs", None) or None
+    if (not gl and any(e.in_triplet and getattr(e, "tup_src", None) is not None for e in old)) or (not gl and any(e.kind == "note" and e.duration_base == 1 for e in old)):
         return False
     cues = [getattr(e, "cue", None) or 1.0 for e in old if e.kind == "note" and not e.is_grace]
     size = float(np.median(cues)) if cues else 1.0          # 음표 전체가 작게 찍힌 악보(오페라의 유령)
@@ -334,26 +574,63 @@ def rebuild(score, gray, staff_groups, m, sn):
         xs = [e.src_bbox[0] for e in old if e.src_bbox]
         x0 = max([b[0]] + [v + 1.3 * il for v in lead]) if lead else (min(xs) if xs else b[0] + 4 * il)
     got = read_staff(gray, ys, x0, b[1] - 0.3 * il, size,
-                     ((grp[sn - 2][4] + ys[0]) / 2.0 if sn > 1 else -1e9, (ys[4] + grp[sn][0]) / 2.0 if sn < len(grp) else 1e9))
+                     ((grp[sn - 2][4] + ys[0]) / 2.0 if sn > 1 else -1e9, (ys[4] + grp[sn][0]) / 2.0 if sn < len(grp) else 1e9), glyphs=gl)
     if not got:
         return False
     from score.editing import _capacity_of
     cap = _capacity_of(score, m)
     rests = sorted((e for e in old if e.kind == "rest" and e.src_bbox), key=lambda e: e.src_bbox[0])
+    if not gl:                                           # 그림뿐인 악보: 빠진 쉼표를 모양으로
+        busy = [h[0] for c in got[0][0] for h in c["heads"]] + [c["stem"][0] for c in got[0][0]]
+        more = [{"key": k, "x0": a, "y0": b_, "x1": c_, "y1": d_, "size": 1.0} for k, a, b_, c_, d_ in ink_rests(gray, ys, x0, b[1] - 0.3 * il, busy)]
+        more = [g for g in more if not any(abs(e.src_bbox[0] + e.src_bbox[2] / 2.0 - (g["x0"] + g["x1"]) / 2.0) < 1.0 * il for e in rests)]
+        if more:
+            rests = sorted(rests + _glyph_rests(more, gray, ys, x0, b[1] - 0.3 * il, [], sn), key=lambda e: e.src_bbox[0])
+    if gl:
+        rests = _glyph_rests(gl, gray, ys, x0, b[1] - 0.3 * il, rests, sn)
     best = None
+    lim = ((grp[sn - 2][4] + ys[0]) / 2.0 if sn > 1 else ys[0] - 8 * il, (ys[4] + grp[sn][0]) / 2.0 if sn < len(grp) else ys[4] + 8 * il)
     for ch in got[0]:
+        if gl and not _mark_triplets(ch, gl, ys, il, lim):
+            continue
+        for r in rests if gl else ():
+            r.in_triplet = False
         v = _voices(ch, rests, cap, il)
         if v and (best is None or v[0] > best[0]):
             best = v
+    if best is None and m.target_capacity is not None:   # [v11.00] 음이 빠진 채 셈한 마디 길이를 이 마디의 박자로 삼은 것 — 악보의 박자로도 본다
+        ts = (score.beats, score.beat_type)
+        for q in sorted(score.measures, key=lambda q: q.number):
+            if q.number <= m.number and getattr(q, "time_sig_change", None):
+                ts = q.time_sig_change
+        nom = ts[0] * 4.0 / ts[1]
+        if abs(nom - cap) > 0.01:
+            for ch in got[0]:
+                v = _voices(ch, rests, nom, il)
+                if v and (best is None or v[0] > best[0]):
+                    best = v
+            if best is not None:
+                m.target_capacity = None
     if best is None:
         return False
     best = best[1]
     notes = [e for e in old if e.kind == "note" and e.src_bbox]
     cl = ((getattr(score, "staff_clefs", None) or {}).get(m.system) or [])
     clef = cl[sn - 1] if sn - 1 < len(cl) else ("F" if sn >= 2 else "G")
-    for e in sorted(old, key=lambda e: e.src_x or 0):
-        if e.clef_change:
-            return False
+    cc = sorted((float(getattr(e, "clef_x", None) or (e.src_x or 0) - 2.0 * il), e.clef_change) for e in old if e.clef_change)
+    if cc and not gl:
+        return False
+    for q in sorted((q for q in score.measures if q.system == m.system and q.number < m.number), key=lambda q: q.number):
+        for e in sorted((e for e in q.elements if e.staff_no == sn and e.clef_change), key=lambda e: e.src_x or 0):
+            clef = e.clef_change                         # 이 줄 앞 마디에서 이미 바뀐 음자리표
+    clef0 = clef
+
+    def clef_at(x):
+        c = clef0
+        for cx_, k_ in cc:
+            if x > cx_:
+                c = k_
+        return c
     ks = _alter_map(score.key_at(m.number))
     cg = max([e.chord_group for q in score.measures for e in q.elements if e.chord_group is not None] + [0]) + 1
     bg = max([e.beam_group for q in score.measures for e in q.elements if e.beam_group is not None] + [0]) + 1
@@ -370,6 +647,7 @@ def rebuild(score, gray, staff_groups, m, sn):
             if c["beam"] is not None and c["beam"] not in bmap:
                 bmap[c["beam"]], bg = bg, bg + 1
             for (hx_, hy, p, hol, w, h) in c["heads"]:
+                clef = clef_at(hx_)
                 near = [e for e in notes if id(e) not in used and abs(e.src_bbox[0] + e.src_bbox[2] / 2.0 - hx_) < 0.5 * il
                         and abs(e.src_bbox[1] + e.src_bbox[3] / 2.0 - hy) < 0.3 * il]
                 e = min(near, key=lambda q: (q.is_grace, abs(q.src_bbox[0] + q.src_bbox[2] / 2.0 - hx_))) if near else None
@@ -388,11 +666,19 @@ def rebuild(score, gray, staff_groups, m, sn):
                 same = e.duration_base == c["base"] and e.src_stem is not None and (e.beam_group not in (-1, None)) == (c["beam"] is not None)
                 e.duration_base, e.dotted, e.is_grace, e.voice_no, e.chord_group = c["base"], c["dotted"], False, vbase + vi, gid
                 e.double_dot = e.in_triplet = False
+                if c.get("tup"):
+                    e.in_triplet, e.tup_actual, e.tup_normal = True, 3, 2
+                    mates = [q for q in chs if q.get("tup") == c["tup"]]
+                    if c is mates[0]:
+                        hx3 = [sum(h[0] for h in q["heads"]) / len(q["heads"]) for q in mates]
+                        e.tup_src = (float(c["tup"][0] - sum(hx3) / len(hx3)), float(c["tup"][1] - hy))
+                    else:
+                        e.tup_src = None
                 e.beam_group = bmap[c["beam"]] if c["beam"] is not None else -1
                 e.stem_dir_img = "up" if c["up"] else "down"
                 if not same:
                     e.src_beams = None
-                e.src_stem = c["stem"]
+                e.src_stem = c["stem"] if c["base"] != 1 else None
                 dt = _dot(gray, (hx_, hy, p, hol, w, h), il, c["up"]) if c["dotted"] else None
                 if dt:
                     e.dot_dx, e.dot_dy = dt[0] - (e.src_bbox[0] + e.src_bbox[2] / 2.0), dt[1] - (e.src_bbox[1] + e.src_bbox[3] / 2.0)
@@ -426,6 +712,21 @@ def rebuild(score, gray, staff_groups, m, sn):
             if a.stop is g:
                 a.stop = t
     score.arcs[:] = [a for a in score.arcs if a.start is not a.stop]
+    for e in new:
+        e.clef_change = None
+    for cx_, k_ in cc:
+        r_ = [e for e in new if e.src_bbox and cx(e) > cx_]
+        if not r_:
+            return False
+        t = min(r_, key=cx)
+        t.clef_change, t.clef_x = k_, cx_
+    if gl:                                               # X 머리
+        xh = [((g["x0"] + g["x1"]) / 2.0, (g["y0"] + g["y1"]) / 2.0) for g in gl if g["key"] == "xhead"]
+        for e in real:
+            if any(abs(cx(e) - x_) < 0.4 * il and abs(e.src_bbox[1] + e.src_bbox[3] / 2.0 - y_) < 0.4 * il for x_, y_ in xh):
+                e.head = "x"
+            elif e.head == "x" and xh:
+                e.head = ""
     m.elements[:] = [e for e in m.elements if e.staff_no != sn] + new + keep_g
     m.elements.sort(key=lambda e: (e.src_x or 0))
     for e in new:
@@ -449,7 +750,7 @@ def rebuild(score, gray, staff_groups, m, sn):
 
 def snapshot(score, m):
     return (list(m.elements), [(e, dict(vars(e))) for e in m.elements], list(score.arcs), [(a, a.start, a.stop) for a in score.arcs],
-            getattr(m, "unexplained_heads", None), list(getattr(score, "ink_blobs", None) or []), list(getattr(score, "suggestions", None) or []))
+            getattr(m, "unexplained_heads", None), list(getattr(score, "ink_blobs", None) or []), list(getattr(score, "suggestions", None) or []), m.target_capacity)
 
 
 def restore(score, m, s):
@@ -460,7 +761,7 @@ def restore(score, m, s):
     score.arcs[:] = s[2]
     for a, p, q in s[3]:
         a.start, a.stop = p, q
-    m.unexplained_heads, score.ink_blobs, score.suggestions = s[4], s[5], s[6]
+    m.unexplained_heads, score.ink_blobs, score.suggestions, m.target_capacity = s[4], s[5], s[6], s[7]
 
 
 def drop_stem_bars(gray, ctx):

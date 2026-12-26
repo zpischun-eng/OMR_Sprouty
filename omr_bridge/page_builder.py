@@ -786,6 +786,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             _ss.assign_dots(score, _gq2, groups)
             _ss.measure_key_xs(score, _gq2, groups, ctx.get("staff_clefs") or {})
             _sx.measure_brace(score, ik._gray(img, up), groups, ctx.get("staff_left") or {}, ctx.get("staff_parts") or {})
+            from omr_bridge import glyph_sync as _gsb
+            _gsb.brace_shapes(score, ik._gray(img, up), groups, ctx.get("staff_left") or {}, ctx.get("staff_parts") or {})      # [v11.00]
         except Exception:
             import traceback
             traceback.print_exc()
@@ -957,6 +959,14 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     header_items = [dict(it, kind=it.get("kind") or "text") for it in header_items
                     if isinstance(it, dict) and all(k in it for k in ("x0", "x1", "y", "h"))]
     try:
+        from omr_bridge import glyph_sync as _gsh
+        header_items = _gsh.drop_chord_headers(header_items)                                         # [v11.00]
+        _gvt = ik._gray(img, ctx.get("_upscale_factor") or 1.0)
+        _tv = _gsh.text_voltas(score, _gvt, header_items, ctx.get("staff_groups") or {})
+        if _tv:
+            from omr_bridge import source_extras as _sxv
+            _sxv.measure_volta_ends(score, _gvt, ctx.get("staff_groups") or {})
+            notes.append("놓친 볼타(반복 꺾쇠)를 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _tv))
         header_items = absorb_volta_numbers(score, header_items, ctx.get("staff_groups") or {}, il)   # [v6.72]
         from omr_bridge import source_shapes as _ssv, ink_check as _ikv
         _vf = _ssv.fix_volta_runs(score)                                                             # [v9.70]
@@ -1022,9 +1032,11 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                 or (ms_[0] if ms_ else None)
             # 글자('To Coda'·'Coda') 옆의 그림은 같은 뜻 — 기호는 그리되 이동 뜻은 글자를 따른다
             if m_ is not None and not any(n_["kind"] == s_["kind"] and not n_.get("text_drawn")
-                                          and abs(n_["x"] - s_["x"]) < 2 * il for n_ in (getattr(m_, "nav", None) or [])):
+                                          and abs(n_["x"] - s_["x"]) < (0.5 if s_.get("exact") else 2) * il and (not s_.get("exact") or abs(n_["y"] - s_["y"]) < 0.5 * il)
+                                          for n_ in (getattr(m_, "nav", None) or [])):
                 near_to = (s_["kind"] == "coda" and any(k_ == "to_coda" and abs(n_ - m_.number) <= 1 for n_, k_ in _nav)) \
                     or (s_["kind"] == "segno" and any(k_.startswith("ds") and abs(n_ - m_.number) <= 1 for n_, k_ in _nav))
+                near_to = near_to or any(n_["kind"] == s_["kind"] and not n_.get("symbol_only") for n_ in (getattr(m_, "nav", None) or []))    # 겹세뇨의 둘째부터는 그림만
                 m_.nav = list(getattr(m_, "nav", None) or []) + [
                     {"kind": s_["kind"], "x": s_["x"], "y": s_["y"], "h": s_["h"], "symbol_only": near_to}]
                 _nav.append((m_.number, s_["kind"]))
@@ -1163,6 +1175,10 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         _ta = _rbk.touched_accidentals(score, _gl, pm.staff_groups)                      # [v10.06]
         if _ta:
             pm.notes.append("다른 기호에 닿아 있던 임시표를 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _ta))
+        score._glyphs = ctx.get("glyphs") or None                                        # [v11.00]
+        from omr_bridge import glyph_sync as _gs
+        _gs.brackets(score, _gl, pm.staff_groups)
+        pm.notes += _gs.run(score, _gl, score._glyphs, pm.staff_groups, ctx.get("staff_clefs") or {})
         pm.notes += _sc.run(pm, doc.stacked_bgr, _gl)
         _ft.flag_widths(pm.score, _gl, pm.staff_groups)                                  # [v10.04] 이음줄을 다 맞춘 뒤에(꼬리에 걸친 짧은 붙임줄 — 잠보 13마디)
     except Exception:

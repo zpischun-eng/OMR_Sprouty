@@ -1,0 +1,374 @@
+# omr_bridge/pdf_glyphs.py
+"""[v11.00] PDF 속 음악 글꼴 읽기 — 악보 프로그램이 만든 PDF에는 음표 머리·임시표·쉼표·꼬리·음자리표가 '글자'로 들어 있다.
+그림에서 짐작할 필요 없이 무엇이 어디에 있는지 그대로 안다.
+
+글자 번호는 글꼴마다(파일마다 다시 매기기도 한다) 다르므로 번호표를 쓰지 않고 모양을 본다: 글자를 하나씩 따로 그려
+우리 음악 글꼴(SMuFL)의 기호와 견준다. 따로 그린 모양이 쪽 그림의 그 자리 잉크와 같은지도 확인한다.
+머리나 음자리표가 하나라도 있는 글꼴만 음악 글꼴로 친다(코드 이름·가사의 글자와 섞이지 않게)."""
+import ctypes
+import re
+import threading
+
+import cv2
+import numpy as np
+
+# 내부 키 → (SMuFL 코드, 가로 오차, 세로 오차)
+_TPL = {
+    "head": 0xE0A4, "half": 0xE0A3, "whole": 0xE0A2, "xhead": 0xE0A9,
+    "sharp": 0xE262, "flat": 0xE260, "natural": 0xE261, "dsharp": 0xE263, "dflat": 0xE264,
+    "rest1": 0xE4E3, "rest4": 0xE4E5, "rest8": 0xE4E6, "rest16": 0xE4E7, "rest32": 0xE4E8,
+    "flag8u": 0xE240, "flag8d": 0xE241, "flag16u": 0xE242, "flag16d": 0xE243, "flag32u": 0xE244, "flag32d": 0xE245,
+    "dot": 0xE1E7, "clefG": 0xE050, "clefF": 0xE062, "clefC": 0xE05C, "clefG8": 0xE052,
+    "common": 0xE08A, "cut": 0xE08B, "segno": 0xE047, "coda": 0xE048, "fermata": 0xE4C0, "fermatab": 0xE4C1,
+    "wiggle": 0xEAA9, "breath": 0xE4CE, "accent": 0xE4A0, "tenuto": 0xE4A4, "marcato": 0xE4AC,
+    "trill": 0xE566, "mordent": 0xE56C, "imordent": 0xE56D, "turn": 0xE567,
+    **{f"ts{d}": 0xE080 + d for d in range(10)}, **{f"tup{d}": 0xE880 + d for d in range(2, 10)},
+}
+_CORE = ("head", "half", "whole", "clefG", "clefF", "rest4", "rest8", "xhead")
+_LOCK = threading.Lock()
+_CACHE = {}
+UNKNOWN = []                          # 마지막 쪽에서 알아보지 못한 글자(점검용)
+
+
+def _norm(a):
+    return cv2.GaussianBlur(cv2.resize(a.astype(np.float32), (36, 48), interpolation=cv2.INTER_AREA), (0, 0), 1.6)
+
+
+_TPL_IMG = {}
+
+
+def _templates():
+    """{키: (정규화 그림, 너비 칸, 높이 칸, 속 채움 비율)}"""
+    if not _TPL_IMG:
+        from .rebuild import _glyph
+        for k, cp in _TPL.items():
+            g = _glyph(chr(cp), 40.0)
+            if g is None or not g.any():
+                continue
+            y, x = np.nonzero(g)
+            g = g[y.min():y.max() + 1, x.min():x.max() + 1]
+            _TPL_IMG[k] = (_norm(g * 255.0), g.shape[1] / 40.0, g.shape[0] / 40.0, float(g.mean()))
+            if k == "segno":                                 # 거꾸로 기운 세뇨를 쓰는 글꼴도 있다
+                _TPL_IMG["segno~"] = (_norm(g[:, ::-1] * 255.0),) + _TPL_IMG[k][1:]
+    return _TPL_IMG
+
+
+def classify(a, il):
+    """따로 그린 글자(어두움이 큰 값 0~255) → (키, 점수, 크기 비) 또는 None."""
+    h, w = a.shape[0] / il, a.shape[1] / il
+    n = _norm(a)
+    best = []
+    for k, (t, tw, th, _f) in _templates().items():
+        if min(tw, w) < 0.25 or min(th, h) < 0.25:          # 가느다란 것은 모양으로 가릴 수 없다
+            continue
+        rw, rh = w / tw, h / th
+        s = (rw * rh) ** 0.5
+        if not (0.42 <= s <= 1.35) or not (0.68 <= rw / rh <= 1.47):
+            continue
+        c = float(np.corrcoef(n.ravel(), t.ravel())[0, 1])
+        # 숫자(박자표)와 잇단 숫자는 모양이 비슷해 크기로 가린다
+        if k.startswith("ts") and not 0.8 <= s <= 1.25:
+            continue
+        best.append((c - 0.08 * abs(np.log(s)), c, k, s))
+    best.sort(reverse=True)
+    if best:
+        k = best[0][2].rstrip("~")
+        rival = next((q[1] for q in best[1:] if q[2].rstrip("~") != k and q[2][:4] != k[:4]), 0.0)
+        if best[0][1] >= (0.62 if k.startswith("flag") else 0.74) and best[0][1] - rival >= 0.08:
+            return k, best[0][1], best[0][3]
+    big = sorted(((c, k, s) for _p, c, k, s in best if k.startswith("ts") and 0.85 <= s <= 1.15), reverse=True)      # 박자표 숫자는 글꼴마다 멋이 달라 숫자끼리만 겨룬다
+    if big and big[0][0] >= 0.62 and big[0][0] - (big[1][0] if len(big) > 1 else 0.0) >= 0.08 and all(
+            c < big[0][0] + 0.06 or k[-1] == big[0][1][-1] for _p, c, k, s in best):
+        return big[0][1], big[0][0], big[0][2]
+    if 0.2 <= h <= 0.75 and 0.2 <= w <= 0.75 and 0.8 <= w / h <= 1.25 and (a > 127).mean() > 0.68:
+        return "dot", 1.0, h / 0.4
+    # 아르페지오 물결 한 토막: 가늘고 긴, 가운데가 좌우로 한 번 이상 오가는 획
+    if 2.0 <= h <= 3.6 and 0.35 <= w <= 0.95 and h / w >= 2.8:
+        b = a > 127
+        r = b.sum(1) > 0
+        mid = (b * np.arange(b.shape[1])).sum(1)[r] / b.sum(1)[r]
+        d = np.sign(mid - mid.mean())
+        if np.ptp(mid) > 0.25 * il * w and (np.diff(d[d != 0]) != 0).sum() >= 2 and b.sum(1).max() <= 0.95 * b.shape[1]:
+            return "wiggle", 1.0, 1.0
+    # 세뇨: 글꼴마다 S의 기울기가 다르지만, 큰 획 하나와 그 양옆 가운데 높이에 떨어진 둥근 점 둘인 것은 같다
+    if 1.9 <= h <= 4.0 and 1.3 <= w <= 3.2:
+        k, _l, st, _c = cv2.connectedComponentsWithStats((a > 127).astype(np.uint8), connectivity=8)
+        q = sorted((tuple(int(v) for v in s) for s in st[1:] if s[4] > 0.01 * il * il), key=lambda s: s[4])
+        if len(q) == 3 and q[2][3] >= 0.9 * a.shape[0] and all(0.2 * il < v < 0.75 * il for s in q[:2] for v in s[2:4]) \
+                and all(s[4] > 0.65 * s[2] * s[3] for s in q[:2]) and abs(q[0][1] - q[1][1]) < 0.35 * a.shape[0] \
+                and min(q[0][0], q[1][0]) < 0.2 * a.shape[1] and max(q[0][0] + q[0][2], q[1][0] + q[1][2]) > 0.8 * a.shape[1]:
+            return "segno", 1.0, h / 3.0
+    # 온쉼표·2분쉼표: 꽉 찬 네모
+    if 0.9 <= w <= 2.2 and 0.35 <= h <= 0.8 and (a > 127).mean() > 0.93:
+        return "rest1", 1.0, w / 1.13
+    return None
+
+
+def _family(name):
+    name = re.sub(r"^[A-Z]{6}\+", "", name or "")
+    return re.sub(r"o\d+I?S\d+$", "", name)
+
+
+def read_page(pdf_path, page_index, dpi, x0, y0, il, gray=None):
+    """[{key, x0, y0, x1, y1, ox, oy, size}] — 인식 좌표(그림 화소). 음악 글꼴이 없으면 빈 목록.
+    ox, oy는 글자 기준점. gray(쪽 그림)를 주면 그 자리에 정말 그 잉크가 있는지 확인한다."""
+    with _LOCK:
+        return _read_page(pdf_path, page_index, dpi, x0, y0, il, gray)
+
+
+def _read_page(pdf_path, page_index, dpi, cx, cy, il, gray):
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as R
+    S = dpi / 72.0
+    doc = pdfium.PdfDocument(pdf_path)
+    pg = doc[page_index]
+    tp = pg.get_textpage()
+    H = pg.get_size()[1]
+    occ, uniq, first = [], {}, {}
+    buf, fl = ctypes.create_string_buffer(256), ctypes.c_int()
+    x_, y_, m_ = ctypes.c_double(), ctypes.c_double(), R.FS_MATRIX()
+    for j in range(tp.count_chars()):
+        u = R.FPDFText_GetUnicode(tp, j)
+        if u <= 32 or 0xAC00 <= u <= 0xD7A3 or 0x4E00 <= u <= 0x9FFF:
+            continue
+        o = R.FPDFText_GetTextObject(tp, j)
+        f = R.FPDFTextObj_GetFont(o) if o else None
+        if not f or not R.FPDFText_GetMatrix(tp, j, ctypes.byref(m_)):
+            continue
+        fs = R.FPDFText_GetFontSize(tp, j)
+        k = (ctypes.addressof(f.contents), u, round(m_.a * fs, 2), round(m_.b * fs, 2), round(m_.c * fs, 2), round(m_.d * fs, 2))
+        R.FPDFText_GetCharOrigin(tp, j, ctypes.byref(x_), ctypes.byref(y_))
+        if k not in uniq:
+            R.FPDFText_GetFontInfo(tp, j, buf, 256, ctypes.byref(fl))
+            uniq[k] = (f, u, (m_.a, m_.b, m_.c, m_.d), fs, buf.value.decode("latin1", "replace"))
+            first[k] = (x_.value * S - cx, (H - y_.value) * S - cy)
+        occ.append((k, x_.value * S - cx, (H - y_.value) * S - cy))
+    if not occ or len(uniq) > 1500:
+        return []
+    shape, UNKNOWN[:] = {}, []
+    for k, (f, u, mt, fs, name) in uniq.items():
+        a = None
+        for how in (0, 1):                                  # 유니코드로 안 되는 글꼴은 글자 번호로
+            b = _draw_one(R, doc, f, u, mt, fs, S, il, how)
+            if b is None:
+                continue
+            v = None if gray is None else _on_page(gray, b[0], first[k][0] + b[1], first[k][1] + b[2])
+            if gray is None or v is None or v >= 0.8:
+                a = b
+                break
+        if a is None:
+            continue
+        c = classify(a[0], il)
+        if not c:
+            UNKNOWN.append((name, u, a[0], sum(1 for q in occ if q[0] == k)))
+        else:
+            shape[k] = (c, a, _family(name))
+    ck = {}
+    for (c, _a, fam) in shape.values():
+        if c[0] in _CORE and c[1] >= 0.86:
+            ck.setdefault(fam, set()).add(c[0])
+    # 머리·음자리표·쉼표가 두 가지는 있어야 음악 글꼴이다('o'가 온음표로 보이는 보통 글꼴을 거른다)
+    core = {fam for fam, v in ck.items() if len(v) >= 2 and "head" in v or len(v) >= 3}
+    ok = {}
+    out = []
+    for k, x, y in occ:
+        if k not in shape or shape[k][2] not in core:
+            continue
+        (key, sc, size), (img, dx, dy), _fam = shape[k]
+        X, Y = x + dx, y + dy
+        h, w = img.shape
+        if gray is not None:                                # 쪽 그림과 맞는가(다른 글자로 바뀌어 그려진 글꼴을 거른다)
+            if ok.get(k) is None or ok[k][1] < 3:
+                v = _on_page(gray, img, X, Y)
+                if v is not None:
+                    q = ok.get(k) or (0.0, 0)
+                    ok[k] = (max(q[0], v), q[1] + 1)
+        out.append((k, {"k": k if key in ("clefF", "segno") or key.startswith("flag") else None, "key": key, "x0": X, "y0": Y, "x1": X + w, "y1": Y + h, "ox": x, "oy": y, "size": size, "score": sc}))
+    if gray is not None:
+        out = [(k, g) for k, g in out if k in ok and ok[k][0] >= 0.88]
+    for k, g in out:                                        # 낮은음자리표와 음표 꼬리는 글꼴마다 달라 윤곽째 옮긴다
+        if g.pop("k", None) is not None:
+            a = cv2.copyMakeBorder((shape[k][1][0] > 127).astype(np.uint8), 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+            g["poly"] = [[(float(p[0][0] - 1), float(p[0][1] - 1)) for p in cv2.approxPolyDP(c, 0.5, True)]
+                         for c in cv2.findContours(a, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0] if cv2.contourArea(c) > 4]
+    return [g for _k, g in out]
+
+
+def _on_page(gray, img, X, Y):
+    h, w = img.shape
+    xi, yi = int(round(X)), int(round(Y))
+    if xi < 1 or yi < 1 or yi + h + 1 > gray.shape[0] or xi + w + 1 > gray.shape[1]:
+        return None
+    m = img > 160
+    if not m.any():
+        return None
+    return max(float((gray[yi + d:yi + d + h, xi + e:xi + e + w][m] < 170).mean()) for d in (-1, 0, 1) for e in (-1, 0, 1))
+
+
+def _draw_one(R, doc, f, u, mt, fs, S, il, how=0):
+    """글자 하나를 빈 쪽에 그려 (어두움 그림, 기준점에서 왼쪽 끝, 위쪽 끝) — 화소."""
+    n = len(doc)
+    W = 16.0 * il / S                                       # 오선 16칸 크기의 빈 쪽
+    pg = R.FPDFPage_New(doc, n, W, W)
+    try:
+        t = R.FPDFPageObj_CreateTextObj(doc, f, fs)
+        if not t:
+            return None
+        if how == 0:
+            s = ctypes.create_string_buffer((chr(u) + "\0").encode("utf-16-le"))
+            R.FPDFText_SetText(t, ctypes.cast(s, ctypes.POINTER(ctypes.c_ushort)))
+        else:
+            R.FPDFText_SetCharcodes(t, (ctypes.c_uint * 1)(u), 1)
+        R.FPDFPageObj_Transform(t, mt[0], mt[1], mt[2], mt[3], W / 2, W / 2)
+        R.FPDFPage_InsertObject(pg, t)
+        R.FPDFPage_GenerateContent(pg)
+        px = int(round(W * S))
+        bm = R.FPDFBitmap_Create(px, px, 0)
+        R.FPDFBitmap_FillRect(bm, 0, 0, px, px, 0xFFFFFFFF)
+        R.FPDF_RenderPageBitmap(bm, pg, 0, 0, px, px, 0, 0)
+        st = R.FPDFBitmap_GetStride(bm)
+        a = 255 - np.ctypeslib.as_array(ctypes.cast(R.FPDFBitmap_GetBuffer(bm), ctypes.POINTER(ctypes.c_ubyte)), (px, st)).reshape(px, -1, 4)[:, :, 1].copy()
+        R.FPDFBitmap_Destroy(bm)
+    finally:
+        R.FPDF_ClosePage(pg)
+        R.FPDFPage_Delete(doc, n)
+    yy, xx = np.nonzero(a > 100)
+    if not len(yy) or yy.min() == 0 or xx.min() == 0 or yy.max() >= px - 1 or xx.max() >= px - 1:
+        return None
+    return a[yy.min():yy.max() + 1, xx.min():xx.max() + 1], xx.min() - px / 2.0, yy.min() - px / 2.0
+
+
+def time_signatures(glyphs, staves):
+    """음악 글꼴의 큰 숫자가 오선 위 칸(가운데 1칸째 줄)과 아래 칸(3칸째 줄)에 나란히 선 것 — extract_time_signatures와 같은 꼴.
+    staves: [[다섯 줄 y]…]. (기둥 토막·머리의 글자 번호가 '숫자'인 글꼴을 박자표로 읽던 것을 대신한다 — 아시나요: 마디마다 3/2·2/2)"""
+    out = []
+    ds = [g for g in glyphs if g["key"].startswith("ts")]
+    for ys in staves:
+        il = (ys[4] - ys[0]) / 4.0
+        rows = []
+        for yc in (ys[1], ys[3]):
+            r = sorted((g for g in ds if abs((g["y0"] + g["y1"]) / 2.0 - yc) < 0.45 * il), key=lambda g: g["x0"])
+            nums = []
+            for g in r:
+                if nums and g["x0"] - nums[-1][-1]["x1"] < 0.45 * il:
+                    nums[-1].append(g)
+                else:
+                    nums.append([g])
+            rows.append(nums)
+        for a in rows[0]:
+            for b in rows[1]:
+                ca, cb = (a[0]["x0"] + a[-1]["x1"]) / 2.0, (b[0]["x0"] + b[-1]["x1"]) / 2.0
+                if abs(ca - cb) < 0.8 * il:
+                    n, d = int("".join(g["key"][2] for g in a)), int("".join(g["key"][2] for g in b))
+                    if d in (1, 2, 4, 8, 16) and 1 <= n <= 24:
+                        out.append({"beats": n, "beat_type": d, "x0": min(a[0]["x0"], b[0]["x0"]), "x1": max(a[-1]["x1"], b[-1]["x1"]),
+                                    "y0": a[0]["y0"], "y1": b[0]["y1"]})
+    return out
+
+
+_REF, _FONTS = {}, []
+
+
+def _ref_shapes(ch):
+    """보통 글꼴들로 그린 이 글자의 모양들."""
+    if ch not in _REF:
+        from PIL import Image, ImageDraw, ImageFont
+        if not _FONTS:
+            import os
+            import matplotlib
+            d = os.path.join(os.path.dirname(matplotlib.__file__), "mpl-data", "fonts", "ttf")
+            for n in ("DejaVuSans", "DejaVuSans-Bold", "DejaVuSerif", "DejaVuSerif-Bold", "DejaVuSans-Oblique", "DejaVuSerif-Italic", "STIXGeneral", "STIXGeneralItalic"):
+                try:
+                    _FONTS.append(ImageFont.truetype(os.path.join(d, n + ".ttf"), 80))
+                except Exception:
+                    pass
+        r = []
+        for f in _FONTS:
+            im = Image.new("L", (240, 200), 0)
+            ImageDraw.Draw(im).text((60, 40), ch, font=f, fill=255)
+            a = np.array(im)
+            y, x = np.nonzero(a > 100)
+            if len(y):
+                a = a[y.min():y.max() + 1, x.min():x.max() + 1]
+                r.append((_norm(a), a.shape[1] / a.shape[0]))
+        _REF[ch] = r
+    return _REF[ch]
+
+
+def looks_like(a, ch):
+    """따로 그린 모양 a가 글자 ch로 보이는 정도(0~1). 견줄 글꼴이 없으면 None."""
+    n, asp = _norm(a), a.shape[1] / a.shape[0]
+    v = [float(np.corrcoef(n.ravel(), t.ravel())[0, 1]) - 0.5 * max(0.0, abs(np.log(asp / q)) - 0.35) for t, q in _ref_shapes(ch)]
+    return max(v) if v else None
+
+
+def distrusted_fonts(pdf_path, page_index):
+    """글자 번호와 모양이 다른 글꼴 이름들(쪽마다 한 번만 잰다)."""
+    k = (str(pdf_path), page_index)
+    if k not in _CACHE:
+        if len(_CACHE) > 64:
+            _CACHE.clear()
+        try:
+            _CACHE[k] = {n for n, v in text_trust(pdf_path, page_index).items() if not v[0]}
+        except Exception:
+            _CACHE[k] = set()
+    return _CACHE[k]
+
+
+def text_trust(pdf_path, page_index):
+    """[v11.00] {글꼴 이름: (믿을까?, 견준 글자 수, 가운데값)} — 글자 번호와 실제 모양이 다른 글꼴(기호 글꼴, 번호를 다시 매긴 글꼴)을 가린다.
+    그런 글꼴의 글자를 제목·코드·가사로 옮기면 악보 위에 커다란 'œ'나 'B Cm/BM'이 찍힌다(네버앤딩스토리·아름다운 이별)."""
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as R
+    with _LOCK:
+        doc = pdfium.PdfDocument(pdf_path)
+        tp = doc[page_index].get_textpage()
+        buf, fl, m_ = ctypes.create_string_buffer(256), ctypes.c_int(), R.FS_MATRIX()
+        seen, val = set(), {}
+        for j in range(tp.count_chars()):
+            u = R.FPDFText_GetUnicode(tp, j)
+            if not (48 <= u <= 57 or 65 <= u <= 90 or 97 <= u <= 122 or u in (35, 37, 38, 0x153, 0x152)):
+                continue
+            o = R.FPDFText_GetTextObject(tp, j)
+            f = R.FPDFTextObj_GetFont(o) if o else None
+            if not f:
+                continue
+            k = (ctypes.addressof(f.contents), u)
+            if k in seen:
+                continue
+            seen.add(k)
+            R.FPDFText_GetFontInfo(tp, j, buf, 256, ctypes.byref(fl))
+            name = buf.value.decode("latin1", "replace")
+            if len(val.get(name, ())) >= 24 or not R.FPDFText_GetMatrix(tp, j, ctypes.byref(m_)):
+                continue
+            fs = R.FPDFText_GetFontSize(tp, j)
+            h = abs(m_.d * fs) or abs(m_.b * fs)
+            if h < 0.5:
+                continue
+            S = 60.0 / h                                     # 글자 크기에 상관없이 같은 크기로
+            a = _draw_one(R, doc, f, u, (m_.a, m_.b, m_.c, m_.d), fs, S, 24.0)
+            if a is None or a[0].shape[0] < 6 or a[0].shape[1] < 2:
+                continue
+            v = looks_like(a[0], chr(u))
+            if v is not None:
+                val.setdefault(name, []).append(v)
+        return {n: (float(np.median(v)) >= (0.45 if len(v) >= 3 else 0.25), len(v), round(float(np.median(v)), 2)) for n, v in val.items()}
+
+
+def from_pdf(meta, staves):
+    """한 쪽의 음악 글꼴 기호들. meta = {pdf, page, dpi, x0, y0}(attach_pdf_text와 같음), staves = 오선 줄 y들(다섯씩)."""
+    import pypdfium2 as pdfium
+    if len(staves) < 5:
+        return []
+    il = float(np.median([(staves[i + 4] - staves[i]) / 4.0 for i in range(0, len(staves) - 4, 5)]))
+    g = np.array(pdfium.PdfDocument(meta["pdf"])[meta["page"]].render(scale=meta["dpi"] / 72.0).to_pil().convert("L"))
+    g = g[int(meta["y0"]):, int(meta["x0"]):]
+    return read_page(meta["pdf"], meta["page"], meta["dpi"], meta["x0"], meta["y0"], il, g)
+
+
+_LETTER = {"tup3": "s", "fermata": "y", "segno": "x", "coda": "w"}
+
+
+def as_letters(glyphs):
+    """예전 소비자(marks_from_pdf·signs_from_pdf)가 쓰는 꼴 [(글자, x0, y0, x1, y1)]."""
+    return [(_LETTER[g["key"]], g["x0"], g["y0"], g["x1"], g["y1"]) for g in glyphs if g["key"] in _LETTER]

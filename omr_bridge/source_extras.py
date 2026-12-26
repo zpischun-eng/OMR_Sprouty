@@ -255,6 +255,16 @@ def measure_volta_ends(score, gray, staff_groups):
                     x += 1
                 if last is not None and (best is None or last > best[0]):
                     best = (last, r)
+            if best and best[0] - b1[1] > 1.6 * il:           # [v11.00] 선이 다음 마디들까지 이어진다(보고싶다 35마디·네버앤딩 27마디)
+                k = j
+                while k + 1 < len(ms) and ms[k + 1].system == m.system and not ms[k + 1].ending and ms[k].end_barline != "repeat_end" \
+                        and getattr(ms[k + 1], "_src_bounds", None) and best[0] > ms[k + 1]._src_bounds[0] + 1.6 * il:
+                    k += 1
+                bk = ms[k]._src_bounds
+                if k > j and bk[1] < 1e8 and abs(best[0] - bk[1]) <= 1.6 * il:
+                    for q in ms[j + 1:k + 1]:
+                        q.ending = num
+                    j, b1 = k, bk
             if best and abs(best[0] - b1[1]) <= 1.6 * il:
                 x, r = best
                 col = ink[r + int(0.3 * il):r + int(1.2 * il), max(0, x - int(0.25 * il)):x + 2]
@@ -727,6 +737,8 @@ def _bracket_slope(gray, cx, cy, xa, xb, il):
             x, y, w, h, ar = (int(v) for v in st[j])
             if w < 1.2 * il or w < 0.5 * (b - a) or ar > 0.25 * il * w:
                 continue
+            if w >= 0.97 * (b - a) and h <= 0.2 * il:          # [v11.00] 창을 가로지르는 오선 줄(아름다운 이별: 오선에 걸친 비스듬한 괄호)
+                continue
             c = lab[y:y + h, x:x + w] == j
             cnt = c.sum(axis=0)
             q = slice(int(0.05 * w), int(0.85 * w)) if a > cx else slice(int(0.15 * w), int(0.95 * w))    # 바깥 끝의 꺾인 다리는 뺀다
@@ -745,14 +757,20 @@ def _bracket_slope(gray, cx, cy, xa, xb, il):
 def signs_from_pdf(glyphs, staff_groups, signs):
     """[v9.71] 악보 글꼴 글자의 세뇨·코다 — 바로 위 빠르기말과 붙어 그림에서 놓친 것(성가 497번 1마디)."""
     out = list(signs or [])
+    # [v11.00] 겹세뇨·겹코다: 글자로 찍힌 것은 하나하나가 제자리다 — 그림에서 뭉쳐 읽은 것은 버린다(아시나요 1마디·습관 10마디)
+    mine = [((x0 + x1) / 2.0, (y0 + y1) / 2.0) for ch, x0, y0, x1, y1 in glyphs or [] if ch in ("x", "w")]
+    if mine:
+        ils = [(g[0][4] - g[0][0]) / 4.0 for g in staff_groups.values() if g]
+        il_ = sum(ils) / max(1, len(ils))
+        out = [s for s in out if not any(abs(s["x"] - a) < 2.6 * il_ and abs(s["y"] - b) < 2.6 * il_ for a, b in mine)]
     for ch, x0, y0, x1, y1 in glyphs or []:
         if ch not in ("x", "w"):
             continue
         cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
         st = _staff_at(staff_groups, cy, 8.0, 0.0)
-        if st is None or any(abs(s["x"] - cx) < 2 * st[3] and abs(s["y"] - cy) < 2 * st[3] for s in out):
+        if st is None or any(abs(s["x"] - cx) < 0.5 * st[3] and abs(s["y"] - cy) < 0.5 * st[3] for s in out):
             continue
-        out.append({"kind": "segno" if ch == "x" else "coda", "x": cx, "y": cy, "h": float(y1 - y0), "line": st[0], "score": 1.0})
+        out.append({"kind": "segno" if ch == "x" else "coda", "x": cx, "y": cy, "h": float(y1 - y0), "line": st[0], "score": 1.0, "exact": True})
     return out
 
 

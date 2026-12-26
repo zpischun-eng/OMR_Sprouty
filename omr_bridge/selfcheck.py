@@ -971,6 +971,14 @@ def fix_hidden(pm, bgr):
     return sorted(set(out))
 
 
+def _local_gain(old, new, no):
+    """[v11.00] 이 마디의 차이가 준 만큼에서, 다른 마디에 새로 생긴 차이만 뺀 값. 글자로 보고 덮어 두었던 곳이 다시 드러나
+    이미 있던 다른 마디의 차이가 커 보이는 것은 세지 않는다(아시나요 21마디)."""
+    hit = lambda q: any(q["x"] < p["x"] + p["w"] and p["x"] < q["x"] + q["w"] and q["y"] < p["y"] + p["h"] and p["y"] < q["y"] + q["h"] for p in old)
+    a = _weight([q for q in old if q["measure"] == no]) - _weight([q for q in new if q["measure"] == no])
+    return a - _weight([q for q in new if q["measure"] != no and not hit(q)])
+
+
 def fix_measures(pm, bgr, gray, blobs):
     """[v10.05] 음표가 남거나 어긋난 마디를 원본에서 처음부터 다시 읽는다(rebuild). 다시 그려 차이가 뚜렷이 줄 때만. 반환: 마디들."""
     from omr_bridge import rebuild as rb
@@ -1013,7 +1021,11 @@ def fix_measures(pm, bgr, gray, blobs):
         if ok:
             nb, _m, _i = page.look()
             b1 = bad()
-            gain = _weight(blobs) - _weight(nb)
+            gain = max(_weight(blobs) - _weight(nb), _local_gain(blobs, nb, no))
+            if gain >= 3.0 * il * il and b1 - bad0 <= {no}:      # [v11.00] 빠진 음을 많이 되찾았다 — 다른 보표가 아직 덜 채워져 박자 표시가 바뀐 것은 뒤에서 본다
+                blobs, bad0 = nb, b1
+                out.append(no)
+                continue
             if len(b1) <= len(bad0) and (gain >= 0.3 * il * il or (gain >= 0 and len(b1) < len(bad0))):
                 blobs, bad0 = nb, b1
                 out.append(no)
