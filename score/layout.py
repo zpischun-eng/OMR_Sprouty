@@ -398,12 +398,13 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
             _nx = next((m_ for m_ in score.measures if m_.number == _last.number + 1), None)
             if _nx is not None and getattr(_nx, "first_in_system", True):
                 _kx = x_right + space * 0.9
+                _kd = (((getattr(score, "header_x", None) or {}).get(sid) or {}).get(1) or {}).get("tail_key_dx")    # [v10.02] 예고 조표의 원본 자리
                 _ka = getattr(score, "key_at", None)       # [v6.75] key_at은 아래에서 정해진다 — 여기서 따로 얻는다
                 _pf = _ka(_last.number) if _ka else score.fifths
                 _drew = False
                 if getattr(_nx, "key_change", None) is not None and _nx.key_change != _pf:
                     _tk = (((getattr(score, "header_x", None) or {}).get(sid) or {}).get(1) or {}).get("tail_key_xs")    # [v9.73]
-                    layout.key_marks.append({"x": _kx, "sid": sid, "fifths": _nx.key_change, "prev": _pf,
+                    layout.key_marks.append({"x": _kx + (_kd or 0.0) * sx, "sid": sid, "fifths": _nx.key_change, "prev": _pf,
                                              "xs": [q * sx for q in _tk] if _tk else None})
                     _n_cancel = abs(_pf) if (_pf and (_nx.key_change == 0 or (_pf > 0) != (_nx.key_change > 0)
                                                     or abs(_nx.key_change) < abs(_pf))) else 0

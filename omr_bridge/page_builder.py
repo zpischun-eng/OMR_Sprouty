@@ -461,6 +461,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                                                            and _mg.staff_gap[0] < (b_["box"][0] + b_["box"][2]) / 2.0 < _mg._src_bounds[0])]
             from omr_bridge import grace_ink as _gin0
             _gin0.sync(score, ik._gray(img, up), groups, blobs)                # 빔 꾸밈음을 음표로 읽은 것은 빠진 음을 채우기 전에 지운다
+            from omr_bridge import finetune as _ft4
+            _ft4.trim_flagged_quarters(score, ik._gray(img, up), groups)
             _nwn = _wn.fix(score, ik._gray(img, up), groups, ctx.get("barlines"))         # [v10.02]
             if _nwn:
                 notes.append("빠진 온음표(화음)를 원본에서 찾아 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _nwn))

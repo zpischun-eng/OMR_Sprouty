@@ -693,8 +693,15 @@ def _fix_time(score, blob, a, b, il, sx, sy, staff_groups, u):
     for m in score.measures:                                # 자리를 잰 적이 없는 것: 지금 그려진 자리에서 출발한다
         if m.number == blob["measure"] and getattr(m, "time_sig_change", None) and getattr(m, "ts_src_x", None) is None:
             spots.append((drawn / sx, lambda v, m=m: u.set(m, ts_src_x=v)))
-    if blob["measure"] is None:
+    def past_end(sid):
+        """그 줄의 마지막 마디선보다 오른쪽인가(줄 끝 예고 자리)"""
+        b_ = [getattr(m, "_src_bounds", None) for m in score.measures if m.system == sid]
+        b_ = [q[1] for q in b_ if q and q[1] < 1e8]
+        return bool(b_) and cx > max(b_) * sx
+    if blob["measure"] is None or any(past_end(sid) for sid in (staff_groups or {})):
         for sid, grp in (staff_groups or {}).items():
+            if blob["measure"] is not None and not past_end(sid):
+                continue
             last = max((m.number for m in score.measures if m.system == sid), default=None)
             nxt = next((m for m in score.measures if last is not None and m.number == last + 1), None)
             cy = (blob["y"] + blob["h"] / 2.0) / sy
@@ -718,6 +725,32 @@ def _fix_time(score, blob, a, b, il, sx, sy, staff_groups, u):
         dx = _shift(o, r, int(1.2 * il))
         if dx:
             put(float(x + dx / sx))
+            return True
+    return False
+
+
+def _fix_tail_key(score, blob, a, b, il, sx, sy, staff_groups, u):
+    """[v10.02] 줄 끝 예고 조표가 조금 어긋난 것(너에게 16마디 뒤 ♮·♭♭) → 가로로 통째로 맞춘다."""
+    cy = (blob["y"] + blob["h"] / 2.0) / sy
+    for sid, grp in (staff_groups or {}).items():
+        ys = grp[0]
+        last = max((m.number for m in score.measures if m.system == sid), default=None)
+        nxt = next((m for m in score.measures if last is not None and m.number == last + 1), None)
+        lm = next((m for m in score.measures if m.number == last), None)
+        bd = getattr(lm, "_src_bounds", None) if lm is not None else None
+        h = getattr(score, "header_x", None) or {}
+        if nxt is None or getattr(nxt, "key_change", None) is None or not bd or bd[1] > 1e8 or not ys[0] - 2 * il / sy <= cy <= ys[4] + 2 * il / sy \
+                or blob["x"] < bd[1] * sx or ((h.get(sid) or {}).get(1) or {}).get("tail_key_dx") is not None:
+            continue
+        x0, x1 = int(bd[1] * sx + 0.9 * il), a.shape[1]
+        y0, y1 = int(max(0, ys[0] * sy - 2 * il)), int(ys[4] * sy + 1.5 * il)
+        k = np.ones((1, max(5, int(2.2 * il))), np.uint8)
+        o, r = (cv2.subtract(q, cv2.morphologyEx(q, cv2.MORPH_OPEN, k)) > 0 for q in (a[y0:y1, x0:x1].astype(np.uint8), b[y0:y1, x0:x1].astype(np.uint8)))
+        dx = _shift(o, r, int(1.2 * il))
+        if dx:
+            n = {p: {q: dict(v or {}) for q, v in t.items()} for p, t in h.items()}
+            n.setdefault(sid, {}).setdefault(1, {})["tail_key_dx"] = float(dx / sx)
+            u.set(score, header_x=n)
             return True
     return False
 
@@ -776,6 +809,7 @@ def fix_marks(pm, bgr, blobs):
                        (lambda u: _fix_dot(score, q, miss, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] and q["w"] < 1.4 * il else None,
                        (lambda u: _fix_mark(score, q, a, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] else None,
                        (lambda u: _fix_time(score, q, a, b, il, sx, sy, pm.staff_groups, u)) if q["miss"] and q["extra"] and q["h"] > 1.2 * il else None,
+                       (lambda u: _fix_tail_key(score, q, a, b, il, sx, sy, pm.staff_groups, u)) if q["miss"] and q["extra"] else None,
                        (lambda u: _fix_rest(score, q, a, il, sx, sy, u)) if q["extra"] > 2 * q["miss"] and q["h"] > 1.0 * il else None,
                        (lambda u: _fix_tuplet(score, q, a, miss, il, sx, sy, u))
                        if q["h"] < 2.6 * il and q["w"] < 3.2 * il else None):

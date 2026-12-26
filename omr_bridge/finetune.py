@@ -603,3 +603,32 @@ def fill_triplet(score, blobs, gray, staff_groups):
         m.elements.sort(key=lambda e: (e.src_x or 0))
         out.append(m.number)
     return out
+
+
+def trim_flagged_quarters(score, gray, staff_groups):
+    """[v10.02] 꼬리를 못 읽어 4분음표로 적힌 8분·16분음표(너에게 25마디: 16분 셋을 4분 셋으로 읽어 마디가 넘치니 뒤의 네 음을 버렸다) —
+    넘치거나 꽉 찬 마디에서 원본에 꼬리가 또렷한 4분음표를 꼬리 수대로 줄인다. 반환: 마디 번호들."""
+    from .ink_check import _flag_strokes, _beam_at_stem
+    from score import editing as ed
+    out = []
+    v = ed.validate(score)
+    for m in score.measures:
+        st = v.get(m.number)
+        grp = (staff_groups or {}).get(m.system) or []
+        if not st or st[0] != "over":
+            continue
+        ch = []
+        for e in m.elements:
+            if e.kind != "note" or e.is_grace or e.duration_base != 4 or e.dotted or e.in_triplet or not getattr(e, "src_stem", None) or not e.src_bbox \
+                    or e.beam_group not in (-1, None) or e.staff_no - 1 >= len(grp) or e.chord_group not in (-1, None):
+                continue
+            il = _il(grp[e.staff_no - 1])
+            k = _flag_strokes(gray, e, il) or 0
+            if 1 <= k <= 2 and not _beam_at_stem(gray, e, il):
+                ch.append((e, 4 * 2 ** k))
+        if len(ch) < 2:                                       # 한 음뿐이면 다른 단계가 맡는다
+            continue
+        for e, b in ch:
+            e.duration_base = b
+        out.append(m.number)
+    return out
