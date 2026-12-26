@@ -565,7 +565,12 @@ def measure_gugak_time_x(score, gray, staff_groups):
             continue
         reg = (gray[int(ys[0]):int(ys[2]), x0:x1] < 140).astype(np.uint8)
         core = cv2.morphologyEx(reg, cv2.MORPH_OPEN, np.ones((max(2, int(0.17 * il)),) * 2, np.uint8))
+        if core.shape[1] and core.any(axis=0).mean() > 0.9:      # [v10.03] 굵은 오선 줄이 통째로 남으면 세로로 더 긴 잉크만
+            core = cv2.morphologyEx(reg, cv2.MORPH_OPEN, np.ones((int(0.17 * il) + 3, max(2, int(0.17 * il))), np.uint8))
         cols = np.nonzero(core.any(axis=0))[0]
+        g_ = np.nonzero(np.diff(cols) > 0.8 * il)[0]            # [v10.03] 뒤에 아직 못 읽은 꾸밈음이 있으면 숫자 덩어리까지만(경복궁타령)
+        if len(g_) and cols[g_[0]] - cols[0] >= 0.5 * il:
+            cols = cols[:g_[0] + 1]
         if len(cols) and 0.5 * il <= cols[-1] - cols[0] <= 3.2 * il:
             d["time"] = float(x0 + (cols[0] + cols[-1]) / 2.0)
             n += 1

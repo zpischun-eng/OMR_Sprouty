@@ -589,6 +589,85 @@ def _fix_hook(score, blob, miss, il, sx, sy, u):
     return False
 
 
+def _fix_flag(score, blob, a, il, sx, sy, u):
+    """[v10.03] 원본에 꼬리가 있는데 4분(8분)으로 읽은 음(어이얼어자리 7마디) → 꼬리 수대로."""
+    from .ink_check import _flag_strokes
+    g = np.where(a > 0, 0, 255).astype(np.uint8)
+    cx, cy = blob["x"] + blob["w"] / 2.0, blob["y"] + blob["h"] / 2.0
+    if abs(sx - 1) > 1e-6 or abs(sy - 1) > 1e-6:
+        return False
+    for m in score.measures:
+        for e in m.elements:
+            st = getattr(e, "src_stem", None)
+            if e.kind != "note" or e.is_grace or e.duration_base not in (4, 8) or e.beam_group not in (-1, None) or not st or not e.src_bbox:
+                continue
+            up = e.src_bbox[1] + e.src_bbox[3] / 2.0 > (st[1] + st[2]) / 2.0
+            tip = st[1] if up else st[2]
+            if not (-0.2 * il < cx - st[0] < 1.5 * il and -0.4 * il < (cy - tip) * (1 if up else -1) < 2.6 * il):
+                continue
+            k = _flag_strokes(g, e, il) or 0
+            b = 4 * 2 ** k
+            if not 1 <= k <= 2 or b <= e.duration_base:
+                continue
+            for q in [q for q in m.elements if q is e or (e.chord_group not in (-1, None) and q.chord_group == e.chord_group and q.staff_no == e.staff_no)]:
+                u.set(q, duration_base=b, _orig=(q.step, q.octave, b, q.src_x))
+            return True
+    return False
+
+
+def _fix_pitch(score, blob, a, il, sx, sy, u, d):
+    """[v10.03] 머리가 원본보다 반 칸 위나 아래에 그려진 음(울게 하소서 26마디: 덧줄에 걸린 빈 머리 C4를 D4로) → 한 자리 옮겨 본다."""
+    if blob["w"] > 3.0 * il or blob["h"] > 3.0 * il:
+        return False
+    cx, cy = (blob["x"] + blob["w"] / 2.0) / sx, (blob["y"] + blob["h"] / 2.0) / sy
+    c = [(m, e) for m in score.measures for e in m.elements if e.kind == "note" and not e.is_grace and e.src_bbox and not e.accidental
+         and abs(e.src_bbox[0] + e.src_bbox[2] / 2.0 - cx) < 1.0 * il / sx and abs(e.src_bbox[1] + e.src_bbox[3] / 2.0 - cy) < 1.1 * il / sy]
+    if not c:
+        return False
+    m, e = min(c, key=lambda t: abs(t[1].src_bbox[1] + t[1].src_bbox[3] / 2.0 - cy))
+    stp = "CDEFGAB"
+    v = e.octave * 7 + stp.index(e.step) - d                  # d: 아래로 +1
+    x, y, w, h = e.src_bbox
+    if any(q is not e and q.kind == "note" and q.staff_no == e.staff_no and q.step == stp[v % 7] and q.octave == v // 7 and q.src_bbox
+           and abs(q.src_bbox[0] - x) < w for q in m.elements):
+        return False
+    u.set(e, step=stp[v % 7], octave=v // 7, src_bbox=(x, int(round(y + d * il / 2.0 / sy)), w, h))
+    u.set(e, alter=_alter_at(score, m, e), _orig=(e.step, e.octave, e.duration_base, e.src_x))
+    return True
+
+
+def _fix_ghost_arc(score, blob, il, sx, sy, u):
+    """[v10.03] 원본에 없는데 그린 선(농부가 8마디 꾸밈음 앞, 나의 태양 7마디 줄 머리) — 그 선을 지워 본다."""
+    r = (blob["x"] - 3, blob["y"] - 3, blob["x"] + blob["w"] + 3, blob["y"] + blob["h"] + 3)
+    where = {id(e): m for m in score.measures for e in m.elements}
+
+    def hits(c):
+        x, y = _curve_pts(tuple(v * (sx if i % 2 == 0 else sy) for i, v in enumerate(c)), 60)
+        return ((x > r[0]) & (x < r[2]) & (y > r[1]) & (y < r[3])).mean()
+    best = None
+    for q in score.arcs:
+        for k in ("src_curve", "src_curve_a", "src_curve_b"):
+            v = getattr(q, k, None)
+            z = hits(v) if v is not None else 0
+            if v is None and k != "src_curve":                # 잰 적 없는 반쪽: 줄 머리·줄 끝에 관례대로 그려진다
+                e = q.start if k.endswith("a") else q.stop
+                ms, me = where.get(id(q.start)), where.get(id(q.stop))
+                if ms is None or me is None or ms.system == me.system or not e.src_bbox or getattr(q, "no_half_" + k[-1], False):
+                    continue
+                hx, hy = (e.src_bbox[0] + e.src_bbox[2] / 2.0) * sx, (e.src_bbox[1] + e.src_bbox[3] / 2.0) * sy
+                z = 0.55 if abs(hy - (r[1] + r[3]) / 2.0) < 2.2 * il and (0 < hx - r[0] < 5 * il if k.endswith("b") else 0 < r[2] - hx) and r[2] - r[0] > 1.2 * il else 0
+            if z > 0.35 and (best is None or z > best[0]):
+                best = (z, q, k)
+    if best is None:
+        return False
+    _z, q, k = best
+    if k == "src_curve":
+        u.set(score, arcs=[a for a in score.arcs if a is not q])
+    else:
+        u.set(q, **{"no_half_" + k[-1]: True})
+    return True
+
+
 def _fix_tuplet(score, blob, a, miss, il, sx, sy, u):
     """원본에 없는 자리에 그린 잇단 숫자 → 원본의 3을 찾아 그 자리로, 어디에도 없으면 숨긴다."""
     from omr_bridge import brush
@@ -809,6 +888,10 @@ def fix_marks(pm, bgr, blobs):
                        (lambda u: _fix_dot(score, q, miss, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] and q["w"] < 1.4 * il else None,
                        (lambda u: _fix_mark(score, q, a, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] else None,
                        (lambda u: _fix_time(score, q, a, b, il, sx, sy, pm.staff_groups, u)) if q["miss"] and q["extra"] and q["h"] > 1.2 * il else None,
+                       (lambda u: _fix_flag(score, q, a, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] else None,
+                       (lambda u: _fix_pitch(score, q, a, il, sx, sy, u, 1)) if q["miss"] and q["extra"] else None,
+                       (lambda u: _fix_pitch(score, q, a, il, sx, sy, u, -1)) if q["miss"] and q["extra"] else None,
+                       (lambda u: _fix_ghost_arc(score, q, il, sx, sy, u)) if q["extra"] > 1.2 * q["miss"] and q["w"] > 0.8 * il else None,
                        (lambda u: _fix_tail_key(score, q, a, b, il, sx, sy, pm.staff_groups, u)) if q["miss"] and q["extra"] else None,
                        (lambda u: _fix_rest(score, q, a, il, sx, sy, u)) if q["extra"] > 2 * q["miss"] and q["h"] > 1.0 * il else None,
                        (lambda u: _fix_tuplet(score, q, a, miss, il, sx, sy, u))
@@ -884,4 +967,9 @@ def run(pm, bgr):
         got = fix_marks(pm, bgr, blobs)
         if got:
             out.append("원본과 겹쳐 보고 점·숫자·쉼표의 자리를 고쳤습니다: " + ", ".join(f"{q}마디" for q in got))
+    try:
+        from omr_bridge import finetune as _ft
+        _ft.voices_by_stem(pm.score)                          # [v10.03]
+    except Exception:
+        pass
     return out

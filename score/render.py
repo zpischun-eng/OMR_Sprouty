@@ -829,7 +829,7 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
         if src_ is not None:
             gg, (dx_, dy_, ab_) = src_
             _smufl_center(d, "\uE4C0" if ab_ else "\uE4C1", X(gg.x) + dx_ * F * getattr(layout, "src_sx", 1.0), Y(gg.y) + dy_ * F * getattr(layout, "src_sy", 1.0),
-                          ss * _sk(layout, _sys_of(layout, gg)))
+                          ss * _sk(layout, _sys_of(layout, gg)) * getattr(gg.element, "ferm_k", 1.0))
             continue
         sysL = _sys_of(layout, g)
         mem = [gg for gg in layout.glyphs if cg != -1 and gg.measure is g.measure
@@ -1265,7 +1265,7 @@ def _draw_mark(d, mk, X, Y, ss, F):
             d.polygon([(X(mk["x"] + px), Y(mk["y"] + py)) for px, py in pts], fill=(255, 255, 255) if hole else INK)
         return
     if kind == "bar_fermata":                           # [v9.44] 마디선 위의 늘임표
-        _smufl_center(d, "\uE4C1" if mk.get("text") == "below" else "\uE4C0", X(mk["x"]), Y(mk["y"]), ss)
+        _smufl_center(d, "\uE4C1" if mk.get("text") == "below" else "\uE4C0", X(mk["x"]), Y(mk["y"]), ss * (mk.get("k") or 1.0))
         return
     if kind == "src_rest":                              # [v9.70] 오선 밖의 다른 성부 온쉼표(그리기만)
         hw_, hh_ = mk["hw"] * F / 2.0, mk["h"] * F / 2.0

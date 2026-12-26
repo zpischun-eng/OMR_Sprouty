@@ -623,7 +623,7 @@ def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=
             sy_ = sorted(((v, k) for k, v in _syn_scores(gray[y0:y1, x0:x1] < 140).items()), reverse=True)
             sure = bool(sy_) and sy_[0][1] == q and sy_[0][0] >= 0.7 and (len(sy_) < 2 or sy_[0][0] - sy_[1][0] >= 0.04)
         if above and q and q[0] in "ABCDEFG" and _ch.is_chord_text(q) and cf >= 60 and y1 - y0 <= 2.3 * il \
-                and (len(q) > 1 or ((cf >= 80 or sure) and offs)) and (on_row(b) or (below_row(b) and (
+                and (len(q) > 1 or ((cf >= 80 or sure) and offs)) and (on_row(b, 2.2 if len(q) > 1 and cf >= 85 else 0.8) or (below_row(b) and (
                     _syn_ok(gray[y0:y1, x0:x1] < 140, q) if len(q) == 1 else cf >= 80))):      # 한 글자는 같은 쪽에 다른 코드가 있을 때만
             chords.append({"text": q, "kind": "text", "x0": float(x0), "x1": float(x1), "y": (y0 + y1) / 2.0,
                            "h": float(y1 - y0), "src": "ocr"})

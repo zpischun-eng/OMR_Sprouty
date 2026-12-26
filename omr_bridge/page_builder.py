@@ -462,7 +462,12 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             from omr_bridge import grace_ink as _gin0
             _gin0.sync(score, ik._gray(img, up), groups, blobs)                # 빔 꾸밈음을 음표로 읽은 것은 빠진 음을 채우기 전에 지운다
             from omr_bridge import finetune as _ft4
+            _ft4.fix_stem_barlines(score, ik._gray(img, up), groups, ctx.get("barlines"), blobs)       # [v10.03]
             _ft4.trim_flagged_quarters(score, ik._gray(img, up), groups)
+            _ft4.split_second_pair(score, ik._gray(img, up), groups)                       # [v10.03]
+            _nsc = _ft4.complete_stem_chords(score, ik._gray(img, up), groups)              # [v10.03]
+            if _nsc:
+                notes.append("한 기둥에 걸린 빠진 화음 머리를 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _nsc))
             _nwn = _wn.fix(score, ik._gray(img, up), groups, ctx.get("barlines"))         # [v10.02]
             if _nwn:
                 notes.append("빠진 온음표(화음)를 원본에서 찾아 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _nwn))
@@ -825,6 +830,10 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                 _nwv = ik.recover_wavy_glissandos(score, ik._gray(img, up), groups)
                 if _nwv:
                     notes.append(f"음 사이의 물결선 {_nwv}개를 물결 글리산도로 넣었습니다")
+                from omr_bridge import finetune as _ft6
+                _nsw = _ft6.short_wavy_glissandos(score, ik._gray(img, up), groups)    # [v10.03]
+                if _nsw:
+                    notes.append("이웃한 두 음 사이의 짧은 물결을 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _nsw))
         except Exception:
             import traceback
             traceback.print_exc()
@@ -1035,6 +1044,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         if _nst:
             notes.append("이어 읽은 붙임줄을 하나씩 나누었습니다: " + ", ".join(f"{q_}마디" for q_ in _nst))
         _sxf.mark_stemless(score, _gf, ctx.get("staff_groups") or {})                  # [v9.72]
+        from omr_bridge import finetune as _ft5
+        _ft5.drop_arc_waves(score, ctx.get("staff_groups") or {})                      # [v10.03]
         _nhw = _sxf.find_hooked_waves(score, _gf, ctx.get("staff_groups") or {})       # [v9.72]
         if _nhw:
             notes.append("감고 시작하는 요성(물결선)을 원본 모양대로 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _nhw))

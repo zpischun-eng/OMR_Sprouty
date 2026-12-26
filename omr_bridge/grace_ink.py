@@ -157,7 +157,7 @@ def sync(score, gray, staff_groups, blobs=None, singles=False):
                     if len(g) > 1 and b.get("kind") in ("head", "other", "dot") and any(
                             abs((b["box"][0] + b["box"][2]) / 2.0 - q["cx"]) < 0.4 * il and abs((b["box"][1] + b["box"][3]) / 2.0 - q["cy"]) < 0.4 * il for q in g):
                         b["kind"] = "used"
-                if getattr(main, "cue", None):
+                if (getattr(main, "cue", None) or 1.0) < 0.8:      # (조금 작게 찍은 악보 0.85는 보통 음이다 — 나의 태양 6마디)
                     continue
                 have = [e for e in m.elements if e.is_grace and e.staff_no == sn and e.src_bbox and any(
                     abs(cen(e)[0] - q["cx"]) < 0.45 * il and abs(cen(e)[1] - q["cy"]) < 0.45 * il for q in g)]

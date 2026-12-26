@@ -1456,7 +1456,8 @@ def find_hooked_waves(score, gray, staff_groups):
                   if e.kind == "note" and e.src_bbox and e.staff_no == sn and not e.is_grace]
             if not ns:
                 continue
-            ya, yb = int(ys[4] + 0.4 * il), int(min(H, ys[4] + 5.0 * il))
+            low = max(e.src_bbox[1] + e.src_bbox[3] for _m, e in ns)       # [v10.03] 덧줄 아래 음의 요성은 더 아래에 있다(농부가 2마디)
+            ya, yb = int(ys[4] + 0.4 * il), int(min(H, max(ys[4] + 5.0 * il, low + 3.8 * il)))
             if yb - ya < 2 * il:
                 continue
             raw = (gray[ya:yb] < 140).astype(np.uint8)
