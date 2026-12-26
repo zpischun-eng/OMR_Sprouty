@@ -73,6 +73,8 @@ def _render_pdf_page_to_image(pdf_path: str, page_index: int = 0,
     if len(pdf) == 0:
         raise OmrBridgeError("PDF에 페이지가 없습니다.")
     page = pdf[page_index]
+    from omr_bridge.book import page_dpi
+    dpi = page_dpi([page.get_size()], dpi)                # [v10.07] 쪽 크기가 비정상으로 큰 PDF
     scale = dpi / 72.0
     bitmap = page.render(scale=scale)
     pil_image = bitmap.to_pil()

@@ -33,9 +33,40 @@ def _cache_root() -> Path:
     return user_cache_root() / "omr_cache"
 
 
+MAX_PAGE_PIXELS = 40_000_000          # 이보다 크면 비정상(A3 400dpi가 3천1백만 화소)
+SAFE_PAGE_PIXELS = 18_000_000         # Audiveris는 2천만 화소가 넘는 그림을 받지 않는다
+
+
+def page_dpi(sizes_pt, base=PDF_DPI):
+    """[v10.07] 쪽 크기가 비정상으로 크게 적힌 PDF(그림을 72dpi로 넣은 것 등: 2억 화소가 넘음)는 해상도를 낮춰 그린다. 보통 악보는 그대로 400."""
+    a = max((w * h / 72.0 ** 2 for w, h in sizes_pt), default=0.0)
+    return base if a * base * base <= MAX_PAGE_PIXELS else int((SAFE_PAGE_PIXELS / a) ** 0.5)
+
+
+def staffless_pages(pdf_path: str) -> list:
+    """[v10.07] 오선이 전혀 없는 쪽 번호들(0부터). 긴 가로줄 잉크가 오선 한 줄(다섯 줄)의 3할에도 못 미칠 때만. 모든 쪽이 그러면 빈 목록."""
+    import cv2
+    import pypdfium2 as pdfium
+    doc = pdfium.PdfDocument(pdf_path)
+    out = []
+    for i in range(len(doc)):
+        w_pt = max(1.0, doc[i].get_size()[0])
+        g = np.array(doc[i].render(scale=1400.0 / w_pt).to_pil().convert("L"))
+        ink = (g < 190).astype(np.uint8)
+        k = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((1, 56), np.uint8))
+        rows = k.sum(axis=1)
+        if rows.sum() < 5 * 0.3 * g.shape[1]:
+            out.append(i)
+    return out if len(out) < len(doc) else []
+
+
 def n_pdf_pages(pdf_path: str) -> int:
     import pypdfium2 as pdfium
-    return len(pdfium.PdfDocument(pdf_path))
+    try:
+        return len(pdfium.PdfDocument(pdf_path))
+    except pdfium.PdfiumError as ex:                      # [v10.07] 받다가 끊긴 파일, 이름만 .pdf인 파일 등
+        import os as _os
+        raise RuntimeError(f"PDF 파일을 열 수 없습니다(손상되었거나 PDF가 아닙니다 · {_os.path.getsize(pdf_path):,}바이트)") from ex
 
 
 # [v2.53] 책 캐시 판(版). 예전엔 열쇠가 PDF 내용뿐이라, 처음 인식한 결과(그때 프로그램·그때 실행 상태
@@ -59,10 +90,25 @@ class BookJob:
         self.dir.mkdir(parents=True, exist_ok=True)
         self.pdf = self.dir / "book.pdf"             # 영문 경로의 사본(Audiveris가 다음 장을 이 파일에서 읽는다)
         if not self.pdf.exists():
-            shutil.copyfile(pdf_path, self.pdf)
+            blank = staffless_pages(pdf_path)
+            if blank:                                 # [v10.07] 오선이 하나도 없는 쪽(가사만·빈 쪽)은 빼고 읽는다 — 그 한 쪽 때문에 곡 전체가 실패했다
+                import pypdfium2 as pdfium
+                src, dst = pdfium.PdfDocument(pdf_path), pdfium.PdfDocument.new()
+                dst.import_pages(src, [i for i in range(len(src)) if i not in blank])
+                dst.save(str(self.pdf))
+            else:
+                shutil.copyfile(pdf_path, self.pdf)
         self.n_pages = n_pdf_pages(str(self.pdf))
         self.omr = self.dir / "book.omr"
         self.tif = self.dir / "book.tif"
+
+    def dpi(self) -> int:
+        """이 책을 그리는 해상도(모든 쪽 공통)."""
+        if getattr(self, "_dpi", None) is None:
+            import pypdfium2 as pdfium
+            doc = pdfium.PdfDocument(str(self.pdf))
+            self._dpi = page_dpi([doc[i].get_size() for i in range(len(doc))])
+        return self._dpi
 
     def prepare(self, progress=None):
         """페이지 그림을 모두 그려 두고(pageN.png + 자른 위치) 여러 장 TIFF를 만든다(한 번만)."""
@@ -73,8 +119,9 @@ class BookJob:
         import pypdfium2 as pdfium
         doc = pdfium.PdfDocument(str(self.pdf))
         crops, frames = [], []
+        dpi = self.dpi()
         for i in range(self.n_pages):
-            pil = doc[i].render(scale=PDF_DPI / 72.0).to_pil()
+            pil = doc[i].render(scale=dpi / 72.0).to_pil()
             from omr_bridge.ink_prep import ink_gray, has_color
             arr_ = np.array(pil.convert("RGB"))
             # [v3.80] 색 잉크(빨간 악보·색음표)는 검게 — 그냥 회색으로 바꾸면 밝은 색 머리가 사라진다
@@ -84,10 +131,10 @@ class BookJob:
             cols = np.where(arr.min(axis=0) < 200)[0]
             x0 = y0 = 0
             if len(rows) and len(cols):                  # 한 페이지 경로와 같은 여백 자르기(0.1인치 남김)
-                pad = int(PDF_DPI * 0.1)
+                pad = int(dpi * 0.1)
                 x0, y0 = max(0, int(cols.min()) - pad), max(0, int(rows.min()) - pad)
                 x1, y1 = min(pil.width, int(cols.max()) + pad), min(pil.height, int(rows.max()) + pad)
-                pil = pil.crop((x0, y0, x1, y1))
+                pil = Image.fromarray(np.ascontiguousarray(arr[y0:y1, x0:x1]))     # [v10.07] pil.crop은 아주 큰 쪽(1억 7천만 화소 초과)에서 멈춘다
             pil = Image.fromarray(np.array(pil))        # pdfium 그림에 붙은 부가 정보를 떼어 낸다(TIFF 저장 오류 방지)
             pil.save(str(self.dir / f"page{i + 1}.png"))
             crops.append([x0, y0])
@@ -223,6 +270,20 @@ class BookJob:
                     with _op():
                         subprocess.run(cmd2, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
         out_mxl = self.dir / "book.mxl"
+        if not out_mxl.exists() and list(self.dir.glob("book.mvt*.mxl")):
+            # [v10.07] 들여쓴 줄(D.S. 뒤·코다 등)을 새 악장으로 보고 악보를 둘로 나눠 내보냈다 → 들여쓰기를 무시하고 이 장만 다시
+            for q in self.dir.glob("book.mvt*.mxl"):
+                q.unlink()
+            src3 = str(self.tif) if n == 1 else str(self.omr)
+            cmd3 = [find_audiveris_bin(), "-batch"] + ocr_data.apply(env, []) + \
+                ["-constant", "org.audiveris.omr.sheet.ProcessingSwitches.indentations=false"] + \
+                (["-force", "-step", "PAGE"] if n > 1 else []) + \
+                ["-sheets", str(n), "-save", "-export", "-output", str(self.dir), "--", src3]
+            with open(log, "a", encoding="utf-8") as lf:
+                lf.write("\n[sprouty] movement retry (indentations=false)\n")
+                lf.flush()
+                with _op():
+                    subprocess.run(cmd3, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
         if not out_mxl.exists() or not self._sheet_in_omr(n):
             raise RuntimeError(f"{n}페이지 인식에 실패했습니다(로그: {log})\n--- 기록 끝 ---\n"
                                + log_tail(log, 30, 2500))
@@ -271,7 +332,7 @@ class BookJob:
         warns = []
         if ctx.get("staves"):
             x0, y0 = self.crop_of(n)
-            attach_pdf_text(ctx, {"pdf": str(self.pdf), "page": n - 1, "dpi": PDF_DPI, "x0": x0, "y0": y0}, warns)
+            attach_pdf_text(ctx, {"pdf": str(self.pdf), "page": n - 1, "dpi": self.dpi(), "x0": x0, "y0": y0}, warns)
         info = PageInfo(index=n - 1, n_systems=len(ctx.get("staves", [])) // 5, dy_norm=0.0,
                         dy_orig=0, h_orig=h, key=ctx["recognition"]["key"],
                         time_signature=ctx["recognition"]["time_signature"])
