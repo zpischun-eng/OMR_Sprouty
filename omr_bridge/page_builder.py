@@ -1160,6 +1160,9 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         _fk = _rbk.drop_false_keys(score, pm.staff_groups)                              # [v10.05]
         if _fk:
             pm.notes.append("임시표를 새 조표로 읽은 것을 지웠습니다: " + ", ".join(f"{q_}마디" for q_ in _fk))
+        _ta = _rbk.touched_accidentals(score, _gl, pm.staff_groups)                      # [v10.06]
+        if _ta:
+            pm.notes.append("다른 기호에 닿아 있던 임시표를 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _ta))
         pm.notes += _sc.run(pm, doc.stacked_bgr, _gl)
         _ft.flag_widths(pm.score, _gl, pm.staff_groups)                                  # [v10.04] 이음줄을 다 맞춘 뒤에(꼬리에 걸친 짧은 붙임줄 — 잠보 13마디)
     except Exception:

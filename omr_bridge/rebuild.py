@@ -754,3 +754,88 @@ def drop_false_keys(score, staff_groups):
                     e.alter = seen.get(k, ks.get(e.step, 0))
         out.append(m.number)
     return out
+
+
+def touched_accidentals(score, gray, staff_groups, only=None):
+    """[v10.06] 앞 음의 꼬리 끝 등이 닿아 한 덩어리가 된 올림표·제자리표(남촌 15마디)를 찾는다. 덩어리로 자르지 않고 글꼴 모양을 그 자리에 대어,
+    획은 거의 다 차 있고 획 사이는 비어 있는지 본다. 반환: 마디 번호들."""
+    ink = (gray < _DARK).astype(np.float32)
+    H, W = gray.shape[:2]
+    ALT = {"sharp": ("\uE262", 1), "natural": ("\uE261", 0)}
+    tpls = {}
+    out = []
+
+    def tpl(key, sp):
+        k = (key, round(sp, 1))
+        if k not in tpls:
+            g = _glyph(ALT[key][0], sp)
+            if g is None:
+                return None
+            core = cv2.erode(g.astype(np.uint8), np.ones((2, 2), np.uint8)) > 0
+            wide = cv2.dilate(g.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+            rows = np.nonzero(g.any(1))[0]
+            hole = np.zeros_like(g)
+            for r in rows:                                 # 두 세로획 사이의 빈 곳
+                c = np.nonzero(g[r])[0]
+                hole[r, c.min():c.max() + 1] = True
+            tpls[k] = (core, hole & ~wide)
+        return tpls[k]
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        ns = [e for e in m.elements if e.kind == "note" and e.src_bbox and not e.is_grace and not e.accidental]
+        for e in ns:
+            if (only and e not in only) or e.staff_no - 1 >= len(grp):
+                continue
+            ys = grp[e.staff_no - 1]
+            il = _il(ys) * (getattr(e, "cue", None) or 1.0)
+            x0, cy = e.src_bbox[0], e.src_bbox[1] + e.src_bbox[3] / 2.0
+            if any(o is not e and o.src_bbox and o.src_bbox[0] < x0 - 0.15 * il and o.src_bbox[0] + o.src_bbox[2] > x0 - 0.9 * il
+                   and abs(o.src_bbox[1] + o.src_bbox[3] / 2.0 - cy) < 1.6 * il for o in m.elements):
+                continue
+            best = []
+            for key in ALT:
+                b = None
+                for f in (0.92, 1.0, 1.06):
+                    t = tpl(key, il * f)
+                    if t is None:
+                        continue
+                    core, hole = t
+                    h, w = core.shape
+                    for dy in (-1, 0, 1):
+                        top = int(round(cy - h / 2.0)) + dy
+                        xa, xb = int(max(0, x0 - 0.75 * il - w)), int(min(W, x0 - 0.02 * il))
+                        if top < 0 or top + h > H or xb - xa < w:
+                            continue
+                        s = ink[top:top + h, xa:xb]
+                        hm = hole.copy()
+                        for y in ys:
+                            r = int(round(y)) - top
+                            if -3 < r < h + 3:
+                                hm[max(0, r - 2):max(0, r + 3)] = False
+                        if hm.sum() < 5:
+                            continue
+                        c = cv2.matchTemplate(s, core.astype(np.float32), cv2.TM_CCORR)[0] / core.sum()
+                        q = 1 - cv2.matchTemplate(s, hm.astype(np.float32), cv2.TM_CCORR)[0] / hm.sum()
+                        i = int(np.argmax(np.minimum(c, q)))
+                        v = float(min(c[i], q[i]))
+                        if b is None or v > b[0]:
+                            b = (v, key, xa + i + w / 2.0)
+                if b:
+                    best.append(b)
+            sc = {b[1]: b for b in best}
+            # 올림표 잉크는 제자리표 모양도 채운다(획이 겹침) → 올림표가 차 있으면 올림표다. 25곡에서 있는 것은 0.85 이상, 없는 자리는 0.62 이하
+            if sc.get("sharp", (0,))[0] >= 0.88:
+                best = [sc["sharp"]]
+            elif sc.get("natural", (0,))[0] >= 0.88 and sc.get("sharp", (0,))[0] < 0.8:
+                best = [sc["natural"]]
+            else:
+                continue
+            _v, key, cx = best[0]
+            old = e.alter
+            e.accidental, e.alter, e.acc_dx = key, ALT[key][1], float(cx - (x0 + e.src_bbox[2] / 2.0))
+            for o in m.elements:
+                if o.kind == "note" and o is not e and (o.src_x or 0) > (e.src_x or 0) and (o.staff_no, o.step, o.octave) == (e.staff_no, e.step, e.octave) \
+                        and not o.accidental and o.alter == old:
+                    o.alter = e.alter
+            out.append(m.number)
+    return sorted(set(out))

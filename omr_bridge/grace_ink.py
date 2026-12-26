@@ -96,6 +96,12 @@ def find(gray, ys, x0=0, x1=None):
         i += 1
         fl = 0
         a = g[0]
+        if len(g) == 1:                                       # [v10.06] 빔 바로 밑의 꾸밈음: 옅은 틈을 건너 빔까지 이어 재지 않게(자진농부가 1마디)
+            cx_, y_ = int(round(a["sx"])), int(a["box"][1] - 0.1 * il)
+            while y_ > a["top"] and gray[y_, max(0, cx_ - 1):cx_ + 2].min() < 180:
+                y_ -= 1
+            if y_ - a["top"] > 0.3 * il and a["box"][1] - y_ > 1.2 * il:
+                a["top"] = y_ + 1
         if len(g) == 1:                                       # 꼬리: 기둥 끝 오른쪽 0.15~0.6칸에 비스듬한 굵은 잉크
             c = int(a["sx"] + 0.3 * il)
             t0, t1 = int(max(0, a["top"] - 0.1 * il)), int(a["top"] + 1.3 * il)
