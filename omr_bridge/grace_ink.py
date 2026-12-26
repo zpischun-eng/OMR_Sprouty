@@ -24,7 +24,9 @@ def _stem_up(ink, box, il, soft, lines):
                 top, gap = y, 0
             else:
                 gap += 1
-        n = soft[top:y0, c].mean() if y0 > top else 0
+        if y0 - top < 1.0 * il:
+            continue
+        n = soft[top:y0, c].mean()
         if best is None or (round(n, 2), y0 - top) > best[0]:
             best = ((round(n, 2), y0 - top), c, top)
     if best is None or best[0][0] < 0.75 or not 1.0 * il <= best[0][1] <= 2.9 * il:
@@ -35,7 +37,7 @@ def _stem_up(ink, box, il, soft, lines):
     if rr and min(ink[rr, max(0, c - int(0.35 * il)):max(1, c - int(0.18 * il))].mean(), ink[rr, c + int(0.18 * il):c + int(0.35 * il)].mean()) > 0.5:
         return None
     ya, yb, o = y1 + 2, int(y1 + 0.7 * il), int(0.25 * il)                                    # 아래로도 가늘게 이어지면 ♯·마디선
-    if yb > ya and c + o < W and (soft[ya:yb, max(0, c - 1):c + 2].any(axis=1) & ~ink[ya:yb, c + o] & ~ink[ya:yb, max(0, c - o)]).mean() > 0.6:
+    if yb > ya and c + o < W and (soft[ya:yb, max(0, c - 1):c + 2].any(axis=1) & ~ink[ya:yb, c + o] & ~ink[ya:yb, max(0, c - o)]).mean() > 0.8:
         return None
     return float(c), int(top)
 
@@ -64,7 +66,14 @@ def find(gray, ys, x0=0, x1=None):
     def thick(c, t0, t1):
         """열 c에서 두께 0.16~0.55칸인 잉크 토막들."""
         col = gray[int(t0):int(t1), int(c)] < 140
-        return [(p + int(t0), q + int(t0)) for p, q in _runs(col) if 0.16 * il <= q - p <= 0.6 * il]
+        r = []
+        for p, q in _runs(col):
+            if 0.16 * il <= q - p <= 0.6 * il:
+                r.append((p + int(t0), q + int(t0)))
+            elif 0.6 * il < q - p <= 1.2 * il:               # 오선이 두 빔 사이 틈을 메워 한 덩어리(오 내 사랑 26마디) — 위아래 0.28칸이 각각 빔
+                w = int(round(0.28 * il))
+                r += [(p + int(t0), p + w + int(t0)), (q - w + int(t0), q + int(t0))]
+        return r
     while i < len(hs):
         g = [hs[i]]
         nb = 0
@@ -136,7 +145,9 @@ def sync(score, gray, staff_groups):
                 false = [e for m_, e in al if m_ is m and e.kind == "note" and not e.is_grace and e is not main and e in m.elements
                          and gx0 - 0.35 * il <= cen(e)[0] <= gx1 + 0.05 * il and gy0 - 0.4 * il <= cen(e)[1] <= gy1 + 0.2 * il]
                 if len(g) == 1:
-                    if have or not false or len(false) > 1 or false[0].src_bbox[2] > 1.05 * il:
+                    if have or not false or len(false) > 1 or false[0].src_bbox[2] > 1.05 * il or getattr(false[0], "cue", None) or any(
+                            e is not false[0] and e.kind == "note" and not e.is_grace and abs(cen(e)[0] - g[0]["cx"]) < 1.0 * il
+                            for m_, e in al if m_ is m):     # (작은 음표로 찍은 다른 성부는 큰 음과 같은 자리에 선다 — 꾸밈음이 아니다)
                         continue                             # 홑 꾸밈음은 다른 단계가 맡는다 — 작은 머리가 보통 음으로 읽힌 것만 고친다
                 for e in m.elements:                         # 작은 머리를 앞 음의 점으로 읽은 것(종금 1마디)
                     if e.kind == "note" and not e.is_grace and e.dotted and e.src_bbox and e.staff_no == sn and len(g) > 1 \
@@ -150,6 +161,11 @@ def sync(score, gray, staff_groups):
                 fid = {id(e) for e in false}
                 m.elements[:] = [e for e in m.elements if id(e) not in fid]
                 score.arcs[:] = [a for a in score.arcs if id(a.start) not in fid and id(a.stop) not in fid]
+                for f_ in false:                             # 지운 음과 화음으로 묶였던 음이 혼자 남으면 화음을 푼다
+                    al_ = [e for e in m.elements if f_.chord_group not in (-1, None) and e.chord_group == f_.chord_group]
+                    if len(al_) == 1:
+                        al_[0].chord_group = -1
+                        al_[0].src_x = al_[0].src_bbox[0]
                 cl = clefs.get(sid) or []
                 clef = cl[sn - 1] if sn - 1 < len(cl) else ("F" if sn >= 2 else "G")
                 for q in g:

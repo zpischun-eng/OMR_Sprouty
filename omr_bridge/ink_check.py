@@ -4977,6 +4977,24 @@ def auto_sigimsae(score, gray, staff_groups, blobs, text_tokens=None):
                         continue
                     groups_.append({"line": line, "box": box_, "cy": (box_[1] + box_[3]) / 2.0, "members": [],
                                     "measure": None})
+                if below_only:
+                    continue
+                # [v10.02] 오선 위의 물결선도 원본에서 바로 찾는다 — 이음줄·빔 가까이에 있으면 '설명 안 된 잉크'에 들지 않았다(수심가 5마디)
+                ya_, yb_ = int(max(0, ys[0] - 6.0 * il_)), int(max(0, ys[0] - 0.3 * il_))
+                band = (gray[ya_:yb_, :] < 140).astype(np.uint8)
+                if band.shape[0] < il_:
+                    continue
+                nl_, lab_, st_, _c_ = cv2.connectedComponentsWithStats(band, 8)
+                for j in range(1, nl_):
+                    bx_, by_, bw_, bh_, ar_ = (int(v) for v in st_[j])
+                    if bw_ < 2.5 * il_ or not 0.25 * il_ <= bh_ <= 1.1 * il_ or by_ == 0 or ar_ > 0.75 * bw_ * bh_:
+                        continue
+                    box_ = [float(bx_), float(ya_ + by_), float(bx_ + bw_), float(ya_ + by_ + bh_)]
+                    if any(not (box_[2] < q[0] or q[2] < box_[0] or box_[3] < q[1] or q[3] < box_[1]) for q in seen) or any(
+                            min(box_[2], b_[2]) - max(box_[0], b_[0]) > 0.3 * (box_[2] - box_[0])
+                            and min(box_[3], b_[3]) - max(box_[1], b_[1]) > 0.3 * (box_[3] - box_[1]) for b_ in lyr_boxes):
+                        continue
+                    groups_.append({"line": line, "box": box_, "cy": (box_[1] + box_[3]) / 2.0, "members": [], "measure": None})
     for G in groups_:
         x0, y0, x1, y1 = G["box"]
         line = G["line"]
@@ -11702,13 +11720,14 @@ def recover_wavy_glissandos(score, gray, staff_groups):
                     continue
                 # 오선 줄 지우기(길게 곧은 가로 잉크) 뒤 끊긴 곳을 살짝 이어 붙인다
                 hor = cv2.morphologyEx(roi, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (int(2.5 * il), 1)))
-                roi = cv2.dilate(roi & (1 - hor), np.ones((3, 3), np.uint8))
+                raw_ = roi & (1 - hor)
+                roi = cv2.dilate(raw_, np.ones((3, max(3, int(0.3 * il)) | 1), np.uint8))      # [v10.02] 오선이 가른 물결을 옆으로 더 잇는다
                 nl, lab, st, _c = cv2.connectedComponentsWithStats(roi, 8)
                 for i in range(1, nl):
                     bx, by, bw, bh, area = st[i]
                     if bw < 2.0 * il or not (0.3 * il <= bh <= 4.0 * il):
                         continue
-                    cols = [np.nonzero(lab[:, c] == i)[0] for c in range(bx, bx + bw)]
+                    cols = [np.nonzero((lab[:, c] == i) & (raw_[:, c] > 0))[0] for c in range(bx, bx + bw)]
                     mids = [float(c_.mean()) for c_ in cols if c_.size]
                     if len(mids) < 10:
                         continue
@@ -11720,18 +11739,16 @@ def recover_wavy_glissandos(score, gray, staff_groups):
                     # 오르내림: 앞 꼭짓점에서 0.2칸 넘게 되돌아설 때만 한 번(잡음·톱니는 세지 않음)
                     k_ = max(3, int(0.15 * il)) | 1
                     sm = np.convolve(mids_d, np.ones(k_) / k_, mode="valid")
-                    hyst = 0.2 * il
-                    turns, dirn, ext = 0, 0, float(sm[0]) if sm.size else 0.0
-                    for v_ in sm:
+                    hyst = 0.13 * il
+                    turns, dirn = 0, 0
+                    lo_ = hi_ = float(sm[0]) if sm.size else 0.0
+                    for v_ in sm:                             # [v10.02] 낮은 물결은 첫 값에서 재면 끝내 방향이 정해지지 않았다
                         v_ = float(v_)
-                        if dirn >= 0 and v_ > ext:
-                            ext, dirn = v_, (1 if dirn == 0 and v_ - sm[0] > hyst else dirn)
-                        elif dirn <= 0 and v_ < ext:
-                            ext, dirn = v_, (-1 if dirn == 0 and sm[0] - v_ > hyst else dirn)
-                        if dirn == 1 and ext - v_ > hyst:
-                            turns, dirn, ext = turns + 1, -1, v_
-                        elif dirn == -1 and v_ - ext > hyst:
-                            turns, dirn, ext = turns + 1, 1, v_
+                        lo_, hi_ = min(lo_, v_), max(hi_, v_)
+                        if dirn <= 0 and v_ - lo_ > hyst:
+                            turns, dirn, hi_ = turns + (dirn != 0), 1, v_
+                        elif dirn >= 0 and hi_ - v_ > hyst:
+                            turns, dirn, lo_ = turns + (dirn != 0), -1, v_
                     if turns < max(4, int(bw / il)):
                         continue
                     gx1, gx2 = x0 + bx, x0 + bx + bw
