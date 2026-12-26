@@ -1135,6 +1135,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     try:                                                       # [v9.98] 겹쳐 보고 남은 선을 고친다
         from omr_bridge import selfcheck as _sc
         pm.notes += _sc.run(pm, doc.stacked_bgr)
+        _ft.flag_widths(pm.score, _gl, pm.staff_groups)                                  # [v10.04] 이음줄을 다 맞춘 뒤에(꼬리에 걸친 짧은 붙임줄 — 잠보 13마디)
     except Exception:
         import traceback
         traceback.print_exc()
@@ -1316,6 +1317,8 @@ def attach_pdf_chords(score, text_items, staff_groups, il):
     조건: 코드 문법(근음 대문자) + 어떤 보표 맨 윗줄보다 0.3~6칸 위. 반환: (남은 글자들, 붙인 수)."""
     from score import chords as _ch
     import re as _re
+    from omr_bridge import finetune as _ft7
+    text_items = _ft7.drop_ai_doubles(text_items, il)                                  # [v10.04]
     # [v3.71] "A7 D D.C."처럼 코드 이름과 이동 기호(D.C.·Fine…)가 한 줄로 붙어 읽힌 글자는 낱말로 쪼갠다
     # (통째로는 코드 문법이 아니라서 코드가 글자로만 남고 코드 이름 기능(조옮김·반주)에서 빠졌다)
     nav_re = _re.compile(r"^(d\.?c\.?|d\.?s\.?|fine|coda|al|to|segno)$", _re.I)

@@ -62,7 +62,7 @@ from sprouty_loading import BusyOverlay     # [v9.98] 대기 화면(콩나물 �
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "10.03"
+APP_VERSION = "10.04"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -4885,6 +4885,16 @@ class ScoreEditorWindow(QMainWindow):
         left = f" · 남은 시간 약 {int(el / i * (n - i) / 60) + 1}분" if i >= 2 and n > i else ""
         dlg.setLabelText(f"{i}/{n} 끝남{left}\n{name} {stage}" if name else stage)
 
+    @staticmethod
+    def _fallback_line(fb):
+        """[v10.04] 기본 자리로 그린 기호 한 줄 — 많은 종류 셋까지."""
+        from omr_bridge import fallback_count as fc
+        n, t = sum(v["n"] for v in fb.values()), sum(v["total"] for v in fb.values())
+        if not t:
+            return ""
+        top = [f"{fc.LABELS.get(k, k)} {v['n']}" for k, v in fb.items() if v["n"]][:3]
+        return f"기본 자리로 그린 기호 {n:,}개 / 전체 {t:,}개" + (f" — {', '.join(top)}" if top else "") + " (fallback.csv)\n"
+
     def _on_verify_done(self, res):
         self._verify_running = False
         dlg = getattr(self, "_verify_dlg", None)
@@ -4910,6 +4920,7 @@ class ScoreEditorWindow(QMainWindow):
             f"마디 검산 통과 평균 {res['avg_measures_ok_pct']}%\n"
             + (f"원본 박 오류 의심 {res['measures_source_beat']}마디 — 원본과 똑같이 읽어 오인식에서 뺌(summary.csv source_beat)\n"
                if res.get("measures_source_beat") else "")
+            + self._fallback_line(res.get("fallback") or {})                      # [v10.04]
             + (f"\nAI로 다시 읽기({res.get('ai_model')}): 요청 {res.get('ai_requests', 0)}번"
                f"(저장분 {res.get('ai_cached', 0)}) · 바꿈 {res.get('ai_changed', 0)} · 같음 {res.get('ai_same', 0)}"
                f" · 안 바꿈 {res.get('ai_rejected', 0)} · 되돌림 {res.get('ai_reverted', 0)} · 오류 {res.get('ai_errors', 0)}\n"

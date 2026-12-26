@@ -2176,7 +2176,8 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
                 _draw_grace_slash(d, xs, y, up, ss)
         if draw_flags:
             if use_font and n >= 1:
-                _smufl_flags(d, xs, tip, up, e.duration_base, ss, stem_w, _src_stem_tip(e, up, layout, F) is not None)
+                _smufl_flags(d, xs, tip, up, e.duration_base, ss, stem_w, _src_stem_tip(e, up, layout, F) is not None,
+                             getattr(e, "flag_kx", 1.0) if _lay_pristine(e) else 1.0)
             elif n >= 1:
                 _draw_flags(d, xs, tip, up, n, ss)
 
@@ -2196,7 +2197,7 @@ _FLAG_GLYPHS = {
 }
 
 
-def _smufl_flags(d, xs, tip, stem_up, base, ss, stem_w=None, src_tip=False):
+def _smufl_flags(d, xs, tip, stem_up, base, ss, stem_w=None, src_tip=False, kx=1.0):
     """개별 꼬리(깃발)를 SMuFL 글리프로. 16·32분의 여러 겹은 글리프가 이미 포함.
 
     SMuFL 깃발 글리프의 원점(origin)은 '기둥에 닿는 지점'이며 텍스트 baseline
@@ -2219,6 +2220,17 @@ def _smufl_flags(d, xs, tip, stem_up, base, ss, stem_w=None, src_tip=False):
         if f is not None:
             bb = f.getbbox(smufl.GLYPHS[key], anchor="ls")
             tip = tip - bb[1] if stem_up else tip - bb[3]
+    f = smufl.get_font(smufl.size_for_staff_space(ss)) if abs(kx - 1.0) > 0.01 and hasattr(d, "_image") else None
+    if f is not None:                                      # [v10.04] 원본에서 잰 너비로 늘이거나 줄인다
+        from PIL import Image, ImageDraw
+        cp = smufl.GLYPHS[key]
+        bb = f.getbbox(cp, anchor="ls")
+        w, h = int(bb[2]) + 1, int(bb[3] - bb[1]) + 2
+        im = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(im).text((0, -bb[1]), cp, fill=255, font=f, anchor="ls")
+        im = im.resize((max(1, int(round(w * kx))), h), Image.BILINEAR)
+        d.bitmap((int(round(fx)), int(round(tip + bb[1]))), im, fill=INK)
+        return
     _smufl(d, smufl.GLYPHS[key], fx, tip, ss, anchor="ls")
 
 

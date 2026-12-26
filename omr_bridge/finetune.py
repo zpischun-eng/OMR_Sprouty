@@ -1039,3 +1039,85 @@ def short_wavy_glissandos(score, gray, staff_groups):
                     out.append(m.number)
                     break
     return out
+
+
+def drop_ai_doubles(items, il):
+    """[v10.04] AI가 읽어 둔 코드 이름은 자리가 어긋날 수 있다. 같은 코드를 원본 그림(또는 PDF 글자)에서 바로 옆에 이미 찾았으면 AI 것은 버린다
+    (그리운 금강산 18마디: F7이 두 번 그려지고 그 자리의 mp가 사라졌다)."""
+    t = lambda i: (i.get("text") or "").replace(" ", "").replace("♭", "b").replace("♯", "#")
+    c = lambda i: (i.get("x0", 0) + i.get("x1", 0)) / 2.0
+    sure = [i for i in items if i.get("src") != "ai" and i.get("x0") is not None and t(i)]
+    return [i for i in items if i.get("src") != "ai" or i.get("x0") is None or not any(
+        t(q) == t(i) and abs(c(q) - c(i)) < 4 * il and abs(q.get("y", 0) - i.get("y", 0)) < 3 * il for q in sure)]
+
+
+_FLAG_CP = {(8, True): "\uE240", (8, False): "\uE241", (16, True): "\uE242", (16, False): "\uE243"}
+
+
+def flag_widths(score, gray, staff_groups):
+    """[v10.04] 낱꼬리의 너비를 원본에 맞춘다 — 악보 글꼴마다 꼬리가 조금 넓거나 좁다(남촌·오 내 사랑: 우리 글꼴보다 넓다).
+    같은 종류의 꼬리를 여럿 대어 보고 가운데 값을 그 쪽의 모든 꼬리에 쓴다. 뚜렷이 나아질 때만."""
+    from collections import defaultdict
+    from PIL import Image, ImageDraw
+    from score import smufl
+    if not smufl.font_available():
+        return 0
+    H, W = gray.shape[:2]
+    grp_of = defaultdict(list)
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        for e in m.elements:
+            st = getattr(e, "src_stem", None)
+            if e.kind == "note" and not e.is_grace and st and e.src_bbox and e.beam_group in (-1, None) and e.staff_no - 1 < len(grp) \
+                    and (getattr(e, "cue", None) or 1.0) > 0.95:
+                cy = e.src_bbox[1] + e.src_bbox[3] / 2.0
+                up = cy - st[1] > st[2] - cy
+                if (e.duration_base, up) in _FLAG_CP:
+                    grp_of[(e.duration_base, up)].append((e, st, grp[e.staff_no - 1]))
+    n = 0
+    ks = np.arange(0.88, 1.27, 0.03)
+    for key, L in grp_of.items():
+        gains = []
+        for e, st, ys in L[:: max(1, len(L) // 14)]:
+            il = _il(ys)
+            f = smufl.get_font(smufl.size_for_staff_space(il))
+            if f is None:
+                return 0
+            bb = f.getbbox(_FLAG_CP[key], anchor="ls")
+            w, h = int(bb[2]) + 1, int(bb[3] - bb[1]) + 1
+            im = Image.new("L", (w, h), 0)
+            ImageDraw.Draw(im).text((0, -bb[1]), _FLAG_CP[key], fill=255, font=f, anchor="ls")
+            g0 = np.asarray(im)
+            tip = st[1] if key[1] else st[2]
+            x0, y0 = int(round(st[0] - 0.06 * il)), int(round(tip + bb[1]))
+            X = int(w * 1.3) + 2
+            if x0 < 0 or y0 < 0 or x0 + X > W or y0 + h > H:
+                continue
+            ink = gray[y0:y0 + h, x0:x0 + X] < 140
+            ok = np.ones_like(ink)
+            for y in ys:                                    # 오선 줄은 견주지 않는다
+                r = int(round(y)) - y0
+                ok[max(0, r - 2):max(0, r + 3)] = False
+            k_, lab, stt, _c = cv2.connectedComponentsWithStats((ink & ok).astype(np.uint8), connectivity=8)
+            ok[:, :max(2, int(0.2 * il))] = False           # 기둥
+            sc = []
+            for k in list(ks) + [1.0]:
+                t = np.zeros((h, X), bool)
+                r = cv2.resize(g0, (max(1, int(round(w * k))), h), interpolation=cv2.INTER_LINEAR)[:, :X] > 127
+                t[:, :r.shape[1]] = r
+                band = cv2.dilate(t.astype(np.uint8), np.ones((3, int(0.35 * il) | 1), np.uint8)) > 0     # 꼬리 둘레만(옆 기호는 뺀다)
+                a, b = t & ok, ink & ok & band
+                u = (a | b).sum()
+                sc.append((a & b).sum() / float(u) if u else 0.0)
+            if max(sc) >= (0.6 if key[0] == 8 else 0.45):
+                gains.append(sc)
+        if len(gains) < 2:
+            continue
+        S = np.median(np.array(gains), axis=0)
+        j = int(np.argmax(S[:-1]))
+        if S[j] < S[-1] + 0.02:
+            continue
+        for e, _s, _y in L:
+            e.flag_kx = float(ks[j])
+            n += 1
+    return n

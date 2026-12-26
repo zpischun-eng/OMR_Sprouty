@@ -1140,6 +1140,13 @@ def verify_file(path, out_dir, rel_name, progress=None, crops_per_file=10, timeo
             item["source_marks"] = _sm.apply(path, score)
         except Exception:
             item["source_marks"] = []
+        try:                                               # [v10.04] 자리를 못 재서 관례대로 놓은 기호
+            from omr_bridge import fallback_count as _fc
+            fl_, ft_ = _fc.scan(score)
+            item["fallback"] = {"list": fl_, "total": ft_}
+        except Exception:
+            traceback.print_exc()
+            item["fallback"] = None
         v = ed.validate(score)
         item["measures"] = len(v)
         item["measures_ok"] = sum(1 for s in v.values() if s[0] in GOOD)
@@ -1468,6 +1475,7 @@ def write_reports(out_dir, items, folder="", app_version="", total=None, timing=
                      "source_beat": " ".join(str(m) for m in (it.get("source_beat") or [])),     # [v7.81] 원본 박 오류 의심
                      "ai_changed": " ".join(str(r["measure"]) for r in (it.get("ai") or [])
                                             if r.get("result") == "changed"),                  # [v7.80]
+                     "n_fallback": len((it.get("fallback") or {}).get("list") or []) if it.get("fallback") else "",   # [v10.04]
                      "seconds": it.get("seconds"),
                      "carried_from": it.get("carried_from") or "",
                      "aud_events": " ".join(it.get("aud_events") or []),
@@ -1513,6 +1521,16 @@ def write_reports(out_dir, items, folder="", app_version="", total=None, timing=
                     continue
                 red_counts[b["ident"]] = red_counts.get(b["ident"], 0) + 1
                 w.writerow({**b, "file": it["file"], "id": it["id"], "ident_name": IDENT_NAMES.get(b["ident"], "")})
+    from omr_bridge import fallback_count as _fc                # [v10.04] 기본 자리로 그린 기호 — 종류별·마디별
+    with open(out_dir / "fallback.csv", "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["file", "id", "measure", "kind", "kind_name", "count"])
+        w.writeheader()
+        for it in items:
+            c_ = {}
+            for q in (it.get("fallback") or {}).get("list") or []:
+                c_[(q["measure"], q["kind"])] = c_.get((q["measure"], q["kind"]), 0) + 1
+            for (m_, k_), n_ in sorted(c_.items(), key=lambda t: (t[0][0] or 0, t[0][1])):
+                w.writerow({"file": it["file"], "id": it["id"], "measure": m_, "kind": k_, "kind_name": _fc.LABELS[k_], "count": n_})
     ok_rows = [r for r in rows if r["status"] == "ok"]
     summary = {"folder": str(folder), "app_version": app_version, "verify_version": VERIFY_VERSION,
                "when": time.strftime("%Y-%m-%d %H:%M"), "files_total": total if total is not None else len(items),
@@ -1531,6 +1549,7 @@ def write_reports(out_dir, items, folder="", app_version="", total=None, timing=
                "measures_source_beat": sum(len(it.get("source_beat") or []) for it in items),  # [v7.81] 원본 박 오류 의심
                "unrecognized": {IDENT_NAMES.get(k, k) + f" ({k})": v
                                 for k, v in sorted(red_counts.items(), key=lambda kv: -kv[1])},   # [v7.96] 미인식 기호
+               "fallback": _fc.summarize(items),                        # [v10.04] {종류: {n, total, songs}}
                "env": _env_info()}
     try:                                                       # [v7.80] AI로 다시 읽은 마디마다 결과
         ai_rows = [dict(r, file=it["file"]) for it in items if not it.get("carried_from") for r in (it.get("ai") or [])]
@@ -1637,6 +1656,16 @@ def _write_html(out_dir, rows, items, summary):
     if summary.get("unrecognized"):                   # [v7.96] 미인식 기호(붉은 덩어리) — unrecognized.csv
         parts.append("<p class='k'><b>미인식 기호</b>(원본에만 있는 잉크): " + " · ".join(
             f"{_h.escape(k)} {v}" for k, v in summary["unrecognized"].items()) + "</p>")
+    fb = summary.get("fallback") or {}                 # [v10.04]
+    if fb:
+        from omr_bridge import fallback_count as _fc
+        n_, t_ = sum(v["n"] for v in fb.values()), sum(v["total"] for v in fb.values())
+        parts.append(f"<h3>기본 자리로 그린 기호 — {n_:,}개 / 전체 {t_:,}개 ({100.0 * n_ / max(1, t_):.1f}%)</h3>"
+                     "<p class='k'>원본에서 자리를 재지 못해 악보 관례대로 놓은 기호입니다. 틀렸다는 뜻은 아니지만, 비율이 높은 종류일수록 새 악보에서 "
+                     "어긋나기 쉽습니다. 마디별 목록은 fallback.csv에 있습니다.</p>"
+                     "<table><tr><th class='l'>종류</th><th>기본 자리</th><th>전체</th><th>비율%</th><th>곡 수</th></tr>" + "".join(
+                         f"<tr><td class='l'>{_h.escape(_fc.LABELS.get(k, k))}</td><td>{v['n']}</td><td>{v['total']}</td>"
+                         f"<td>{100.0 * v['n'] / max(1, v['total']):.1f}</td><td>{v['songs']}</td></tr>" for k, v in fb.items() if v["total"]) + "</table>")
     for r in rows:
         if r["status"] != "ok":
             continue
@@ -1692,7 +1721,7 @@ def make_send_zip(out_dir, items, summary, per_type=70, per_file=2, max_mb=14):
     budget = max_mb * 1024 * 1024
     with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
         for name in ("summary.csv", "blobs.csv", "summary.json", "causes.csv", "runs.csv", "ai_log.csv",
-                     "unrecognized.csv"):
+                     "unrecognized.csv", "fallback.csv"):
             if (out_dir / name).exists():
                 z.write(out_dir / name, name)
         fails = [{"file": it["file"], "error": it.get("error"), "trace": it.get("trace")}
