@@ -72,6 +72,7 @@ class SystemLayout:
     time_sig: tuple = None      # [v3.40] 이 줄 머리에 원본이 다시 찍은 박자표 (beats, beat_type, symbol)
     bracket: bool = False       # [v4.50] 줄 머리에 대괄호(파트가 둘 이상인 줄을 묶는 [)
     gaps: list = None           # [v10.02] 코다 앞에서 끊긴 오선 [(끊긴 x, 다시 시작하는 x, 머리 기호를 옮길 거리)]
+    bracket_tip: dict = None             # [v10.05] 대괄호 끝 꺾쇠의 원본 윤곽
 
 
 @dataclass
@@ -455,6 +456,7 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                 or bool(getattr(m_first_, "bracket_span", None) and m_first_.bracket_span[0] <= sn <= m_first_.bracket_span[1]),
                 src_head={k: ([q * sx for q in v] if isinstance(v, list) else v * sx) for k, v in
                           ((getattr(score, "header_x", None) or {}).get(sid, {}).get(sn, {}) or {}).items()} or None))
+            layout.systems[-1].bracket_tip = getattr(m_first_, "bracket_tip", None)          # [v10.05]
             _gp = [m_.staff_gap for m_ in measures if getattr(m_, "staff_gap", None)]
             if _gp:                                          # [v10.02] 코다 앞에서 끊긴 오선(끊긴 곳, 다시 시작하는 곳, 줄 머리)
                 layout.systems[-1].gaps = [(q[0] * sx, q[1] * sx, (q[1] - q[2]) * sx) for q in _gp]

@@ -295,8 +295,9 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
             # SMuFL 대괄호 끝 꺾쇠(bracketTop/bracketBottom) — 굵은 획 왼쪽 끝에 붙인다
             font = smufl.get_font(smufl.size_for_staff_space(ss))
             if font is not None:
-                d.text((xb - bw / 2.0, y0 - ss * 0.15), "\uE003", font=font, fill=INK, anchor="ls")
-                d.text((xb - bw / 2.0, y1 + ss * 0.15), "\uE004", font=font, fill=INK, anchor="lt")
+                _tip = getattr(members[0], "bracket_tip", None)
+                _bracket_tip(d, font, "\uE003", xb - bw / 2.0, y0 - ss * 0.15, True, ss, _tip, xl, y0)
+                _bracket_tip(d, font, "\uE004", xb - bw / 2.0, y1 + ss * 0.15, False, ss, _tip, xl, y1)
 
     # 마디선: 종류별로 그린다(일반 / 도돌이 시작 / 도돌이 끝 / 종료선)
     def _thin(bx, y0, y1):
@@ -981,8 +982,8 @@ def _draw_gugak_extras(img, layout, orig_w, orig_h, F, ss, left_margin):
         if smufl.font_available():
             font = smufl.get_font(smufl.size_for_staff_space(ss))
             if font is not None:
-                d.text((xb - bw / 2.0, Y(y0) - ss * 0.15), "\uE003", font=font, fill=INK, anchor="ls")
-                d.text((xb - bw / 2.0, Y(y1) + ss * 0.15), "\uE004", font=font, fill=INK, anchor="lt")
+                _bracket_tip(d, font, "\uE003", xb - bw / 2.0, Y(y0) - ss * 0.15, True, ss, None)
+                _bracket_tip(d, font, "\uE004", xb - bw / 2.0, Y(y1) + ss * 0.15, False, ss, None)
     return img
 
 
@@ -1164,6 +1165,14 @@ def _src_beam_line(anchors, members, stem_up, layout, F, xoff):
     edge = -b[4] / 2.0 if stem_up else b[4] / 2.0
     return (b[0] * sx * F + xoff, _src_y(layout, F, b[1] + edge),
             b[2] * sx * F + xoff, _src_y(layout, F, b[3] + edge))
+
+
+def _bracket_tip(d, font, cp, x, y, top, ss, tip, xl=0.0, yl=0.0):
+    """대괄호 끝 꺾쇠. tip = {위?: 윤곽(칸)} — 원본에서 땄으면 그 모양대로(v10.05)."""
+    if not tip:
+        d.text((x, y), cp, font=font, fill=INK, anchor="ls" if top else "lt")
+        return
+    d.polygon([(xl + px * ss, yl + py * ss) for px, py in tip[top]], fill=INK)
 
 
 def _measure_left(layout, measure):

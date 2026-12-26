@@ -188,9 +188,9 @@ def _omitted_rest_voices(measure, pool, by_voice, capacity, full_keys):
         if not sl:
             continue
 
-        def _anchor(s):
+        def _anchor(s, k=1.1):
             # 같은 자리: 머리 폭 1.1배 이내(2도 때문에 옆으로 비킨 머리 포함)
-            near = [a for a in anchors if abs(a["x"] - s["x"]) <= 1.1 * max(a["w"], s["w"])]
+            near = [a for a in anchors if abs(a["x"] - s["x"]) <= k * max(a["w"], s["w"])]
             return min(near, key=lambda a: abs(a["x"] - s["x"])) if near else None
         # 시작 위치: 첫 음과 같은 자리의 기준 음 박 위치(다른 보표 포함). 없으면 보표 안 배치값.
         a0 = _anchor(sl[0])
@@ -202,8 +202,15 @@ def _omitted_rest_voices(measure, pool, by_voice, capacity, full_keys):
             if before and all(a["on"] == 0 for a in before):
                 pos = 0
         matched, bad = 0, False
+        wide = None
+        if a0 is None:                                   # [v10.05] 위 성부와 겹쳐 머리 하나 반만큼 비켜 찍힌 첫 음(오 내 사랑 30마디)
+            wide = _anchor(sl[0], 1.6)
+            if wide is not None and abs(wide["on"] - pos) <= 1:
+                matched += 1
         for s in sl:
             a = _anchor(s)
+            if a is not None and abs(a["on"] - pos) > 1 and s is not sl[0] and abs(a["x"] - s["x"]) > 0.6 * max(a["w"], s["w"]):
+                a = None                                 # [v10.05] 옆으로 떨어진 음은 다른 박이다(오 내 사랑 12마디: 8분 뒤의 16분)
             if a is not None:
                 matched += 1
                 if a["on"] - pos > 1 and any(abs(r["on"] - pos) <= 1 and abs(r["on"] + r["dur"] - a["on"]) <= 1

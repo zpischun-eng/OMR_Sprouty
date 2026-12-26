@@ -61,6 +61,16 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     notes = list(ctx.get("_bridge_notes") or [])          # [v6.30] 문서 읽기 단계의 알림(가상 마디줄 다시 읽기 등)
     barlines = ctx.get("barlines") or {}
     barline_types = ctx.get("barline_types") or {}
+    if not ctx.get("_stem_bars_done"):                  # [v10.05] 화음 기둥을 마디선으로 읽은 것
+        ctx["_stem_bars_done"] = True
+        try:
+            from omr_bridge import rebuild as _rbd, ink_check as _iks
+            _cut = _rbd.drop_stem_bars(_iks._gray(img, ctx.get("_upscale_factor") or 1.0), ctx)
+            if _cut:
+                notes.append(f"화음의 기둥을 마디선으로 읽은 {sum(len(v) for v in _cut.values())}곳을 지웠습니다")
+        except Exception:
+            import traceback
+            traceback.print_exc()
     score = score_model.build_from_context(ctx, barlines, barline_types)
     try:                                               # [v9.40] Audiveris가 놓친 마디선 — 넣고 다시 조립한다
         from omr_bridge import ink_check as _ikm
@@ -70,6 +80,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             ctx["_missed_barlines_done"] = True
             _ikm.insert_missed_barlines(ctx, barlines, _miss_bl)
             ctx["barlines"] = barlines
+            from omr_bridge import rebuild as _rbd2
+            _rbd2.drop_stem_bars(_ikm._gray(img, ctx.get("_upscale_factor") or 1.0), ctx)      # [v10.05] 새로 넣은 것이 화음 기둥이면 뺀다
             score = score_model.build_from_context(ctx, barlines, barline_types)
             notes.append("Audiveris가 놓친 마디선을 원본에서 찾아 넣었습니다: "
                          + ", ".join(f"{n_}마디 안" for n_, _l, _x in _miss_bl))
@@ -133,6 +145,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                                                      ctx.get("staff_groups") or {}, ctx.get("staff_left") or {})
         _ikb.detect_part_brackets(score, _ikb._gray(img, ctx.get("_upscale_factor") or 1.0), ctx.get("staff_groups") or {},
                                   ctx.get("staff_left") or {})                    # [v10.02]
+        from omr_bridge import rebuild as _rbb
+        _rbb.bracket_tips(score, _ikb._gray(img, ctx.get("_upscale_factor") or 1.0), ctx.get("staff_groups") or {}, ctx.get("staff_left") or {})   # [v10.05]
     except Exception:
         score.bracket_systems = set()
     try:                                               # [v4.50] X 머리 자리의 음표에 표시(인식 때는 검은 머리로 칠해 넣었다)
@@ -888,6 +902,12 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         import traceback
         traceback.print_exc()
     if _ai:
+        try:                                               # [v10.05] AI가 준 코드 자리를 원본에서 확인한다
+            from omr_bridge import rebuild as _rbs, ink_check as _iks2
+            _ai["chord_items"] = _rbs.snap_ai_chords(_ai["chord_items"], _iks2._gray(img, ctx.get("_upscale_factor") or 1.0), il)
+        except Exception:
+            import traceback
+            traceback.print_exc()
         text_items = text_items + _ai["chord_items"]
         notes += _ai["notes"]
         score.ai_report = _ai["report"]
@@ -990,6 +1010,9 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             if not any(t_["x0"] < w_["x1"] and t_["x1"] > w_["x0"] and abs(t_["y"] - w_["y"]) < il for t_ in header_items):
                 header_items.append(w_)
                 notes.append(f"그림 글자 지시어를 모양으로 읽었습니다: {w_['text']}")
+        from omr_bridge import rebuild as _rbr
+        header_items += _rbr.rehearsal_letters(_gw, score, _sg, ctx.get("staff_left") or {},
+                                               [i_ for i_ in header_items if i_.get("x1") is not None] + _harmony_items(score), il)       # [v10.05]
         _nav = _co.attach_nav(score, header_items, _sg, il)
         from omr_bridge import source_extras as _sxn
         _sy = _sxn.signs_from_pdf(ctx.get("pdf_glyphs"), _sg, _sy)                 # [v9.71]
@@ -1133,8 +1156,11 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         import traceback
         traceback.print_exc()
     try:                                                       # [v9.98] 겹쳐 보고 남은 선을 고친다
-        from omr_bridge import selfcheck as _sc
-        pm.notes += _sc.run(pm, doc.stacked_bgr)
+        from omr_bridge import selfcheck as _sc, rebuild as _rbk
+        _fk = _rbk.drop_false_keys(score, pm.staff_groups)                              # [v10.05]
+        if _fk:
+            pm.notes.append("임시표를 새 조표로 읽은 것을 지웠습니다: " + ", ".join(f"{q_}마디" for q_ in _fk))
+        pm.notes += _sc.run(pm, doc.stacked_bgr, _gl)
         _ft.flag_widths(pm.score, _gl, pm.staff_groups)                                  # [v10.04] 이음줄을 다 맞춘 뒤에(꼬리에 걸친 짧은 붙임줄 — 잠보 13마디)
     except Exception:
         import traceback
@@ -1312,6 +1338,18 @@ def absorb_volta_numbers(score, text_items, staff_groups, il):
     return keep
 
 
+def _harmony_items(score):
+    """음에 붙은 코드 이름의 자리들(글자 항목 꼴)."""
+    out = []
+    for m in score.measures:
+        for e in m.elements:
+            for h in (getattr(e, "harmony", None), getattr(e, "harmony2", None)):
+                if h and h.get("x") is not None and h.get("y") is not None:
+                    w = (h.get("bw") or 20.0) / 2.0
+                    out.append({"x0": h["x"] - w, "x1": h["x"] + w, "y": h["y"]})
+    return out
+
+
 def attach_pdf_chords(score, text_items, staff_groups, il):
     """[v3.00] PDF 글자(원본 자리) 중 코드 이름을 그 아래 보표의 가장 가까운 음에 붙인다.
     조건: 코드 문법(근음 대문자) + 어떤 보표 맨 윗줄보다 0.3~6칸 위. 반환: (남은 글자들, 붙인 수)."""
@@ -1402,6 +1440,8 @@ def attach_pdf_chords(score, text_items, staff_groups, il):
         e = min(cand, key=lambda q: _dx(q, cx))
         h = _ch.parse(t)
         h.update({"x": cx, "y": cy, "src": it.get("src") or "pdf"})
+        if it.get("measured"):                                        # [v10.05] AI 글자지만 자리는 원본에서 확인했다
+            h["measured"] = True
         if it.get("x0") is not None and it.get("x1") is not None:
             h["bw"] = float(it["x1"]) - float(it["x0"])               # [v7.43] 글자 굵기 재기용 너비·높이
         if it.get("h"):

@@ -1023,7 +1023,7 @@ def diff_page(pd):
 _HIDDEN_MIN = {"breath": 0.93, "accent": 0.93, "staccatissimo": 0.95}      # 셈여림(dyn:…)은 0.9
 
 
-def hidden_symbols(pd, masks):
+def hidden_symbols(pd, masks, dyn_min=0.9):
     """[v9.98] '글자'로 여긴 띠 속에 홀로 찍힌 악상 기호(셈여림·숨표·악센트) 가운데 편집 악보에 없는 것 — 코드 이름·빠르기말 줄에 함께
     있어 차이에서 빠졌다(천개의 바람 mp, 산타 루치아 f). 글꼴 모양과 또렷이 닮고 옆에 글자가 붙어 있지 않은 것만.
     반환 [{x, y, w, h, key, score, mask}]"""
@@ -1050,7 +1050,7 @@ def hidden_symbols(pd, masks):
             continue                                       # 낱말의 한 글자
         sc = brush.match_templates(q, il)
         key = max(sc, key=sc.get) if sc else None
-        if key is None or sc[key] < (0.9 if key.startswith("dyn:") else _HIDDEN_MIN.get(key, 9.0)):
+        if key is None or sc[key] < (dyn_min if key.startswith("dyn:") else _HIDDEN_MIN.get(key, 9.0)):
             continue
         out.append({"x": x, "y": y, "w": w, "h": h, "key": key, "score": round(float(sc[key]), 2), "mask": q})
     return out

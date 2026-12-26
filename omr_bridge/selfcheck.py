@@ -702,6 +702,24 @@ def _fix_tuplet(score, blob, a, miss, il, sx, sy, u):
     return True
 
 
+def _fix_dynamic(score, blob, a, il, sx, sy, u):
+    """[v10.05] 원본에만 있는 셈여림(그 보표의 음을 못 읽어 붙일 데가 없던 것 — 오 내 사랑 30마디 p) → 가까운 음에 붙인다."""
+    from omr_bridge import brush
+    if not (0.8 * il <= blob["h"] <= 2.8 * il and 0.8 * il <= blob["w"] <= 4.5 * il):
+        return False
+    sc = {k: v for k, v in brush.match_templates(a[blob["y"]:blob["y"] + blob["h"], blob["x"]:blob["x"] + blob["w"]] > 0, il).items()}
+    key = max(sc, key=sc.get) if sc else None
+    if not key or not key.startswith("dyn:") or sc[key] < 0.7:
+        return False
+    cx, cy = (blob["x"] + blob["w"] / 2.0) / sx, (blob["y"] + blob["h"] / 2.0) / sy
+    c = [(abs(e.src_bbox[0] + e.src_bbox[2] / 2.0 - cx) + 0.4 * abs(e.src_bbox[1] - cy), id(e), e) for m in score.measures for e in m.elements
+         if e.kind == "note" and not e.is_grace and e.src_bbox and not e.dynamic and abs(e.src_bbox[0] - cx) < 4 * il / sx and abs(e.src_bbox[1] - cy) < 9 * il / sy]
+    if not c:
+        return False
+    u.set(min(c)[2], dynamic={"key": key[4:], "x": float(cx), "y": float(cy), "auto": True})
+    return True
+
+
 def _fix_mark(score, blob, a, il, sx, sy, u):
     """원본에만 있는 악센트류 → 바로 위·아래 음에 붙인다(가사에 붙어 글자로 여겨진 것 포함)."""
     from omr_bridge import brush
@@ -887,6 +905,7 @@ def fix_marks(pm, bgr, blobs):
                        (lambda u: _fix_hook(score, q, miss, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] else None,
                        (lambda u: _fix_dot(score, q, miss, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] and q["w"] < 1.4 * il else None,
                        (lambda u: _fix_mark(score, q, a, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] else None,
+                       (lambda u: _fix_dynamic(score, q, a, il, sx, sy, u)) if q["miss"] > 5 * q["extra"] else None,
                        (lambda u: _fix_time(score, q, a, b, il, sx, sy, pm.staff_groups, u)) if q["miss"] and q["extra"] and q["h"] > 1.2 * il else None,
                        (lambda u: _fix_flag(score, q, a, il, sx, sy, u)) if q["miss"] > 2 * q["extra"] else None,
                        (lambda u: _fix_pitch(score, q, a, il, sx, sy, u, 1)) if q["miss"] and q["extra"] else None,
@@ -919,7 +938,7 @@ def fix_hidden(pm, bgr):
     page = _Page(pm, bgr)
     score, sx, sy = pm.score, pm.sx, pm.sy
     _b, masks, il = page.look()
-    todo, out = page.vf.hidden_symbols(page.pd, masks), []
+    todo, out = page.vf.hidden_symbols(page.pd, masks, 0.87), []          # 넣어 본 뒤 원본과 겹치는지 다시 확인하므로 조금 느슨하게
     for q in todo:
         cx, cy = (q["x"] + q["w"] / 2.0) / sx, (q["y"] + q["h"] / 2.0) / sy
         px = (q["x"] + q["w"] / 2.0, q["y"] + q["h"] / 2.0)
@@ -952,7 +971,74 @@ def fix_hidden(pm, bgr):
     return sorted(set(out))
 
 
-def run(pm, bgr):
+def fix_measures(pm, bgr, gray, blobs):
+    """[v10.05] 음표가 남거나 어긋난 마디를 원본에서 처음부터 다시 읽는다(rebuild). 다시 그려 차이가 뚜렷이 줄 때만. 반환: 마디들."""
+    from omr_bridge import rebuild as rb
+    from score import editing as ed
+    page = _Page(pm, bgr)
+    score, sy = pm.score, pm.sy
+    by_no = {m.number: m for m in score.measures}
+    blobs, _m, il = page.look()
+    good = ("ok", "anacrusis", "time_change")
+
+    def bad():
+        return {k for k, v in ed.validate(score).items() if v[0] not in good}
+    todo = {}
+    bad0 = bad()
+    for q in blobs:
+        m = by_no.get(q["measure"])
+        if m is None or m.system not in pm.staff_groups:
+            continue
+        cy = q["y"] + q["h"] / 2.0
+        sn, d = min(((k + 1, max(ys[0] * sy - cy, cy - ys[4] * sy, 0.0)) for k, ys in enumerate(pm.staff_groups[m.system])), key=lambda t: t[1])
+        if d < 4.5 * il:
+            k = (m.number, sn)
+            todo[k] = todo.get(k, 0) + q["miss"] + q["extra"]
+    for no in bad0:                                       # 그림은 같아도 성부를 잘못 나눠 박자가 틀린 마디
+        m = by_no.get(no)
+        for sn in range(1, len(pm.staff_groups.get(m.system) or []) + 1):
+            todo.setdefault((no, sn), 0)
+    out = []
+    for (no, sn), w in sorted(todo.items(), key=lambda t: -t[1]):
+        if w < 0.45 * il * il and no not in bad0:
+            continue
+        m = by_no[no]
+        s = rb.snapshot(score, m)
+        try:
+            ok = rb.rebuild(score, gray, pm.staff_groups, m, sn)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            ok = False
+        if ok:
+            nb, _m, _i = page.look()
+            b1 = bad()
+            gain = _weight(blobs) - _weight(nb)
+            if len(b1) <= len(bad0) and (gain >= 0.3 * il * il or (gain >= 0 and len(b1) < len(bad0))):
+                blobs, bad0 = nb, b1
+                out.append(no)
+                continue
+        rb.restore(score, m, s)
+    for no in sorted(bad0):                               # 보표 하나씩으로는 박자가 맞지 않던 마디는 모든 보표를 함께 바꿔 본다
+        m = by_no[no]
+        s = rb.snapshot(score, m)
+        try:
+            ok = [rb.rebuild(score, gray, pm.staff_groups, m, sn) for sn in range(1, len(pm.staff_groups.get(m.system) or []) + 1)]
+        except Exception:
+            ok = []
+        if sum(ok) >= 2:
+            b1 = bad()
+            if len(b1) < len(bad0):
+                nb, _m, _i = page.look()
+                if _weight(nb) <= _weight(blobs):
+                    blobs, bad0 = nb, b1
+                    out.append(no)
+                    continue
+        rb.restore(score, m, s)
+    return sorted(set(out))
+
+
+def run(pm, bgr, gray=None):
     """page_builder가 쪽을 다 만든 뒤 부른다. 반환: 안내 글 목록."""
     if not pm.score.measures or not pm.staff_groups:
         return []
@@ -963,6 +1049,17 @@ def run(pm, bgr):
     got, blobs = fix_arcs(pm, bgr)
     if got:
         out.append("원본과 겹쳐 보고 이음줄·붙임줄을 원본 선대로 고쳤습니다: " + ", ".join(f"{q}마디" for q in got))
+    if gray is not None:
+        try:
+            from omr_bridge import finetune as _ft0
+            _ft0.voices_by_stem(pm.score)                     # 성부만 다시 나누면 되는 마디는 먼저 끝낸다
+        except Exception:
+            pass
+        got = fix_measures(pm, bgr, gray, blobs)
+        if got:
+            out.append("음표가 빠지거나 어긋난 마디를 원본에서 다시 읽었습니다: " + ", ".join(f"{q}마디" for q in got))
+            fix_hidden(pm, bgr)                                # 붙일 음이 없어 못 넣은 셈여림(오 내 사랑 30마디 p)
+            _g2, blobs = fix_arcs(pm, bgr)
     if blobs:
         got = fix_marks(pm, bgr, blobs)
         if got:

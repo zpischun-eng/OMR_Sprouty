@@ -55,7 +55,7 @@ def scan(score):
                 put("dynamic", m.number, d.get("x") is not None and d.get("y") is not None)
             for h in (getattr(e, "harmony", None), getattr(e, "harmony2", None)):
                 if h:
-                    put("chord", m.number, h.get("x") is not None and h.get("y") is not None and h.get("src") != "ai")      # AI가 준 자리는 어림이다
+                    put("chord", m.number, h.get("x") is not None and h.get("y") is not None and (h.get("src") != "ai" or bool(h.get("measured"))))      # AI가 준 자리는 어림이다
         for g, _complete in tuplet_groups(m.elements):
             e0 = g[0]
             if not getattr(e0, "tup_hide", False):
