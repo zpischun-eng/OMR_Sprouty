@@ -459,6 +459,23 @@ def _syn_ok(ink, q):
     return bool(s) and s[0][1] == q and s[0][0] >= 0.7 and (len(s) < 2 or s[0][0] - s[1][0] >= 0.04)
 
 
+def _is_coda(ink, il):
+    """코다: 한 덩어리, 속에 비슷한 크기의 빈 칸 넷이 2×2로 있고, 십자 끝이 고리 밖으로 나가 네 귀퉁이는 비어 있다."""
+    h, w = ink.shape
+    a = cv2.copyMakeBorder(ink.astype(np.uint8), 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+    n, _l, st, _c = cv2.connectedComponentsWithStats(a, connectivity=8)
+    if n < 2 or max(int(s[4]) for s in st[1:]) < 0.97 * int(a.sum()):
+        return False
+    k, _l, st, c = cv2.connectedComponentsWithStats(1 - a, connectivity=4)
+    hs = [(int(st[j][4]), c[j][0] / w, c[j][1] / h) for j in range(1, k) if st[j][0] > 0 and st[j][1] > 0 and st[j][4] > 0.02 * il * il]
+    if len(hs) != 4 or max(q[0] for q in hs) > 2.2 * min(q[0] for q in hs):
+        return False
+    if {(q[1] > 0.5, q[2] > 0.5) for q in hs} != {(False, False), (False, True), (True, False), (True, True)}:
+        return False
+    ch, cw = max(1, int(0.1 * h)), max(1, int(0.12 * w))
+    return not (ink[:ch, :cw].any() or ink[:ch, -cw:].any() or ink[-ch:, :cw].any() or ink[-ch:, -cw:].any())
+
+
 def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=110, ds_boxes=()):
     """[v9.40] 그림으로만 찍힌 지시어(Fine·D.C.·rit. 등), 빠진 코드 이름(한 글자 C·F·G 포함), 세뇨·코다 기호.
     covered: 이미 읽은 글자 상자들, chord_boxes: [(글자, x0, y0, x1, y1)] 이미 읽은 코드(한 글자 코드의 본보기).
@@ -475,6 +492,9 @@ def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=
         # 세뇨·코다: 거의 정사각형~세로로 길쭉, 2~4.2칸
         if above and 1.9 * il <= h <= 4.3 * il and 0.55 <= w / float(h) <= 1.25:
             ink = gray[y0:y1, x0:x1] < 140
+            if _is_coda(ink, il):                          # [v10.10] 글꼴마다 갸름한 정도가 달라도 짜임은 같다
+                syms.append({"kind": "coda", "x": (x0 + x1) / 2.0, "y": (y0 + y1) / 2.0, "h": float(h), "line": line, "score": 1.0})
+                continue
             best = (0.0, None)
             for kind, cp in (("segno", "\uE047"), ("coda", "\uE048")):
                 for f in np.arange(0.6, 1.45, 0.05):

@@ -787,7 +787,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             _ss.measure_key_xs(score, _gq2, groups, ctx.get("staff_clefs") or {})
             _sx.measure_brace(score, ik._gray(img, up), groups, ctx.get("staff_left") or {}, ctx.get("staff_parts") or {})
             from omr_bridge import glyph_sync as _gsb
-            _gsb.brace_shapes(score, ik._gray(img, up), groups, ctx.get("staff_left") or {}, ctx.get("staff_parts") or {})      # [v11.00]
+            _gsb.brace_shapes(score, ik._gray(img, up), groups, ctx.get("staff_left") or {}, ctx.get("staff_parts") or {})      # [v10.10]
         except Exception:
             import traceback
             traceback.print_exc()
@@ -960,7 +960,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                     if isinstance(it, dict) and all(k in it for k in ("x0", "x1", "y", "h"))]
     try:
         from omr_bridge import glyph_sync as _gsh
-        header_items = _gsh.drop_chord_headers(header_items)                                         # [v11.00]
+        header_items = _gsh.drop_chord_headers(header_items)                                         # [v10.10]
         _gvt = ik._gray(img, ctx.get("_upscale_factor") or 1.0)
         _tv = _gsh.text_voltas(score, _gvt, header_items, ctx.get("staff_groups") or {})
         if _tv:
@@ -1175,7 +1175,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         _ta = _rbk.touched_accidentals(score, _gl, pm.staff_groups)                      # [v10.06]
         if _ta:
             pm.notes.append("다른 기호에 닿아 있던 임시표를 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _ta))
-        score._glyphs = ctx.get("glyphs") or None                                        # [v11.00]
+        score._glyphs = ctx.get("glyphs") or None                                        # [v10.10]
         from omr_bridge import glyph_sync as _gs
         _gs.brackets(score, _gl, pm.staff_groups)
         pm.notes += _gs.run(score, _gl, score._glyphs, pm.staff_groups, ctx.get("staff_clefs") or {})

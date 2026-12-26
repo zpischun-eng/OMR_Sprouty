@@ -74,7 +74,7 @@ def _render_pdf_page_to_image(pdf_path: str, page_index: int = 0,
         raise OmrBridgeError("PDF에 페이지가 없습니다.")
     page = pdf[page_index]
     from omr_bridge.book import page_dpi
-    dpi = page_dpi([page.get_size()], dpi)                # [v10.07] 쪽 크기가 비정상으로 큰 PDF
+    dpi = page_dpi([page.get_size()], dpi)                # [v10.10] 쪽 크기가 비정상으로 큰 PDF
     scale = dpi / 72.0
     bitmap = page.render(scale=scale)
     pil_image = bitmap.to_pil()
@@ -254,7 +254,7 @@ def attach_pdf_text(ctx, pdf_meta, pdf_page_warnings):
                 pdf_meta["pdf"], pdf_meta["page"], pdf_meta["dpi"], pdf_meta["x0"], pdf_meta["y0"])
         except Exception:
             ctx["pdf_time_sigs"] = []
-        try:                                                  # [v11.00] 음악 글꼴을 모양으로 읽는다(어느 악보 프로그램이든)
+        try:                                                  # [v10.10] 음악 글꼴을 모양으로 읽는다(어느 악보 프로그램이든)
             from omr_bridge import pdf_glyphs as _pg
             ctx["glyphs"] = _pg.from_pdf(pdf_meta, ctx["staves"])
             if ctx["glyphs"]:

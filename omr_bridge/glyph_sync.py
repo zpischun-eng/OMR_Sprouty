@@ -1,5 +1,5 @@
 # omr_bridge/glyph_sync.py
-"""[v11.00] PDF 음악 글꼴에서 정확히 읽은 기호(pdf_glyphs)로 모델을 맞춘다: 마디 가운데 음자리표, 임시표, 아르페지오.
+"""[v10.10] PDF 음악 글꼴에서 정확히 읽은 기호(pdf_glyphs)로 모델을 맞춘다: 마디 가운데 음자리표, 임시표, 아르페지오.
 중괄호와 아르페지오 물결은 글꼴이 없어도(그림뿐인 악보) 원본 잉크의 윤곽을 그대로 딴다."""
 import cv2
 import numpy as np
@@ -456,7 +456,7 @@ def text_voltas(score, gray, items, staff_groups):
                 continue
             j = i
             while j < len(ms) and not ms[j].ending and ms[j]._src_bounds[0] < b - 1.5 * il:
-                ms[j].ending = t.group(1)
+                ms[j].ending = int(t.group(1))
                 j += 1
             ms[i].ending_ys = [float(y)]
             got.append(ms[i].number)

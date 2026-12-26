@@ -1,5 +1,5 @@
 # omr_bridge/pdf_glyphs.py
-"""[v11.00] PDF 속 음악 글꼴 읽기 — 악보 프로그램이 만든 PDF에는 음표 머리·임시표·쉼표·꼬리·음자리표가 '글자'로 들어 있다.
+"""[v10.10] PDF 속 음악 글꼴 읽기 — 악보 프로그램이 만든 PDF에는 음표 머리·임시표·쉼표·꼬리·음자리표가 '글자'로 들어 있다.
 그림에서 짐작할 필요 없이 무엇이 어디에 있는지 그대로 안다.
 
 글자 번호는 글꼴마다(파일마다 다시 매기기도 한다) 다르므로 번호표를 쓰지 않고 모양을 본다: 글자를 하나씩 따로 그려
@@ -274,12 +274,12 @@ def _ref_shapes(ch):
     if ch not in _REF:
         from PIL import Image, ImageDraw, ImageFont
         if not _FONTS:
+            import glob
             import os
-            import matplotlib
-            d = os.path.join(os.path.dirname(matplotlib.__file__), "mpl-data", "fonts", "ttf")
-            for n in ("DejaVuSans", "DejaVuSans-Bold", "DejaVuSerif", "DejaVuSerif-Bold", "DejaVuSans-Oblique", "DejaVuSerif-Italic", "STIXGeneral", "STIXGeneralItalic"):
+            from score import smufl                       # 앱에 함께 들어 있는 글꼴들(배포판에는 다른 글꼴이 없다)
+            for n in sorted(glob.glob(os.path.join(smufl._FONT_DIR, "*.ttf"))):
                 try:
-                    _FONTS.append(ImageFont.truetype(os.path.join(d, n + ".ttf"), 80))
+                    _FONTS.append(ImageFont.truetype(n, 80))
                 except Exception:
                     pass
         r = []
@@ -316,7 +316,7 @@ def distrusted_fonts(pdf_path, page_index):
 
 
 def text_trust(pdf_path, page_index):
-    """[v11.00] {글꼴 이름: (믿을까?, 견준 글자 수, 가운데값)} — 글자 번호와 실제 모양이 다른 글꼴(기호 글꼴, 번호를 다시 매긴 글꼴)을 가린다.
+    """[v10.10] {글꼴 이름: (믿을까?, 견준 글자 수, 가운데값)} — 글자 번호와 실제 모양이 다른 글꼴(기호 글꼴, 번호를 다시 매긴 글꼴)을 가린다.
     그런 글꼴의 글자를 제목·코드·가사로 옮기면 악보 위에 커다란 'œ'나 'B Cm/BM'이 찍힌다(네버앤딩스토리·아름다운 이별)."""
     import pypdfium2 as pdfium
     import pypdfium2.raw as R
@@ -352,7 +352,7 @@ def text_trust(pdf_path, page_index):
             v = looks_like(a[0], chr(u))
             if v is not None:
                 val.setdefault(name, []).append(v)
-        return {n: (float(np.median(v)) >= (0.45 if len(v) >= 3 else 0.25), len(v), round(float(np.median(v)), 2)) for n, v in val.items()}
+        return {n: (float(np.median(v)) >= (0.45 if len(v) >= 3 else 0.35), len(v), round(float(np.median(v)), 2)) for n, v in val.items()}
 
 
 def from_pdf(meta, staves):

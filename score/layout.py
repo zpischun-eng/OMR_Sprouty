@@ -409,7 +409,7 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                                              "xs": [q * sx for q in _tk] if _tk else None})
                     _n_cancel = abs(_pf) if (_pf and (_nx.key_change == 0 or (_pf > 0) != (_nx.key_change > 0)
                                                     or abs(_nx.key_change) < abs(_pf))) else 0
-                    if _tk and len(_tk) == abs(_nx.key_change) and _n_cancel:       # [v11.00] 제자리표 없이 새 조표만 찍는 악보(안되나요)
+                    if _tk and len(_tk) == abs(_nx.key_change) and _n_cancel:       # [v10.10] 제자리표 없이 새 조표만 찍는 악보(안되나요)
                         layout.key_marks[-1]["prev"], _n_cancel = 0, 0
                     if _tk and len(_tk) != _n_cancel + abs(_nx.key_change):
                         layout.key_marks[-1]["xs"] = None

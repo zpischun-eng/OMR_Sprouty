@@ -180,7 +180,7 @@ def _joined(gray, a, b, il):
 
 
 def glyph_heads(glyphs, ys, x0, x1, ylim=None, dy=0.45, size=1.0):
-    """[v11.00] PDF 음악 글꼴에서 읽은 머리 — find_heads와 같은 꼴 [(cx, cy, 계단, 속 빔?, w, h)] 과 온음표 [(…)]."""
+    """[v10.10] PDF 음악 글꼴에서 읽은 머리 — find_heads와 같은 꼴 [(cx, cy, 계단, 속 빔?, w, h)] 과 온음표 [(…)]."""
     il = _il(ys)
     out, whole = [], []
     for g in glyphs:
@@ -214,7 +214,7 @@ def _line_thickness(gray, ys, x0, x1):
 
 
 def _ink_flags(gray, c, il, lt):
-    """[v11.00] 꼬리 수: 기둥 끝에서 가장 가까운 머리 앞까지, 기둥 바로 오른쪽의 잉크 토막(오선보다 두꺼운 것)만 센다.
+    """[v10.10] 꼬리 수: 기둥 끝에서 가장 가까운 머리 앞까지, 기둥 바로 오른쪽의 잉크 토막(오선보다 두꺼운 것)만 센다.
     (굵은 오선·화음 안쪽 머리를 꼬리로 세어 4분음표 화음이 8분이 되던 것 — 눈의 꽃)"""
     x, y0, y1 = c["stem"]
     H, W = gray.shape[:2]
@@ -232,7 +232,7 @@ def _ink_flags(gray, c, il, lt):
 
 
 def _glyph_flag(glyphs, c, il):
-    """[v11.00] 이 기둥 끝에 찍힌 꼬리 글자의 개수. 음악 글꼴이 없으면 None."""
+    """[v10.10] 이 기둥 끝에 찍힌 꼬리 글자의 개수. 음악 글꼴이 없으면 None."""
     if not glyphs:
         return None
     x, y0, y1 = c["stem"]
@@ -266,7 +266,7 @@ def _own_stem(gray, hd, heads, st, il, up):
 
 
 def ink_rests(gray, ys, x0, x1, busy):
-    """[v11.00] 그림뿐인 악보의 쉼표(4분·8분·16분)를 모양으로 찾는다 — 제자리(오선 가운데)에 있고 옆이 비어 있을 때만. [(key, x0, y0, x1, y1)]"""
+    """[v10.10] 그림뿐인 악보의 쉼표(4분·8분·16분)를 모양으로 찾는다 — 제자리(오선 가운데)에 있고 옆이 비어 있을 때만. [(key, x0, y0, x1, y1)]"""
     il = _il(ys)
     out = []
     ink = (gray < _DARK).astype(np.uint8)
@@ -430,7 +430,7 @@ def _clen(c):
 
 
 def _mark_triplets(ch, glyphs, ys, il, lim):
-    """[v11.00] 셋잇단 3이 가운데에 선 화음들(같은 기둥 방향, 짧은 음 셋의 길이)에 표시한다. 겹치거나 못 찾은 3이 있으면 False."""
+    """[v10.10] 셋잇단 3이 가운데에 선 화음들(같은 기둥 방향, 짧은 음 셋의 길이)에 표시한다. 겹치거나 못 찾은 3이 있으면 False."""
     for g in glyphs or []:
         if g["key"] != "tup3":
             continue
@@ -465,7 +465,7 @@ def _voices(ch, rests, cap, il):
     """화음·쉼표를 성부로 나눈다: (믿음 3~1, [(화음 목록, 쉼표 목록)]) 또는 None. 박자가 꼭 맞는 것만."""
     L = lambda cs, rs: sum(_clen(c) for c in cs) + sum(r.quarter_length() for r in rs)
     xs = sorted((c["stem"][0] + (-0.6 if c["up"] else 0.6) * il, c["up"]) for c in ch)
-    clash = any(b[0] - a[0] < (0.9 if a[1] != b[1] else 0.6) * il for a, b in zip(xs, xs[1:]))      # [v11.00] 방향이 같으면 촘촘해도 한 성부(아시나요)
+    clash = any(b[0] - a[0] < (0.9 if a[1] != b[1] else 0.6) * il for a, b in zip(xs, xs[1:]))      # [v10.10] 방향이 같으면 촘촘해도 한 성부(아시나요)
     n = len(rests)
     subs = [[r for i, r in enumerate(rests) if k >> i & 1] for k in range(2 ** n)] if n <= 4 else [list(rests)]
     subs.sort(key=lambda s: -len(s))
@@ -519,7 +519,7 @@ def _fits(main, rs, part, cap, il):
 
 
 def _glyph_rests(glyphs, gray, ys, x0, x1, old, sn):
-    """[v11.00] PDF 음악 글꼴의 쉼표들 — 이미 있는 쉼표는 그대로 쓰고 빠진 것은 새로 만든다. 글자가 없는 쉼표는 뺀다."""
+    """[v10.10] PDF 음악 글꼴의 쉼표들 — 이미 있는 쉼표는 그대로 쓰고 빠진 것은 새로 만든다. 글자가 없는 쉼표는 뺀다."""
     from score.model import Element
     il = _il(ys)
     out, used = [], set()
@@ -598,7 +598,7 @@ def rebuild(score, gray, staff_groups, m, sn):
         v = _voices(ch, rests, cap, il)
         if v and (best is None or v[0] > best[0]):
             best = v
-    if best is None and m.target_capacity is not None:   # [v11.00] 음이 빠진 채 셈한 마디 길이를 이 마디의 박자로 삼은 것 — 악보의 박자로도 본다
+    if best is None and m.target_capacity is not None:   # [v10.10] 음이 빠진 채 셈한 마디 길이를 이 마디의 박자로 삼은 것 — 악보의 박자로도 본다
         ts = (score.beats, score.beat_type)
         for q in sorted(score.measures, key=lambda q: q.number):
             if q.number <= m.number and getattr(q, "time_sig_change", None):
