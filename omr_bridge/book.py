@@ -415,6 +415,8 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
     for gl in (getattr(sc, "glissandos", None) or []):     # [v8.10] 물결 글리산도 원본 높이
         gl["y1"] += dy
         gl["y2"] += dy
+        if gl.get("shape"):                              # [v10.02] 둘째 쪽부터 물결 모양이 첫 쪽에 그려졌다
+            gl["shape"] = [([(px, py + dy) for px, py in pts], hole) for pts, hole in gl["shape"]]
     for m_ in sc.measures:                               # [v2.54] 볼타 원본 높이
         if getattr(m_, "ending_ys", None):
             m_.ending_ys = [y_ + dy for y_ in m_.ending_ys]

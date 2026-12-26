@@ -1328,6 +1328,9 @@ def page_view(layout, y0: float):
     out.hairpins = [_dc.replace(h, y=h.y - y0) for h in layout.hairpins]
     out.marks = [{k: (v - y0 if k in ("y", "y1", "y2") and v is not None else v) for k, v in mk.items()}
                  for mk in getattr(layout, "marks", [])]
+    for mk in out.marks:                                 # [v10.02] 물결 글리산도의 윤곽도 쪽마다 옮긴다
+        if mk.get("shape"):
+            mk["shape"] = [([(px, py - y0) for px, py in pts], hole) for pts, hole in mk["shape"]]
     out.dynamics = [_dc.replace(d, y=d.y - y0) for d in layout.dynamics]
     out.key_marks = list(getattr(layout, "key_marks", []))
     out.ts_courtesy = list(getattr(layout, "ts_courtesy", []))          # [v6.74]

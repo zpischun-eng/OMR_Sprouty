@@ -11739,7 +11739,7 @@ def recover_wavy_glissandos(score, gray, staff_groups):
                     # 오르내림: 앞 꼭짓점에서 0.2칸 넘게 되돌아설 때만 한 번(잡음·톱니는 세지 않음)
                     k_ = max(3, int(0.15 * il)) | 1
                     sm = np.convolve(mids_d, np.ones(k_) / k_, mode="valid")
-                    hyst = 0.13 * il
+                    hyst = (0.13 if bw >= 5 * il else 0.2) * il      # [v10.02] 낮고 긴 물결(오 내 사랑 22마디)
                     turns, dirn = 0, 0
                     lo_ = hi_ = float(sm[0]) if sm.size else 0.0
                     for v_ in sm:                             # [v10.02] 낮은 물결은 첫 값에서 재면 끝내 방향이 정해지지 않았다

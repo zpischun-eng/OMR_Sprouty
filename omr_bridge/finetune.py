@@ -146,6 +146,13 @@ def drop_text_rests(score, staff_groups):
             y, h = e.src_bbox[1] + e.src_bbox[3] / 2.0, e.src_bbox[3]
             if h < (1.9 if e.duration_base == 4 else 1.55) * il and max(ys[0] - y, y - ys[4]) > 1.2 * il:
                 m.elements.remove(e)
+                mate = min((q for q in m.elements if q.staff_no == e.staff_no and q.src_bbox), key=lambda q: abs(q.src_bbox[0] - e.src_bbox[0]), default=None)
+                if mate is not None:                          # 그 쉼표에 걸려 있던 쐐기·셈여림은 옆 음으로 옮긴다(봄이 오면 22마디)
+                    for hp in getattr(score, "hairpins", None) or []:
+                        hp.start = mate if hp.start is e else hp.start
+                        hp.stop = mate if hp.stop is e else hp.stop
+                    if getattr(e, "dynamic", None) and not getattr(mate, "dynamic", None):
+                        mate.dynamic = e.dynamic
                 out.append(m.number)
     return out
 

@@ -143,10 +143,6 @@ def sync(score, gray, staff_groups, blobs=None, singles=False):
                 mains = [(m, e) for m, e in al if e.kind == "note" and not e.is_grace and e in m.elements and e.src_bbox[2] >= 1.05 * il
                          and cen(e)[0] > gx1 + 0.1 * il and e.src_bbox[0] - gx1 < 3.0 * il
                          and not (gx0 - 0.3 * il <= cen(e)[0] <= gx1 - 0.1 * il and gy0 - 0.4 * il <= cen(e)[1] <= gy1 + 0.2 * il)]
-                for b in blobs or []:                        # 꾸밈음 머리의 잉크는 '못 읽은 음'이 아니다
-                    if len(g) > 1 and b.get("kind") in ("head", "other", "dot") and any(
-                            abs((b["box"][0] + b["box"][2]) / 2.0 - q["cx"]) < 0.4 * il and abs((b["box"][1] + b["box"][3]) / 2.0 - q["cy"]) < 0.4 * il for q in g):
-                        b["kind"] = "used"
                 if not mains and len(g) > 1:                 # 본음까지 통째로 놓친 마디(오 내 사랑 30마디): 꾸밈음부터 넣어 둔다
                     m = next((q for q in ms if getattr(q, "_src_bounds", None) and q._src_bounds[0] < gx0 and gx1 < q._src_bounds[1]
                               and not any(e.staff_no == sn and e.kind == "note" for e in q.elements)), None)
@@ -157,6 +153,10 @@ def sync(score, gray, staff_groups, blobs=None, singles=False):
                     m, main = min(mains, key=lambda t: t[1].src_bbox[0])
                 if m is None:
                     continue
+                for b in blobs or []:                        # 꾸밈음 머리의 잉크는 '못 읽은 음'이 아니다
+                    if len(g) > 1 and b.get("kind") in ("head", "other", "dot") and any(
+                            abs((b["box"][0] + b["box"][2]) / 2.0 - q["cx"]) < 0.4 * il and abs((b["box"][1] + b["box"][3]) / 2.0 - q["cy"]) < 0.4 * il for q in g):
+                        b["kind"] = "used"
                 if getattr(main, "cue", None):
                     continue
                 have = [e for e in m.elements if e.is_grace and e.staff_no == sn and e.src_bbox and any(
