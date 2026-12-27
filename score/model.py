@@ -766,6 +766,14 @@ def attach_lyrics(score, tokens, interline):
         a = max(left, key=cx_)
         b = min(right, key=cx_) if right else None
         gap = (cx_(b) - cx_(a)) if b is not None else 1e9
+        if tk["text"] == "-" and tk.get("hw") and not (b is None and a.duration_base == 1):
+            # [v10.20] 음 하나를 길게 끄는 여러 붙임표('‐‐‐‐')를 글자로 이어 붙이면 간격이 어긋난다 — 하나하나 원본 자리에(오직 너뿐인 나를)
+            ma = next((m for m in score.measures if any(q is a for q in m.elements)), None)
+            if ma is not None:
+                ma.nav = list(getattr(ma, "nav", None) or []) + [
+                    {"kind": "lyric_dash", "x": tk["x"], "y": tk["y"] + (tk.get("hdy") or 0.0), "h": tk["h"], "hw": tk["hw"], "symbol_only": True}]
+            missed += 1
+            continue
         # 같은 낱말의 이어지는 글자(음표 하나에 "그리"·"스도"처럼 두 글자) — 붙은 음절 바로 옆이면 그 음에
         near = None
         for e in cands:

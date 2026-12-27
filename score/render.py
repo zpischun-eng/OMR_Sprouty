@@ -1339,11 +1339,14 @@ def _draw_mark(d, mk, X, Y, ss, F):
         d.line([X(mk["x"]) - hw, Y(mk["y"]), X(mk["x"]) + hw, Y(mk["y"])], fill=INK,
                width=max(2, int(round((mk.get("h") or ss) * F * 0.07))))
         return
-    if kind in ("segno", "coda") and mk.get("poly"):          # [v10.10] 원본 글꼴의 윤곽
+    if kind in ("segno", "coda", "figure") and mk.get("poly"):          # [v10.10] 원본 글꼴의 윤곽
         k_ = F * (mk.get("ky") or 1.0)
         for p_ in mk["poly"]:
             if len(p_) >= 3:
                 d.polygon([(X(mk["x"]) + a_ * k_, Y(mk["y"]) + b_ * k_) for a_, b_ in p_], fill=INK)
+        for p_ in mk.get("holes") or []:                  # 속의 빈 칸(오선 밖이라 바탕은 희다)
+            if len(p_) >= 3:
+                d.polygon([(X(mk["x"]) + a_ * k_, Y(mk["y"]) + b_ * k_) for a_, b_ in p_], fill="white")
         return
     if kind in ("segno", "coda"):
         # [v9.40] 원본에서 잰 높이가 있으면 그 크기로(세뇨는 악보마다 크기가 달라 글꼴 기본 크기로는 어긋났다)
@@ -1555,6 +1558,12 @@ def _draw_system_header(d, sysL, header, F, ss, xoff, lines):
     sh_ = getattr(sysL, "src_head", None) or {}
     if sh_.get("clef") is not None:
         clef_x = X(sh_["clef"])                          # [v2.30] 원본 음자리표 자리
+    if sh_.get("clef8") and sh_.get("clef_h"):                          # [v10.20] 음자리표 아래의 작은 8
+        _k = (lines[-1] - lines[0]) / sh_["clef_h"]
+        _f8 = smufl.get_font(smufl.size_for_staff_space(ss))
+        if _f8 is not None:
+            _b8 = _f8.getbbox("\uE888")
+            _smufl_center(d, "\uE888", X(sh_["clef8"][0]), lines[0] + sh_["clef8"][1] * _k, ss * sh_["clef8"][2] * _k / max(1.0, _b8[3] - _b8[1]))
     if sh_.get("noclef"):
         pass                                             # [v9.41] 원본에 음자리표가 찍히지 않은 줄
     elif sh_.get("clef_poly0") and sh_.get("clef_h") and is_bass:       # [v10.10] 원본 글꼴의 윤곽
@@ -2159,7 +2168,7 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
             _dyv = y + _ddy * KY                          # [v9.70] 원본 점의 칸(아래 성부는 아래 칸)
         _dot(d, x + _dx0, _dyv, ss)
         if getattr(e, "double_dot", False):               # [v1.10 겹점]
-            _dot(d, x + _dx0 + ss * 0.5, _dot_y(y, sysL, ss, F), ss)
+            _dot(d, x + _dx0 + (e.dot_gap * KX if getattr(e, "dot_gap", None) else ss * 0.5), _dyv if getattr(e, "dot_gap", None) else _dot_y(y, sysL, ss, F), ss)
 
     if e.duration_base == 1:                               # 온음표: 기둥 없음
         return
@@ -2315,9 +2324,11 @@ def _draw_rest(d, g, layout, F, ss, xoff=0):
         if getattr(g, "rest_exact", False):
             # [v8.20] 원본 잉크 가운데 높이(L은 rest_dy만큼 옮겨져 L[2] = 원본 가운데)에 잉크 상자 가운데를 맞춘다
             _smufl_center(d, glyph, x, L[2], ss)
-            if e.dotted and getattr(e, "rest_dot", None) and not getattr(e, "double_dot", False):     # [v10.10] 점도 원본 자리
+            if e.dotted and getattr(e, "rest_dot", None) and (not getattr(e, "double_dot", False) or getattr(e, "dot_gap", None)):     # [v10.10] 점도 원본 자리
                 L0 = _sysline(sysL, F)
                 _dot(d, x + e.rest_dot[0] * F * getattr(layout, "src_sx", 1.0), L0[0] + e.rest_dot[1] * ss, ss)
+                if getattr(e, "double_dot", False):
+                    _dot(d, x + (e.rest_dot[0] + e.dot_gap) * F * getattr(layout, "src_sx", 1.0), L0[0] + e.rest_dot[1] * ss, ss)
                 return
             if e.dotted or getattr(e, "double_dot", False):
                 # 점은 원래 오선의 칸 가운데(쉼표 가운데보다 조금 위의 가장 가까운 칸)

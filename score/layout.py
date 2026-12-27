@@ -924,7 +924,7 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
         for nv in (getattr(m, "nav", None) or []):
             if nv.get("text_drawn"):
                 continue                            # [v9.40] 원본 글자(머리글 항목)로 이미 그려진다
-            layout.marks.append({"kind": nv["kind"], "x": nv["x"] * sx, "y": nv["y"] * sy, "poly": nv.get("poly"), "ky": sy,
+            layout.marks.append({"kind": nv["kind"], "x": nv["x"] * sx, "y": nv["y"] * sy, "poly": nv.get("poly"), "holes": nv.get("holes"), "ky": sy,
                                  "h": nv["h"] * sy if nv.get("h") else None,
                                  "hw": nv["hw"] * sx if nv.get("hw") else None, "text": nv.get("text")})
             if nv.get("ink"):                       # [v10.0] 원본 잉크 윤곽 그대로(가운데에서 잰 거리)

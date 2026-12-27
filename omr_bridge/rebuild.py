@@ -153,6 +153,12 @@ def _dot(gray, hd, il, stem_up):
     return None
 
 
+def _dot2(gray, d1, il):
+    """첫 점 오른쪽 1.15칸 안에 같은 높이로 선 둘째 점까지의 거리(겹점) 또는 None."""
+    d = _dot(gray, (d1[0], d1[1], 0, False, 0.45 * il, il), il, True)
+    return d[0] - d1[0] if d and abs(d[1] - d1[1]) < 0.14 * il and 0.45 * il < d[0] - d1[0] < 1.15 * il else None
+
+
 def _strokes(gray, ch, il, side):
     """기둥 끝에서 머리 쪽으로 훑어 빔 줄 수(한쪽 옆)."""
     x, y0, y1 = ch["stem"]
@@ -191,6 +197,8 @@ def glyph_heads(glyphs, ys, x0, x1, ylim=None, dy=0.45, size=1.0):
             continue
         p = (cy - ys[0]) / (il / 2.0)
         if abs(p - round(p)) > dy:
+            continue
+        if any(abs(q[0] - cx) < 0.25 * il and abs(q[1] - cy) < 0.25 * il for q in out + whole):      # 두 성부가 같은 머리를 두 번 찍은 것(감기)
             continue
         (whole if g["key"] == "whole" else out).append((cx, cy, int(round(p)), g["key"] in ("half", "whole"), g["x1"] - g["x0"], g["y1"] - g["y0"]))
     return sorted(out), sorted(whole)
@@ -314,7 +322,7 @@ def ink_rests(gray, ys, x0, x1, busy):
     return [q[1:] for q in keep]
 
 
-def read_staff(gray, ys, x0, x1, size=1.0, ylim=None, glyphs=None):
+def read_staff(gray, ys, x0, x1, size=1.0, ylim=None, glyphs=None, own=True):
     """[{heads, stem, up, base, dotted, dot_x, beam}] 또는 None(확실히 읽지 못함)."""
     from .ink_check import _flag_strokes
     from types import SimpleNamespace
@@ -350,7 +358,7 @@ def read_staff(gray, ys, x0, x1, size=1.0, ylim=None, glyphs=None):
     opts = []
     for hd in heads:
         u, d = _stem_of(gray, hd, il, True), _stem_of(gray, hd, il, False)
-        if glyphs:                                        # 옆 음의 긴 기둥이 스쳐 지나가는 것(분산화음 — 아시나요)을 가린다
+        if own:                                           # 옆 음의 긴 기둥이 스쳐 지나가는 것(분산화음 — 아시나요)을 가린다
             u, d = (u if _own_stem(gray, hd, heads, u, il, True) else None), (d if _own_stem(gray, hd, heads, d, il, False) else None)
         opts.append([q for q in (("u", u), ("d", d)) if q[1]])
     # 기둥 없는 머리는 화음의 반대쪽에 붙은 머리(2도)일 수 있다 — 여기서는 버리지 않고 물러난다
@@ -372,10 +380,16 @@ def read_staff(gray, ys, x0, x1, size=1.0, ylim=None, glyphs=None):
     if not heads2:
         return None
     amb = [i for i, o in enumerate(opts2) if len(o) == 2]
-    if len(amb) > 4:
+    if len(amb) > 14:
         return None
+    if len(amb) <= 4:
+        picks = itertools.product((0, 1, 2), repeat=len(amb))
+    else:                                                # [v10.20] 1절·2절의 리듬이 달라 머리마다 기둥이 위아래로 달린 노래 줄(감기 18마디): 모두 두 성부로 보고 하나둘만 바꿔 본다
+        picks = [(2,) * len(amb)] + [tuple(k if j == i else 2 for j in range(len(amb))) for i in range(len(amb)) for k in (0, 1)]
+        if len(amb) <= 7:
+            picks += [tuple({i: a, i2: b}.get(j, 2) for j in range(len(amb))) for i in range(len(amb)) for i2 in range(i) for a in (0, 1) for b in (0, 1)]
     res = []
-    for pick in itertools.product((0, 1, 2), repeat=len(amb)):
+    for pick in picks:
         ch = []
         sel = dict(zip(amb, pick))
         for i, (hd, o) in enumerate(zip(heads2, opts2)):
@@ -415,6 +429,7 @@ def read_staff(gray, ys, x0, x1, size=1.0, ylim=None, glyphs=None):
             dx = [_dot(gray, h, il, c["up"]) for h in c["heads"]]
             dx = [q for q in dx if q is not None]
             c["dotted"], c["dot_x"] = bool(dx), (dx[0] if dx else None)
+            c["gap2"] = next((q for q in (_dot2(gray, d_, il) for d_ in dx) if q), None)
         if wh:
             ch = sorted(ch + [dict(c) for c in wh], key=lambda c: c["stem"][0])
         res.append(ch)
@@ -426,7 +441,7 @@ def _len(base, dotted):
 
 
 def _clen(c):
-    return _len(c["base"], c["dotted"]) * (2.0 / 3.0 if c.get("tup") else 1.0)
+    return 4.0 / c["base"] * (1.75 if c.get("gap2") else 1.5 if c["dotted"] else 1.0) * (2.0 / 3.0 if c.get("tup") else 1.0)
 
 
 def _mark_triplets(ch, glyphs, ys, il, lim):
@@ -489,10 +504,16 @@ def _voices(ch, rests, cap, il):
                 k = _fits(main, a, part, cap, il)
                 if k:
                     return k, [(main, a), (part, [])] if main is up else [(part, []), (main, a)]
+        # [v10.20] 쉼표가 짧은 성부의 것인 마디(감기 18마디: 1절은 쉬고 2절만 부르다 끝 박은 함께)
+        for main, part in ((up, dn), (dn, up)):
+            for a in subs:
+                b = [r for r in rests if r not in a]
+                if b and abs(L(main, a) - cap) < 0.01 and L(part, b) < cap + 0.01 and _fits(main, a, part, cap, il, b):
+                    return 1, [(main, a), (part, b)] if main is up else [(part, b), (main, a)]
     return None
 
 
-def _fits(main, rs, part, cap, il):
+def _fits(main, rs, part, cap, il, prs=()):
     """part의 음마다 같은 자리에 선 main의 음과 시각이 맞고, 끝이 마디 끝이나 main의 어느 음 앞에 닿는가."""
     seq = sorted([(sum(h[0] for h in c["heads"]) / len(c["heads"]), _clen(c)) for c in main]
                  + [(r.src_bbox[0] + r.src_bbox[2] / 2.0, r.quarter_length()) for r in rs])
@@ -501,8 +522,8 @@ def _fits(main, rs, part, cap, il):
         on.append((x, t))
         t += d
     end = None
-    for c in part:
-        x = sum(h[0] for h in c["heads"]) / len(c["heads"])
+    for x, d_ in sorted([(sum(h[0] for h in c["heads"]) / len(c["heads"]), _clen(c)) for c in part]
+                        + [(r.src_bbox[0] + r.src_bbox[2] / 2.0, r.quarter_length()) for r in prs]):
         near = [q for q in on if abs(q[0] - x) < 1.3 * il]
         if near:
             t0 = min(near, key=lambda q: abs(q[0] - x))[1]
@@ -512,7 +533,7 @@ def _fits(main, rs, part, cap, il):
             t0 = end
         else:
             return 0
-        end = t0 + _clen(c)
+        end = t0 + d_
     if abs(end - cap) < 0.01:
         return 2
     return 1 if end < cap and any(abs(end - q[1]) < 0.01 for q in on) else 0
@@ -575,7 +596,12 @@ def rebuild(score, gray, staff_groups, m, sn):
         x0 = max([b[0]] + [v + 1.3 * il for v in lead]) if lead else (min(xs) if xs else b[0] + 4 * il)
     got = read_staff(gray, ys, x0, b[1] - 0.3 * il, size,
                      ((grp[sn - 2][4] + ys[0]) / 2.0 if sn > 1 else -1e9, (ys[4] + grp[sn][0]) / 2.0 if sn < len(grp) else 1e9), glyphs=gl)
-    if not got:
+    if not gl:                                           # 그림뿐인 악보: 스치는 기둥을 가린 것과 가리지 않은 것을 모두 후보로
+        old_way = read_staff(gray, ys, x0, b[1] - 0.3 * il, size,
+                             ((grp[sn - 2][4] + ys[0]) / 2.0 if sn > 1 else -1e9, (ys[4] + grp[sn][0]) / 2.0 if sn < len(grp) else 1e9), own=False)
+        if old_way:
+            got = (old_way[0] + (got[0] if got else []), old_way[1])
+    if not got or not got[0]:
         return False
     from score.editing import _capacity_of
     cap = _capacity_of(score, m)
@@ -665,7 +691,8 @@ def rebuild(score, gray, staff_groups, m, sn):
                 e.synthetic = e.auto_added = False           # 자리·기둥·빔을 모두 원본에서 다시 쟀다
                 same = e.duration_base == c["base"] and e.src_stem is not None and (e.beam_group not in (-1, None)) == (c["beam"] is not None)
                 e.duration_base, e.dotted, e.is_grace, e.voice_no, e.chord_group = c["base"], c["dotted"], False, vbase + vi, gid
-                e.double_dot = e.in_triplet = False
+                e.in_triplet = False
+                e.double_dot, e.dot_gap = bool(c.get("gap2")), c.get("gap2")
                 if c.get("tup"):
                     e.in_triplet, e.tup_actual, e.tup_normal = True, 3, 2
                     mates = [q for q in chs if q.get("tup") == c["tup"]]

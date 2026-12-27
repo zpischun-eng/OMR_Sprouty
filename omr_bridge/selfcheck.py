@@ -14,7 +14,8 @@ class _Page:
         from omr_bridge import verify as vf
         self.pm, self.vf, self.gray = pm, vf, vf._gray(bgr)
 
-    def look(self):
+    def look(self, sid=None):
+        """sid를 주면 그 줄(시스템)의 띠만 비교한다 — 한 마디를 고쳐 볼 때마다 쪽 전체를 견주던 것이 시간의 절반이었다."""
         from score import layout as sl, render as sr
         pm, vf = self.pm, self.vf
         lay = sl.layout_score_world(pm.score, staves_by_system=pm.by_sys, sx=pm.sx, sy=pm.sy, barlines=pm.barlines,
@@ -29,9 +30,28 @@ class _Page:
         pd = vf.PageData(1, self.gray, ren, vf._staves_from_groups(pm.staff_groups, pm.sy), il,
                          [(b.measure.number, b.measure.system, b.bbox[0], b.bbox[2]) for b in lay.measure_boxes],
                          vf._harmony_boxes(pm.score, il, pm.sx, pm.sy, 0.0, h, pm.header_items))
+        if sid is not None:
+            ya, yb = self._band(sid, h)
+            pd = vf.PageData(1, self.gray[ya:yb], ren[ya:yb], [(l_, t_ - ya, b_ - ya) for l_, t_, b_ in pd.staves if l_ == sid], il,
+                             [q for q in pd.boxes if q[1] == sid],
+                             [(tb[0], tb[1] - ya, tb[2], tb[3] - ya) + tuple(tb[4:]) for tb in pd.text_boxes if tb[3] > ya and tb[1] < yb])
+            res = vf.diff_page(pd)
+            for q in res["blobs"]:
+                q["y"] += ya
+            return res["blobs"], None, il
         self.pd = pd
         res = vf.diff_page(pd)
         return res["blobs"], res["_masks"], il
+
+
+    def _band(self, sid, h):
+        g, sy = self.pm.staff_groups, self.pm.sy
+        top, bot = g[sid][0][0] * sy, g[sid][-1][4] * sy
+        il = (g[sid][0][4] - g[sid][0][0]) * sy / 4.0
+        up = max((v[-1][4] * sy for k, v in g.items() if v and v[-1][4] * sy < top), default=0.0)
+        dn = min((v[0][0] * sy for k, v in g.items() if v and v[0][0] * sy > bot), default=float(h))
+        # 옆 줄과의 사이까지만(옆 줄의 오선은 넣지 않는다)
+        return int(max(0, up + il if up else 0, top - 14 * il)), int(min(h, dn - il if dn < h else h, bot + 14 * il))
 
 
 def _weight(blobs):
@@ -1007,10 +1027,17 @@ def fix_measures(pm, bgr, gray, blobs):
         for sn in range(1, len(pm.staff_groups.get(m.system) or []) + 1):
             todo.setdefault((no, sn), 0)
     out = []
+    band = {}                                             # 줄마다 지금 상태의 비교 결과
+
+    def now(sid):
+        if sid not in band:
+            band[sid] = page.look(sid)[0]
+        return band[sid]
     for (no, sn), w in sorted(todo.items(), key=lambda t: -t[1]):
         if w < 0.45 * il * il and no not in bad0:
             continue
         m = by_no[no]
+        old = now(m.system)
         s = rb.snapshot(score, m)
         try:
             ok = rb.rebuild(score, gray, pm.staff_groups, m, sn)
@@ -1019,20 +1046,21 @@ def fix_measures(pm, bgr, gray, blobs):
             traceback.print_exc()
             ok = False
         if ok:
-            nb, _m, _i = page.look()
+            nb, _m, _i = page.look(m.system)
             b1 = bad()
-            gain = max(_weight(blobs) - _weight(nb), _local_gain(blobs, nb, no))
+            gain = max(_weight(old) - _weight(nb), _local_gain(old, nb, no))
             if gain >= 3.0 * il * il and b1 - bad0 <= {no, min(by_no)}:      # 첫 마디(못갖춘마디 여부)는 끝 마디 길이에 따라 표시가 바뀐다 · [v10.10] 빠진 음을 많이 되찾았다 — 다른 보표가 아직 덜 채워져 박자 표시가 바뀐 것은 뒤에서 본다
-                blobs, bad0 = nb, b1
+                band[m.system], bad0 = nb, b1
                 out.append(no)
                 continue
             if len(b1) <= len(bad0) and (gain >= 0.3 * il * il or (gain >= 0 and len(b1) < len(bad0))):
-                blobs, bad0 = nb, b1
+                band[m.system], bad0 = nb, b1
                 out.append(no)
                 continue
         rb.restore(score, m, s)
     for no in sorted(bad0):                               # 보표 하나씩으로는 박자가 맞지 않던 마디는 모든 보표를 함께 바꿔 본다
         m = by_no[no]
+        old = now(m.system)
         s = rb.snapshot(score, m)
         try:
             ok = [rb.rebuild(score, gray, pm.staff_groups, m, sn) for sn in range(1, len(pm.staff_groups.get(m.system) or []) + 1)]
@@ -1041,9 +1069,9 @@ def fix_measures(pm, bgr, gray, blobs):
         if sum(ok) >= 2:
             b1 = bad()
             if len(b1) < len(bad0):
-                nb, _m, _i = page.look()
-                if _weight(nb) <= _weight(blobs):
-                    blobs, bad0 = nb, b1
+                nb, _m, _i = page.look(m.system)
+                if _weight(nb) <= _weight(old):
+                    band[m.system], bad0 = nb, b1
                     out.append(no)
                     continue
         rb.restore(score, m, s)

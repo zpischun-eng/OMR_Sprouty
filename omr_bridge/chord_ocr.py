@@ -476,6 +476,51 @@ def _is_coda(ink, il):
     return not (ink[:ch, :cw].any() or ink[:ch, -cw:].any() or ink[-ch:, :cw].any() or ink[-ch:, -cw:].any())
 
 
+def find_codas(gray, staff_groups):
+    """[v10.20] 첫 보표 위의 코다들 — 코드 이름이나 볼타 글자와 한 낱말로 묶여도 놓치지 않게 짜임(빈 칸 넷)만으로 찾는다. 나란한 둘은 둘로."""
+    H, W = gray.shape[:2]
+    out = []
+    lines = sorted(staff_groups or {})
+    for i, line in enumerate(lines):
+        grp = staff_groups[line]
+        if not grp:
+            continue
+        il = (grp[0][4] - grp[0][0]) / 4.0
+        up = staff_groups[lines[i - 1]][-1][4] + 0.5 * il if i and staff_groups[lines[i - 1]] else 0
+        y0, y1 = int(max(up, grp[0][0] - 10 * il, 0)), int(max(0, grp[0][0] - 0.2 * il))
+        if y1 - y0 < 2.5 * il:
+            continue
+        n, lab, st, _c = cv2.connectedComponentsWithStats((gray[y0:y1] < 140).astype(np.uint8), connectivity=8)
+        for j in range(1, n):
+            x, y, w, h, ar = (int(v) for v in st[j])
+            if not (2.2 * il <= h <= 4.8 * il and 1.2 * il <= w <= 9 * il) or ar > 0.6 * w * h:
+                continue
+            m = lab[y:y + h, x:x + w] == j
+            parts = [(0, w)]
+            if w > 1.25 * h:
+                a, b = int(0.4 * w), max(int(0.4 * w) + 1, int(0.6 * w))
+                c = a + int(np.argmin(m[:, a:b].sum(0)))
+                parts = [(0, c), (c + 1, w)]
+            got = []
+            for a, b in parts:
+                s = m[:, a:b]
+                n_, l_, s_, _d = cv2.connectedComponentsWithStats(s.astype(np.uint8), connectivity=8)
+                if n_ < 2:
+                    break
+                k = 1 + int(np.argmax(s_[1:, 4]))
+                xx, yy, ww, hh = (int(v) for v in s_[k][:4])
+                if not _is_coda(l_[yy:yy + hh, xx:xx + ww] == k, il):
+                    break
+                q = cv2.copyMakeBorder((l_[yy:yy + hh, xx:xx + ww] == k).astype(np.uint8), 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+                cs, hi = cv2.findContours(q, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+                pts = [[(float(p[0][0] - 1 - ww / 2.0), float(p[0][1] - 1 - hh / 2.0)) for p in cv2.approxPolyDP(c, 0.5, True)] for c in cs]
+                got.append({"kind": "coda", "x": x + a + xx + ww / 2.0, "y": y0 + y + yy + hh / 2.0, "h": float(hh), "line": line, "score": 1.0, "exact": True,
+                            "poly": [p for p, r in zip(pts, hi[0]) if r[3] < 0 and len(p) >= 3], "holes": [p for p, r in zip(pts, hi[0]) if r[3] >= 0 and len(p) >= 3]})
+            if len(got) == len(parts):
+                out += got
+    return out
+
+
 def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=110, ds_boxes=()):
     """[v9.40] 그림으로만 찍힌 지시어(Fine·D.C.·rit. 등), 빠진 코드 이름(한 글자 C·F·G 포함), 세뇨·코다 기호.
     covered: 이미 읽은 글자 상자들, chord_boxes: [(글자, x0, y0, x1, y1)] 이미 읽은 코드(한 글자 코드의 본보기).
@@ -510,6 +555,24 @@ def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=
                     or (best[1] == "coda" and best[0] >= 0.7):      # 셈여림 ff가 코다와 0.61
                 syms.append({"kind": best[1], "x": (x0 + x1) / 2.0, "y": (y0 + y1) / 2.0, "h": float(h), "line": line,
                              "score": round(float(best[0]), 2)})
+                continue
+        if above and 1.9 * il <= h <= 4.3 * il and 1.25 < w / float(h) <= 2.8:      # [v10.20] 나란한 코다 둘(정말 사랑했을까 53마디)
+            ink = gray[y0:y1, x0:x1] < 140
+            q0, q1 = int(0.4 * w), max(int(0.4 * w) + 1, int(0.6 * w))
+            cut = q0 + int(np.argmin(ink[:, q0:q1].sum(0)))
+            both = []
+            for a_, b_ in ((0, cut), (cut + 1, w)):
+                sub = ink[:, a_:b_]
+                n_, l_, s_, _c = cv2.connectedComponentsWithStats(sub.astype(np.uint8), connectivity=8)
+                if n_ < 2:
+                    break
+                j = 1 + int(np.argmax(s_[1:, 4]))
+                xx, yy, ww, hh = (int(v) for v in s_[j][:4])
+                if not _is_coda(l_[yy:yy + hh, xx:xx + ww] == j, il):
+                    break
+                both.append({"kind": "coda", "x": x0 + a_ + xx + ww / 2.0, "y": y0 + yy + hh / 2.0, "h": float(hh), "line": line, "score": 1.0, "exact": True})
+            if len(both) == 2:
+                syms.extend(both)
                 continue
         if 0.7 * il <= h <= 2.9 * il:
             left.append(b)

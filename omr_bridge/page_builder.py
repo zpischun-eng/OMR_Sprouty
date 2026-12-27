@@ -1026,6 +1026,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         _nav = _co.attach_nav(score, header_items, _sg, il)
         from omr_bridge import source_extras as _sxn
         _sy = _sxn.signs_from_pdf(ctx.get("pdf_glyphs"), _sg, _sy)                 # [v9.71]
+        _cds = _co.find_codas(_gw, _sg)                                            # [v10.20]
+        _sy = [s_ for s_ in _sy if s_["kind"] != "coda" or not any(abs(s_["x"] - c_["x"]) < 1.5 * il and abs(s_["y"] - c_["y"]) < 1.5 * il for c_ in _cds)] + _cds
         for s_ in _sy:
             ms_ = [m_ for m_ in score.measures if m_.system == s_["line"] and getattr(m_, "_src_bounds", None)]
             m_ = next((q_ for q_ in ms_ if q_._src_bounds[0] - 1.5 * il <= s_["x"] < q_._src_bounds[1] - 1.5 * il), None) \
@@ -1038,7 +1040,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                     or (s_["kind"] == "segno" and any(k_.startswith("ds") and abs(n_ - m_.number) <= 1 for n_, k_ in _nav))
                 near_to = near_to or any(n_["kind"] == s_["kind"] and not n_.get("symbol_only") for n_ in (getattr(m_, "nav", None) or []))    # 겹세뇨의 둘째부터는 그림만
                 m_.nav = list(getattr(m_, "nav", None) or []) + [
-                    {"kind": s_["kind"], "x": s_["x"], "y": s_["y"], "h": s_["h"], "symbol_only": near_to}]
+                    {"kind": s_["kind"], "x": s_["x"], "y": s_["y"], "h": s_["h"], "symbol_only": near_to,
+                     **({"poly": s_["poly"], "holes": s_.get("holes")} if s_.get("poly") else {})}]
                 _nav.append((m_.number, s_["kind"]))
         if _nav:
             notes.append("이동 기호를 마디에 등록했습니다(재생 순서·MusicXML에 쓰임): "
@@ -1204,7 +1207,7 @@ def apply_pdf_time_signatures(score, sigs, staff_groups, barlines, il):
     반환: 알림용 문구 목록(넣은 것이 없으면 빈 목록)."""
     if not sigs or not score.measures:
         return []
-    placed = {}
+    placed, ts_symbols = {}, {}
     for sg in sigs:
         cy = (sg["y0"] + sg["y1"]) / 2.0
         line = None
@@ -1237,6 +1240,8 @@ def apply_pdf_time_signatures(score, sigs, staff_groups, barlines, il):
                               if not (e.kind == "note" and e.src_bbox and e.staff_no == sn
                                       and sg["x0"] - 0.4 * il <= e.src_bbox[0] + e.src_bbox[2] / 2.0 <= sg["x1"] + 0.4 * il)]
         placed.setdefault(target.number, (target, sg["beats"], sg["beat_type"], before - len(target.elements)))
+        if sg.get("symbol"):
+            ts_symbols[target.number] = sg["symbol"]
         target.ts_src_x = (sg["x0"] + sg["x1"]) / 2.0          # [v4.00] 원본에서 박자표가 찍힌 자리(가운데 x)
         # [v4.00] Audiveris가 같은 박자표를 한 마디 앞(세로줄 앞)에 붙여 둔 것은 지운다
         for pm in score.measures:
@@ -1254,10 +1259,10 @@ def apply_pdf_time_signatures(score, sigs, staff_groups, barlines, il):
     for m in ms_all:
         if m.number in placed:
             _m, b, bt, removed = placed[m.number]
-            m.ts_printed = (b, bt, None)
+            m.ts_printed = (b, bt, ts_symbols.get(m.number))
             if m is first:
                 score.beats, score.beat_type, score.time_sig_known = b, bt, True
-                score.ts_symbol = None
+                score.ts_symbol = ts_symbols.get(m.number)
                 m.time_sig_change = None
             else:
                 m.time_sig_change = (b, bt) if cur != (b, bt) else None

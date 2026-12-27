@@ -337,6 +337,8 @@ def extract_lyric_tokens(pdf_path, page_index, dpi, crop_x0, crop_y0, staves, in
     한글은 한 글자=한 음절, 라틴 문자는 붙은 글자끼리 한 단어, '-'·'―'는 별도 토큰."""
     il = interline_px
     chars = _pdf_chars(pdf_path, page_index, dpi, crop_x0, crop_y0)
+    # [v10.20] 붙임표로 쓴 여러 글자(한글 모음 ㅡ, 하이픈 ‐, 줄표 —)는 모두 붙임표다 — 글꼴 글자로 찍으면 높이가 어긋난다(다시 사랑한다 말할까)
+    chars = [tuple(c[:4]) + ("-",) + tuple(c[5:]) if c[4] in "ㅡ‐‑–—─" and c[1] - c[0] < 0.6 * il else c for c in chars]
     tokens = []
     for (line_idx, staff_no, top, bottom, nxt_top, margin) in staves:
         lo = bottom + 0.3 * il

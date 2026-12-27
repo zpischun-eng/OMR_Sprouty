@@ -8037,8 +8037,13 @@ def recover_accents_fit(score, gray, staff_groups, _dbg=None):
                         void += [(hw_ + 0.25 * il, q * il) for q in np.linspace(-0.3, 0.3, 5)]
                         f = lambda im, pts: cv2.filter2D(im, -1, ker(pts), borderType=cv2.BORDER_CONSTANT)[
                             pad:-pad, pad:-pad]
-                        a_, b_, v_ = f(fat, up_), f(fat, dn_), f(free, void)
-                        ok = np.minimum(a_, b_)
+                        a_ = f(fat, up_)                  # [v10.20] 윗획부터 — 맞는 곳이 없으면 나머지는 재지 않는다(결과는 같고 빠르다)
+                        if a_.size == 0 or a_.max() < 0.95:
+                            continue
+                        ok = np.minimum(a_, f(fat, dn_))
+                        if ok.max() < 0.95:
+                            continue
+                        v_ = f(free, void)
                         val = np.where((ok >= 0.95) & (v_ <= 0.05), ok - v_, -1.0)
                         if val.size == 0:
                             continue

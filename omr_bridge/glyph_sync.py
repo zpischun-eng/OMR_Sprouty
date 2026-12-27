@@ -245,6 +245,24 @@ def brace_shapes(score, gray, staff_groups, staff_left, staff_parts):
         xl = (staff_left or {}).get(sid)
         if xl is None:
             continue
+        # [v10.20] 노래 줄이 빠진 전주에서 피아노 두 보표를 딴 파트로 읽은 것: 중괄호가 둘을 감싸면 한 파트다(눈을 보고 말해요 1쪽)
+        for a in range(len(grp) - 1):
+            if len(pp) > a + 1 and pp[a] != pp[a + 1] and pp.count(pp[a]) == 1 and pp.count(pp[a + 1]) == 1:
+                il = _il(grp[a])
+                r = (gray[int(max(0, grp[a][0])):int(grp[a + 1][4]), int(max(0, xl - 4.4 * il)):int(max(1, xl - 0.12 * il))] < 140).astype(np.uint8)
+                if not r.size:
+                    continue
+                n_, _l, st_, _c = cv2.connectedComponentsWithStats(r, connectivity=8)
+                hs = [int(q[3]) for q in st_[1:] if 0.3 * il <= q[2] <= 3.4 * il and q[3] >= 0.35 * r.shape[0]]
+                # 합창을 묶는 대괄호는 마디선이 보표 사이를 잇지 않는다(첫눈·아 목동아) — 피아노는 잇는다
+                g0, g1 = int(grp[a][4] + 0.4 * il), int(grp[a + 1][0] - 0.4 * il)
+                bars = [m._src_bounds[1] for m in score.measures if m.system == sid and getattr(m, "_src_bounds", None) and m._src_bounds[1] < gray.shape[1] - 2]
+                tied = [bool((gray[g0:g1, max(0, int(x) - int(0.4 * il)):int(x) + int(0.4 * il) + 1] < 140).mean(0).max() > 0.9) for x in bars if g1 > g0]
+                if len(tied) < 1 or sum(tied) < 0.7 * len(tied):
+                    continue
+                if hs and 0.9 * r.shape[0] <= sum(hs) <= 1.1 * r.shape[0] and len(hs) <= 2:
+                    pp[a + 1] = pp[a]
+                    staff_parts[sid] = pp
         k = 0
         while k < len(grp) - 1:
             j = k
@@ -253,11 +271,11 @@ def brace_shapes(score, gray, staff_groups, staff_left, staff_parts):
             if j > k:
                 il = _il(grp[k])
                 y0, y1 = int(max(0, grp[k][0] - 0.6 * il)), int(min(gray.shape[0], grp[j][4] + 0.6 * il))
-                x0, x1 = int(max(0, xl - 3.4 * il)), int(max(0, xl - 0.12 * il))
+                x0, x1 = int(max(0, xl - 4.4 * il)), int(max(0, xl - 0.12 * il))
                 if x1 - x0 > 0.5 * il:
                     a = (gray[y0:y1, x0:x1] < 140).astype(np.uint8)
                     q, lab, st, _c = cv2.connectedComponentsWithStats(a, connectivity=8)
-                    c = [i for i in range(1, q) if st[i][2] <= 2.6 * il and st[i][0] > 0 and st[i][3] >= 0.35 * (grp[j][4] - grp[k][0])]
+                    c = [i for i in range(1, q) if 0.3 * il <= st[i][2] <= 3.4 * il and st[i][0] > 0 and st[i][3] >= 0.35 * (grp[j][4] - grp[k][0])]
                     if 1 <= len(c) <= 2:                    # 가운데 뾰족한 곳에서 둘로 끊긴 것도 하나다
                         top, bot = min(st[i][1] for i in c), max(st[i][1] + st[i][3] for i in c)
                         lx, rx = min(st[i][0] for i in c), max(st[i][0] + st[i][2] for i in c)
@@ -292,7 +310,17 @@ def clef_outlines(score, glyphs, staff_groups):
                 continue
             d = score.header_x.setdefault(sid, {}).setdefault(sn, {})
             for i, p in enumerate(g["poly"]):
+                if g["key"] == "clefG8":
+                    break
                 d[f"clef_poly{i}"] = [v for x, y in p for v in (g["x0"] + x, g["y0"] + y - ys[0])]
+            if g["key"] == "clefG8":                         # 음자리표 아래의 작은 8만 옮긴다
+                hs = [q["y1"] - q["y0"] for q in glyphs if q["key"] == "clefG" and q["size"] > 0.85]      # 8이 없는 음자리표의 키
+                cut = min(float(np.median(hs)) if hs else 7.0 * il, g["y1"] - g["y0"] - 0.6 * il)
+                low = [[(x, y) for x, y in p if y > cut + 0.1 * il] for p in g["poly"]]
+                if any(low):
+                    x_ = [x for p in low for x, _y in p]
+                    y_ = [cut - 0.05 * il] + [y for p in low for _x, y in p]
+                    d["clef8"] = [float(g["x0"] + (min(x_) + max(x_)) / 2.0), float(g["y0"] + (min(y_) + max(y_)) / 2.0 - ys[0]), float(max(y_) - min(y_))]
             d["clef_h"] = float(4 * il)
 
 
@@ -312,7 +340,7 @@ def tail_marks(score, glyphs, staff_groups):
         d = score.header_x.setdefault(sid, {}).setdefault(1, {})
         if xs:
             d["tail_key_xs"] = [float(v) for v in xs]
-        if ts:
+        if ts and d.get("tail_ts") is None:
             d["tail_ts"] = float(sum(ts) / len(ts))
 
 
@@ -332,7 +360,7 @@ def rests_and_dots(score, gray, glyphs, staff_groups):
                 if len(g) == 1:
                     g = g[0]
                     e.src_bbox = (int(round(g["x0"])), int(round(g["y0"])), int(round(g["x1"] - g["x0"])), int(round(g["y1"] - g["y0"])))
-            if not e.dotted or e.double_dot:
+            if not e.dotted:
                 continue
             c = None
             if glyphs:
@@ -463,6 +491,239 @@ def text_voltas(score, gray, items, staff_groups):
     return got
 
 
+def double_dots(score, gray, glyphs, staff_groups):
+    """겹점: 점음표의 첫 점 바로 오른쪽(1칸 안)에 같은 높이의 점이 또 있으면 겹점음표다. 반환: 마디들."""
+    ds = [((g["x0"] + g["x1"]) / 2.0, (g["y0"] + g["y1"]) / 2.0) for g in glyphs if g["key"] == "dot"]
+    got = set()
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        for e in m.elements:
+            if e.kind not in ("note", "rest") or not e.dotted or getattr(e, "dot_gap", None) or not e.src_bbox or e.is_grace or e.staff_no > len(grp):
+                continue
+            il = _il(grp[e.staff_no - 1])
+            r = e.src_bbox[0] + e.src_bbox[2]
+            row = sorted(d for d in ds if 0.1 * il < d[0] - r < 3.4 * il and abs(d[1] - _cy(e)) < (0.75 if e.kind == "note" else 1.3) * il)
+            for a in row:
+                b = [d for d in row if 0.5 * il < d[0] - a[0] < 1.15 * il and abs(d[1] - a[1]) < 0.12 * il]
+                if a[0] - r < 1.7 * il and b and not any(q.kind == "note" and q.src_bbox and r < _cx(q) < b[0][0] for q in m.elements if q.staff_no == e.staff_no):
+                    e.double_dot = True
+                    e.dot_gap = float(b[0][0] - a[0])
+                    if e.kind == "note":
+                        e.dot_dx = float(a[0] - _cx(e))
+                    got.add(m.number)
+                    break
+    return sorted(got)
+
+
+def octave_clefs(score, staff_groups):
+    """작은 8이 붙은 높은음자리표: 인식기는 실제로 나는 음(한 옥타브 아래)을 주지만 우리 악보는 적힌 자리로 그린다.
+    한 줄의 음 대부분이 꼭 한 옥타브 낮으면 적힌 음으로 올린다(소리는 재생할 때 다시 내린다). 반환: 줄 수."""
+    from score.layout import CLEF_DIA
+    from .ink_check import _STEP
+    n = 0
+    for sid, grp in (staff_groups or {}).items():
+        for sn in range(1, len(grp) + 1):
+            if not ((getattr(score, "header_x", None) or {}).get(sid, {}).get(sn) or {}).get("clef8"):
+                continue
+            ys, il = grp[sn - 1], _il(grp[sn - 1])
+            ns = [e for m in score.measures if m.system == sid for e in m.elements if e.kind == "note" and e.staff_no == sn and e.src_bbox]
+            off = {id(e): CLEF_DIA["G"][0] - int(round((_cy(e) - ys[0]) / (il / 2.0))) - (7 * e.octave + _STEP.index(e.step)) for e in ns}
+            low = [e for e in ns if 6 <= off[id(e)] <= 8]
+            if len(low) >= 0.6 * max(1, len(ns)):
+                n += 1
+                for e in low:
+                    e.octave += 1
+                    if getattr(e, "_orig", None):
+                        e._orig = (e.step, e.octave) + tuple(e._orig[2:])
+    return n
+
+
+def key_changes(score, glyphs, staff_groups):
+    """마디 머리에 나란히 찍힌 조표(제자리표 여럿 + 새 조표)를 글자에서 읽는다. 보표가 둘 이상이고 모두 같을 때만. 반환: 마디들."""
+    from score.model import _alter_map
+    acc = [g for g in glyphs if g["key"] in ("sharp", "flat", "natural")]
+    ms = sorted(score.measures, key=lambda q: q.number)
+    got = []
+    for i, m in enumerate(ms):
+        grp = (staff_groups or {}).get(m.system) or []
+        b = getattr(m, "_src_bounds", None)
+        if len(grp) < 2 or not b or i == 0 or ms[i - 1].system != m.system:
+            continue
+        per, xs0 = [], None
+        for sn in range(1, len(grp) + 1):
+            il = _il(grp[sn - 1])
+            first = min((e.src_bbox[0] for e in m.elements if e.staff_no == sn and e.src_bbox and not e.is_grace), default=None)
+            run, x = [], b[0]
+            for g in sorted((g for g in _line_glyphs(acc, grp, sn, 1.5, 1.5) if b[0] - 0.4 * il < g["x0"] < b[1]), key=lambda g: g["x0"]):
+                if g["x0"] - x > (2.2 if not run else 1.6 if run[-1]["key"] == "natural" and g["key"] != "natural" else 0.8) * il or (first is not None and g["x1"] > first - 0.2 * il):
+                    break
+                run.append(g)
+                x = g["x1"]
+            per.append(tuple(g["key"] for g in run))
+            if sn == 1:
+                xs0, gap = [(g["x0"] + g["x1"]) / 2.0 for g in run], (first - run[-1]["x1"]) / il if run and first is not None else 9
+        if not per[0] or len(set(per)) != 1 or (len(per[0]) == 1 and gap < 1.6):
+            continue
+        ns, nf = per[0].count("sharp"), per[0].count("flat")
+        if ns and nf or max(ns, nf) > 7:
+            continue
+        val = ns or -nf
+        old = score.key_at(ms[i - 1].number)
+        if val == old or (m.key_change is not None and (m.key_change == val or not (ns or nf))):
+            continue
+        m.key_change = val
+        got.append(m.number)
+        ks = _alter_map(val)
+        for q in ms[i:]:                                      # 다음 조표까지: 임시표 없는 음을 새 조표대로
+            if q is not m and q.key_change is not None:
+                break
+            seen = {}
+            for e in sorted((e for e in q.elements if e.kind == "note"), key=lambda e: e.src_x or 0):
+                k = (e.staff_no, e.step, e.octave)
+                if e.accidental:
+                    seen[k] = _ALT.get(e.accidental, e.alter)
+                else:
+                    e.alter = seen.get(k, ks.get(e.step, 0))
+    return got
+
+
+def ink_voltas(score, gray, staff_groups):
+    """인식이 통째로 놓친 볼타를 원본 선에서: 마디 머리 근처에서 다리를 내리고 오른쪽으로 길게 뻗는 선 + 그 아래 왼쪽의 숫자 1~4. 반환: 마디들."""
+    from .pdf_glyphs import looks_like
+    H, W = gray.shape[:2]
+    ink = gray < 140
+    got = []
+    lines = sorted(staff_groups or {})
+    for li, sid in enumerate(lines):
+        grp = staff_groups[sid]
+        if not grp:
+            continue
+        il, top = _il(grp[0]), grp[0][0]
+        up = staff_groups[lines[li - 1]][-1][4] + il if li and staff_groups[lines[li - 1]] else 1
+        ms = sorted((m for m in score.measures if m.system == sid and getattr(m, "_src_bounds", None)), key=lambda q: q.number)
+        for i, m in enumerate(ms):
+            if m.ending:
+                continue
+            b0, b1 = m._src_bounds[0], min(m._src_bounds[1], W)
+            for y in range(int(max(up, top - 7 * il, 2)), int(max(3, top - 1.2 * il))):
+                xs = int(b0 + 3.2 * il)
+                if xs >= W or not ink[y, xs] or b1 - b0 < 4 * il:
+                    continue
+                row = ink[y - 1:y + 2].any(0)
+                a = xs
+                while a > 0 and row[a - 1]:
+                    a -= 1
+                e = xs
+                while e < W - 1 and row[e + 1]:
+                    e += 1
+                if not -1.5 * il < a - b0 < 3.0 * il or e - a < 4 * il or a < 2:
+                    continue
+                w = max(2, int(0.25 * il))
+                leg = ink[y:y + int(1.0 * il), a:a + w]
+                if leg.any(axis=1).mean() < 0.95 or leg.mean() > 0.95 or ink[max(0, y - int(0.5 * il)):y - 2, a:a + w].any(axis=1).mean() > 0.5:
+                    continue
+                best = None
+                # 숫자는 선 아래 안쪽에, 또는 다리 바깥 왼쪽에 찍힌다(다시 사랑한다 말할까)
+                for rx0, ry0, rx1, ry1 in ((a + 0.3 * il, y + 0.2 * il, a + 2.8 * il, y + 2.4 * il), (a - 1.9 * il, y - 0.7 * il, a - 1, y + 1.5 * il)):
+                    rx0, ry0 = int(max(0, rx0)), int(max(0, ry0))
+                    r = ink[ry0:int(ry1), rx0:int(rx1)].astype(np.uint8)
+                    if best is not None and best[0][0] >= 0.7 or not r.size:
+                        continue
+                    n, lab, st, _c = cv2.connectedComponentsWithStats(r, connectivity=8)
+                    for j in range(1, n):
+                        x_, y_, w_, h_, ar = (int(v) for v in st[j])
+                        if 0.6 * il <= h_ <= 1.7 * il and 0.2 * il <= w_ <= 1.2 * il and x_ > 0 and y_ + h_ < r.shape[0]:
+                            s = (lab[y_:y_ + h_, x_:x_ + w_] == j).astype(np.uint8) * 255
+                            v = max((looks_like(s, d) or 0, d) for d in "1234")
+                            if best is None or v > best[0]:
+                                best = (v, rx0 + x_, ry0 + y_ + h_ / 2.0, h_)
+                src = {"text": best[0][1], "x0": float(best[1]), "y": float(best[2]), "h": float(best[3])} if best else None
+                best = best[0] if best else None
+                if best is None or best[0] < 0.7:
+                    continue
+                j = i
+                while j < len(ms) and not ms[j].ending and ms[j]._src_bounds[0] < e - 1.5 * il:
+                    ms[j].ending = int(best[1])
+                    j += 1
+                m.ending_ys = [float(y + 1)]
+                m.ending_src = src
+                got.append(m.number)
+                break
+    return got
+
+
+def volta_rows(score, gray, staff_groups):
+    """보표마다 되풀이해 찍은 볼타 선(다시 사랑한다 말할까): 첫 보표의 볼타와 같은 자리에서 시작하는 선을 아래 보표 위에서 찾는다."""
+    W = gray.shape[1]
+    ms = sorted(score.measures, key=lambda q: q.number)
+    for i, m in enumerate(ms):
+        ys_ = getattr(m, "ending_ys", None)
+        grp = (staff_groups or {}).get(m.system) or []
+        b = getattr(m, "_src_bounds", None)
+        if not m.ending or not ys_ or len(grp) < 2 or not b or (i and ms[i - 1].ending == m.ending and ms[i - 1].system == m.system):
+            continue
+        add = []
+        for sn in range(2, len(grp) + 1):
+            il = _il(grp[sn - 1])
+            top = grp[sn - 1][0]
+            if any(top - 7 * il < y < top for y in ys_):
+                continue
+            x0, x1 = int(max(0, b[0] + 1.0 * il)), int(min(W, b[1] - 1.0 * il))
+            if x1 - x0 < 3 * il:
+                continue
+            up = grp[sn - 2][4] + 0.8 * il
+            for y in range(int(max(up, top - 6 * il)), int(top - 0.6 * il)):
+                if (gray[y - 1:y + 2, x0:x1] < 140).any(0).mean() > 0.97:
+                    a = x0                                    # 왼쪽 끝에 아래로 뻗은 다리
+                    while a > 0 and (gray[y - 1:y + 2, a - 1] < 140).any():
+                        a -= 1
+                    leg = gray[y:y + int(1.0 * il), a:a + max(2, int(0.25 * il))] < 140
+                    if abs(a - b[0]) < 3.5 * il and leg.size and leg.any(axis=1).mean() > 0.95:
+                        add.append(float(y + 1))
+                        break
+        if add:
+            m.ending_ys = sorted(list(ys_) + add)
+
+
+def lone_fermatas(score, glyphs, staff_groups):
+    """보표 사이의 늘임표 하나를 위아래 두 보표가 함께 가져 둘로 그려지던 것: 자리를 재지 못한 쪽에서 뺀다. 반환: 마디들."""
+    keys = [g for g in glyphs if g["key"] in ("fermata", "fermatab")]
+    got = []
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        fs = [e for e in m.elements if getattr(e, "fermata", None) and e.src_bbox and e.staff_no <= len(grp)]
+        for e in fs:
+            if getattr(e, "ferm_src", None):
+                continue
+            il = _il(grp[e.staff_no - 1])
+            pair = any(q is not e and q.staff_no != e.staff_no and getattr(q, "ferm_src", None) and abs(_cx(q) - _cx(e)) < 1.6 * il for q in fs)
+            none = keys and not any(abs((g["x0"] + g["x1"]) / 2.0 - _cx(e)) < 2 * il for g in _line_glyphs(keys, grp, e.staff_no))
+            if pair or none:
+                e.fermata = False
+                got.append(m.number)
+    return got
+
+
+def snap_dashes(score, gray):
+    """가사 붙임표의 자리·길이·굵기를 원본 잉크에서(글자 상자는 실제 획보다 넓다 — 오직 너뿐인 나를)."""
+    H, W = gray.shape[:2]
+    for m in score.measures:
+        for nv in getattr(m, "nav", None) or []:
+            if nv.get("kind") != "lyric_dash" or not nv.get("hw"):
+                continue
+            hw, r = float(nv["hw"]), max(6.0, 0.35 * float(nv.get("h") or 20))
+            x0, y0 = int(max(0, nv["x"] - hw)), int(max(0, nv["y"] - r))
+            a = (gray[y0:int(min(H, nv["y"] + r)), x0:int(min(W, nv["x"] + hw))] < 140).astype(np.uint8)
+            if a.size == 0:
+                continue
+            n, _l, st, c = cv2.connectedComponentsWithStats(a, connectivity=8)
+            q = [j for j in range(1, n) if st[j][2] >= 0.25 * hw and st[j][3] <= 0.3 * st[j][2] + 2 and st[j][1] > 0 and st[j][1] + st[j][3] < a.shape[0]]
+            q = sorted((j for j in q if st[j][0] > 0 or len(q) == 1), key=lambda j: abs(x0 + c[j][0] - nv["x"]))[:1]      # 옆 붙임표까지 걸치면 가운데 것
+            if len(q) == 1:
+                x, y, w, h, ar = (int(v) for v in st[q[0]])
+                nv["x"], nv["y"], nv["hw"], nv["h"] = float(x0 + x + w / 2.0), float(y0 + c[q[0]][1]), float(w), float(max(2.0, ar / w) / 0.07)
+
+
 def drop_chord_headers(items):
     """첫 오선 위의 코드 줄이나 쪽 머리글을 '빠르기말' 한 줄로도 읽어 한 번 더 찍던 것을 뺀다."""
     import re
@@ -487,20 +748,48 @@ def run(score, gray, glyphs, staff_groups, staff_clefs):
     glyphs = glyphs or []
     keys = {g["key"] for g in glyphs}
     rests_and_dots(score, gray, glyphs, staff_groups)
+    q = ink_voltas(score, gray, staff_groups)
+    if q:
+        from .source_extras import measure_volta_ends
+        measure_volta_ends(score, gray, staff_groups)
+        out.append("놓친 볼타(반복 꺾쇠)를 원본 선에서 찾아 넣었습니다: " + ", ".join(f"{v}마디" for v in q))
+    volta_rows(score, gray, staff_groups)
+    lone_fermatas(score, glyphs, staff_groups)
+    snap_dashes(score, gray)
     if glyphs:
         clef_outlines(score, glyphs, staff_groups)
+        octave_clefs(score, staff_groups)
         flag_outlines(score, glyphs, staff_groups)
         for m in score.measures:                            # 세뇨: 글꼴마다 기울기가 달라 윤곽째
             for nv in getattr(m, "nav", None) or []:
-                if nv.get("kind") == "segno" and nv.get("x") is not None:
-                    g = next((g for g in glyphs if g["key"] == "segno" and g.get("poly") and abs((g["x0"] + g["x1"]) / 2.0 - nv["x"]) < 6 and abs((g["y0"] + g["y1"]) / 2.0 - nv["y"]) < 6), None)
+                if nv.get("kind") in ("segno", "coda") and nv.get("x") is not None:
+                    g = next((g for g in glyphs if g["key"] == nv["kind"] and g.get("poly") and abs((g["x0"] + g["x1"]) / 2.0 - nv["x"]) < 6 and abs((g["y0"] + g["y1"]) / 2.0 - nv["y"]) < 6), None)
                     if g:
                         w, h = (g["x1"] - g["x0"]) / 2.0, (g["y1"] - g["y0"]) / 2.0
                         nv["poly"] = [[(a - w, b - h) for a, b in p] for p in g["poly"]]
+                        nv["holes"] = [[(a - w, b - h) for a, b in p] for p in g.get("holes") or []]
+        for g in glyphs:                                    # 기타 코드 그림: 원본 윤곽 그대로
+            if g["key"] == "fret" and g.get("poly"):
+                gx, gy = (g["x0"] + g["x1"]) / 2.0, (g["y0"] + g["y1"]) / 2.0
+                ln = min(staff_groups, key=lambda s: abs(staff_groups[s][0][0] - gy) if staff_groups[s] and staff_groups[s][0][0] > gy else 1e9, default=None)
+                ms_ = [m for m in score.measures if m.system == ln and getattr(m, "_src_bounds", None)]
+                if not ms_:
+                    continue
+                m = min(ms_, key=lambda q: 0 if q._src_bounds[0] <= gx < q._src_bounds[1] else min(abs(q._src_bounds[0] - gx), abs(q._src_bounds[1] - gx)))
+                w, h = (g["x1"] - g["x0"]) / 2.0, (g["y1"] - g["y0"]) / 2.0
+                m.nav = list(getattr(m, "nav", None) or []) + [
+                    {"kind": "figure", "x": gx, "y": gy, "h": 2 * h, "symbol_only": True, "poly": [[(a - w, b - h) for a, b in p] for p in g["poly"]],
+                     "holes": [[(a - w, b - h) for a, b in p] for p in g.get("holes") or []]}]
         tail_marks(score, glyphs, staff_groups)
         q = sync_clefs(score, glyphs, staff_groups, staff_clefs)
         if q:
             out.append("마디 가운데의 음자리표를 넣고 음이름을 맞췄습니다: " + ", ".join(f"{v}마디" for v in q))
+        q = double_dots(score, gray, glyphs, staff_groups)
+        if q:
+            out.append("겹점을 넣었습니다: " + ", ".join(f"{v}마디" for v in q))
+        q = key_changes(score, glyphs, staff_groups)
+        if q:
+            out.append("마디 머리의 조표를 넣었습니다: " + ", ".join(f"{v}마디" for v in q))
         q = sync_accidentals(score, glyphs, staff_groups)
         if q:
             out.append("PDF에 찍힌 임시표대로 맞췄습니다: " + ", ".join(f"{v}마디" for v in q))

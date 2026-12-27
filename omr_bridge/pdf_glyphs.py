@@ -54,6 +54,17 @@ def _templates():
 
 
 def classify(a, il):
+    """[v10.20] 꼬리는 획 수가 곧 종류다 — 모양 점수로는 획이 둘인 것과 셋인 것이 섞였다(정말 사랑했을까·당신과의 키스를)."""
+    r = _classify(a, il)
+    if r and r[0].startswith("flag"):
+        b = a > 127
+        n = sorted(_bars(b[:, int(f * b.shape[1])]) for f in (0.2, 0.3, 0.4, 0.5, 0.6))[2]
+        if n in (1, 2, 3):
+            return f"flag{4 * 2 ** n}{r[0][-1]}", r[1], r[2]
+    return r
+
+
+def _classify(a, il):
     """따로 그린 글자(어두움이 큰 값 0~255) → (키, 점수, 크기 비) 또는 None."""
     h, w = a.shape[0] / il, a.shape[1] / il
     n = _norm(a)
@@ -80,6 +91,21 @@ def classify(a, il):
     if big and big[0][0] >= 0.62 and big[0][0] - (big[1][0] if len(big) > 1 else 0.0) >= 0.08 and all(
             c < big[0][0] + 0.06 or k[-1] == big[0][1][-1] for _p, c, k, s in best):
         return big[0][1], big[0][0], big[0][2]
+    same = [(c, k, s) for _p, c, k, s in best if 0.9 <= s <= 1.1]                 # 크기까지 같은 것끼리(기울기가 다른 쉼표)
+    same.sort(reverse=True)
+    if same and same[0][1].startswith("rest") and same[0][0] >= 0.62 and same[0][0] - (same[1][0] if len(same) > 1 else 0.0) >= 0.06:
+        return same[0][1], same[0][0], same[0][2]
+    tup = sorted(((c, k, s) for _p, c, k, s in best if k.startswith("tup") and 0.62 <= s <= 0.95), reverse=True)      # 기운 잇단 숫자
+    if tup and tup[0][0] >= 0.63 and tup[0][0] - (tup[1][0] if len(tup) > 1 else 0.0) >= 0.08 and all(c < tup[0][0] or k == tup[0][1] for _p, c, k, s in best):
+        return tup[0][1], tup[0][0], tup[0][2]
+    if 0.3 <= h <= 0.62 and 0.9 <= w <= 1.9 and w / h >= 2.4:                      # 겹점이 한 글자로 든 것
+        n_, _l, st, _c = cv2.connectedComponentsWithStats((a > 127).astype(np.uint8), connectivity=8)
+        if n_ == 3 and all(0.75 <= q[2] / q[3] <= 1.33 and q[4] > 0.55 * q[2] * q[3] for q in st[1:]):
+            return "ddot", 1.0, h / 0.4
+    if 0.28 <= h <= 0.62 and 0.8 <= w / h <= 1.25 and (a > 127).mean() > 0.52:     # 해상도가 낮은 점(네 귀가 비고 가운데가 참)
+        q = max(1, a.shape[0] // 6)
+        if a[a.shape[0] // 4:-(a.shape[0] // 4), a.shape[1] // 4:-(a.shape[1] // 4)].min() > 127 and max(a[:q, :q].max(), a[-q:, -q:].max(), a[:q, -q:].max(), a[-q:, :q].max()) < 128:
+            return "dot", 1.0, h / 0.4
     if 0.2 <= h <= 0.75 and 0.2 <= w <= 0.75 and 0.8 <= w / h <= 1.25 and (a > 127).mean() > 0.68:
         return "dot", 1.0, h / 0.4
     # 아르페지오 물결 한 토막: 가늘고 긴, 가운데가 좌우로 한 번 이상 오가는 획
@@ -98,10 +124,25 @@ def classify(a, il):
                 and all(s[4] > 0.65 * s[2] * s[3] for s in q[:2]) and abs(q[0][1] - q[1][1]) < 0.35 * a.shape[0] \
                 and min(q[0][0], q[1][0]) < 0.2 * a.shape[1] and max(q[0][0] + q[0][2], q[1][0] + q[1][2]) > 0.8 * a.shape[1]:
             return "segno", 1.0, h / 3.0
+    if 1.9 <= h <= 4.6 and 1.0 <= w <= 4.2:
+        from .chord_ocr import _is_coda
+        if _is_coda(a > 127, il):
+            return "coda", 1.0, h / 3.4
+    # 기타 코드 그림: 세로줄 넷 이상과 가로줄 넷 이상이 만든 격자
+    if 2.2 <= h <= 7.0 and 2.0 <= w <= 6.5:
+        b = a > 100
+        if _bars(b.mean(0) > 0.6) >= 4 and _bars(b.mean(1) > 0.6) >= 4:
+            return "fret", 1.0, 1.0
     # 온쉼표·2분쉼표: 꽉 찬 네모
     if 0.9 <= w <= 2.2 and 0.35 <= h <= 0.8 and (a > 127).mean() > 0.93:
         return "rest1", 1.0, w / 1.13
     return None
+
+
+def _bars(v):
+    """참인 토막의 수."""
+    v = np.concatenate([[0], v.astype(int), [0]])
+    return int((np.diff(v) == 1).sum())
 
 
 def _family(name):
@@ -143,9 +184,22 @@ def _read_page(pdf_path, page_index, dpi, cx, cy, il, gray):
             uniq[k] = (f, u, (m_.a, m_.b, m_.c, m_.d), fs, buf.value.decode("latin1", "replace"))
             first[k] = (x_.value * S - cx, (H - y_.value) * S - cy)
         occ.append((k, x_.value * S - cx, (H - y_.value) * S - cy))
-    if not occ or len(uniq) > 1500:
+    pieces = _image_pieces(pg, S, H, cx, cy, il)
+    if not (occ or pieces) or len(uniq) > 1500:
         return []
     shape, UNKNOWN[:] = {}, []
+    known = {}
+    for h_, a, x, y in pieces:                              # [v10.20] 기호 하나하나가 작은 그림으로 든 PDF(한남자)
+        k = ("img", h_, a.shape)
+        if k not in known:
+            c = classify(a, il)
+            known[k] = c
+            if c:
+                shape[k] = (c, (a, 0.0, 0.0), "img")
+            else:
+                UNKNOWN.append(("img", 0, a, sum(1 for q in pieces if q[0] == h_)))
+        if known[k]:
+            occ.append((k, x, y))
     for k, (f, u, mt, fs, name) in uniq.items():
         a = None
         for how in (0, 1):                                  # 유니코드로 안 되는 글꼴은 글자 번호로
@@ -172,26 +226,70 @@ def _read_page(pdf_path, page_index, dpi, cx, cy, il, gray):
     ok = {}
     out = []
     for k, x, y in occ:
-        if k not in shape or shape[k][2] not in core:
+        if k not in shape or (shape[k][2] not in core and shape[k][0][0] != "fret"):
             continue
         (key, sc, size), (img, dx, dy), _fam = shape[k]
         X, Y = x + dx, y + dy
         h, w = img.shape
-        if gray is not None:                                # 쪽 그림과 맞는가(다른 글자로 바뀌어 그려진 글꼴을 거른다)
+        if gray is not None and k[0] == "img":
+            ok[k] = (1.0, 9)                                  # 그림 조각은 늘 제 모양 그대로 찍힌다
+        elif gray is not None:                                # 쪽 그림과 맞는가(다른 글자로 바뀌어 그려진 글꼴을 거른다)
             if ok.get(k) is None or ok[k][1] < 3:
                 v = _on_page(gray, img, X, Y)
                 if v is not None:
                     q = ok.get(k) or (0.0, 0)
                     ok[k] = (max(q[0], v), q[1] + 1)
-        out.append((k, {"k": k if key in ("clefF", "segno") or key.startswith("flag") else None, "key": key, "x0": X, "y0": Y, "x1": X + w, "y1": Y + h, "ox": x, "oy": y, "size": size, "score": sc}))
+        out.append((k, {"k": k if key in ("clefF", "segno", "clefG8", "coda", "fret") or key.startswith("flag") else None, "key": key, "x0": X, "y0": Y, "x1": X + w, "y1": Y + h, "ox": x, "oy": y, "size": size, "score": sc}))
     if gray is not None:
         out = [(k, g) for k, g in out if k in ok and ok[k][0] >= 0.88]
     for k, g in out:                                        # 낮은음자리표와 음표 꼬리는 글꼴마다 달라 윤곽째 옮긴다
         if g.pop("k", None) is not None:
             a = cv2.copyMakeBorder((shape[k][1][0] > 127).astype(np.uint8), 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+            if g["key"] in ("coda", "fret"):
+                cs, hi = cv2.findContours(a, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+                g["holes"] = [[(float(p[0][0] - 1), float(p[0][1] - 1)) for p in cv2.approxPolyDP(c, 0.5, True)]
+                              for c, q in zip(cs, hi[0]) if q[3] >= 0 and cv2.contourArea(c) > 4]
             g["poly"] = [[(float(p[0][0] - 1), float(p[0][1] - 1)) for p in cv2.approxPolyDP(c, 0.5, True)]
                          for c in cv2.findContours(a, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0] if cv2.contourArea(c) > 4]
-    return [g for _k, g in out]
+    fin = []
+    for _k, g in out:
+        if g["key"] == "ddot":
+            r = g["y1"] - g["y0"]
+            fin += [dict(g, key="dot", x1=g["x0"] + r), dict(g, key="dot", x0=g["x1"] - r)]
+        else:
+            fin.append(g)
+    return fin
+
+
+def _image_pieces(pg, S, H, cx, cy, il):
+    """쪽에 박힌 작은 그림들 [(내용 표시, 어두움 그림(쪽 화소 크기), x, y)] — 오선 몇 칸 크기의 것만. 스캔 한 장짜리는 해당 없음."""
+    import hashlib
+    out, memo = [], {}
+    for o in pg.get_objects(filter=(3,), max_depth=6):
+        m = o.get_matrix()
+        if abs(m.b) + abs(m.c) > 0.01 * (abs(m.a) + abs(m.d)):
+            continue
+        w, h = abs(m.a) * S, abs(m.d) * S
+        if not (0.15 * il <= w <= 5 * il and 0.15 * il <= h <= 8 * il):
+            continue
+        try:
+            a = o.get_bitmap(render=False).to_numpy()
+        except Exception:
+            continue
+        a = a[:, :, :3].mean(2) if a.ndim == 3 else a
+        a = a.astype(np.uint8)
+        if a.max() <= 1:
+            a = a * 255
+        h_ = hashlib.md5(a.tobytes()).hexdigest()[:12] + f"{a.shape}"
+        q = (h_, int(round(w)), int(round(h)), m.a < 0, m.d < 0)
+        if q not in memo:
+            b = a[:, ::-1] if m.a < 0 else a
+            b = b[::-1] if m.d < 0 else b
+            memo[q] = cv2.resize(b, (max(1, q[1]), max(1, q[2])), interpolation=cv2.INTER_AREA if q[1] < a.shape[1] else cv2.INTER_LINEAR)
+        out.append((q, memo[q], min(m.e, m.e + m.a) * S - cx, (H - max(m.f, m.f + m.d)) * S - cy))
+    if len(out) < 30:
+        return []
+    return out
 
 
 def _on_page(gray, img, X, Y):
@@ -263,6 +361,12 @@ def time_signatures(glyphs, staves):
                     if d in (1, 2, 4, 8, 16) and 1 <= n <= 24:
                         out.append({"beats": n, "beat_type": d, "x0": min(a[0]["x0"], b[0]["x0"]), "x1": max(a[-1]["x1"], b[-1]["x1"]),
                                     "y0": a[0]["y0"], "y1": b[0]["y1"]})
+        for g in glyphs:                                   # [v10.20] C·₵도 박자표다 — 빠뜨리면 숫자 박자표만 옳다고 보고 뒤의 C를 지운다(한남자 33마디)
+            if g["key"] in ("common", "cut") and abs((g["y0"] + g["y1"]) / 2.0 - ys[2]) < 0.5 * il and g["score"] >= 0.8 \
+                    and any(q["key"].startswith("ts") for q in glyphs) \
+                    and not any(-0.5 * il < g["x0"] - q["x1"] < 4 * il and abs(q["y0"] - ys[0]) < 1.2 * il for q in out):          # '4/4 C'처럼 나란히 찍힌 것은 숫자 쪽을 따른다(성가 420번)
+                out.append({"beats": 4 if g["key"] == "common" else 2, "beat_type": 4 if g["key"] == "common" else 2, "symbol": g["key"],
+                            "x0": g["x0"], "x1": g["x1"], "y0": g["y0"], "y1": g["y1"]})
     return out
 
 
