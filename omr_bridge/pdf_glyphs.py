@@ -170,7 +170,8 @@ def _read_page(pdf_path, page_index, dpi, cx, cy, il, gray):
     x_, y_, m_ = ctypes.c_double(), ctypes.c_double(), R.FS_MATRIX()
     for j in range(tp.count_chars()):
         u = R.FPDFText_GetUnicode(tp, j)
-        if u <= 32 or 0xAC00 <= u <= 0xD7A3 or 0x4E00 <= u <= 0x9FFF:
+        # [v10.30] 글자 번호를 1번부터 다시 매긴 글꼴(너에게 난·고해·클래식)은 음표 머리가 6번, 꼬리가 9번이다 — pdfium이 끼워 넣은 빈칸·줄바꿈만 거른다
+        if u == 0 or u == 32 or (u < 32 and R.FPDFText_IsGenerated(tp, j) == 1) or 0xAC00 <= u <= 0xD7A3 or 0x4E00 <= u <= 0x9FFF:
             continue
         o = R.FPDFText_GetTextObject(tp, j)
         f = R.FPDFTextObj_GetFont(o) if o else None
@@ -202,7 +203,7 @@ def _read_page(pdf_path, page_index, dpi, cx, cy, il, gray):
             occ.append((k, x, y))
     for k, (f, u, mt, fs, name) in uniq.items():
         a = None
-        for how in (0, 1):                                  # 유니코드로 안 되는 글꼴은 글자 번호로
+        for how in ((1, 0) if u < 32 else (0, 1)):          # 유니코드로 안 되는 글꼴은 글자 번호로
             b = _draw_one(R, doc, f, u, mt, fs, S, il, how)
             if b is None:
                 continue
@@ -213,6 +214,8 @@ def _read_page(pdf_path, page_index, dpi, cx, cy, il, gray):
         if a is None:
             continue
         c = classify(a[0], il)
+        if c and c[0] == "fret" and u < 32:                 # 제목의 한글 한 글자('를')가 격자로 보인다
+            c = None
         if not c:
             UNKNOWN.append((name, u, a[0], sum(1 for q in occ if q[0] == k)))
         else:
@@ -226,9 +229,11 @@ def _read_page(pdf_path, page_index, dpi, cx, cy, il, gray):
     ok = {}
     out = []
     for k, x, y in occ:
-        if k not in shape or (shape[k][2] not in core and shape[k][0][0] != "fret"):
+        if k not in shape or (shape[k][2] not in core and shape[k][0][0] not in ("fret", "tup3")):
             continue
         (key, sc, size), (img, dx, dy), _fam = shape[k]
+        if key == "tup3" and _fam not in core:
+            key = "text3"                                     # [v10.30] 보통 기울임 글꼴로 찍은 3 — 셋잇단인지는 rebuild._mark_triplets가 가린다(넌 감동이었어 43마디)
         X, Y = x + dx, y + dy
         h, w = img.shape
         if gray is not None and k[0] == "img":
@@ -239,13 +244,13 @@ def _read_page(pdf_path, page_index, dpi, cx, cy, il, gray):
                 if v is not None:
                     q = ok.get(k) or (0.0, 0)
                     ok[k] = (max(q[0], v), q[1] + 1)
-        out.append((k, {"k": k if key in ("clefF", "segno", "clefG8", "coda", "fret") or key.startswith("flag") else None, "key": key, "x0": X, "y0": Y, "x1": X + w, "y1": Y + h, "ox": x, "oy": y, "size": size, "score": sc}))
+        out.append((k, {"k": k if key in ("clefF", "segno", "clefG8", "coda", "fret") or (key == "clefG" and size < 0.95) or key.startswith("flag") else None, "key": key, "x0": X, "y0": Y, "x1": X + w, "y1": Y + h, "ox": x, "oy": y, "size": size, "score": sc}))
     if gray is not None:
         out = [(k, g) for k, g in out if k in ok and ok[k][0] >= 0.88]
     for k, g in out:                                        # 낮은음자리표와 음표 꼬리는 글꼴마다 달라 윤곽째 옮긴다
         if g.pop("k", None) is not None:
             a = cv2.copyMakeBorder((shape[k][1][0] > 127).astype(np.uint8), 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
-            if g["key"] in ("coda", "fret"):
+            if g["key"] in ("coda", "fret", "clefG"):
                 cs, hi = cv2.findContours(a, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
                 g["holes"] = [[(float(p[0][0] - 1), float(p[0][1] - 1)) for p in cv2.approxPolyDP(c, 0.5, True)]
                               for c, q in zip(cs, hi[0]) if q[3] >= 0 and cv2.contourArea(c) > 4]
@@ -289,7 +294,30 @@ def _image_pieces(pg, S, H, cx, cy, il):
         out.append((q, memo[q], min(m.e, m.e + m.a) * S - cx, (H - max(m.f, m.f + m.d)) * S - cy))
     if len(out) < 30:
         return []
-    return out
+    fin, cut = [], {}
+    for q, a, x, y in out:                                  # [v10.30] 둘레의 빈 여백을 자르고, 한 조각에 든 여러 기호는 나눈다(사랑합니다·겁쟁이)
+        if q not in cut:
+            b = a > 100
+            r, c = np.nonzero(b.any(1))[0], np.nonzero(b.any(0))[0]
+            L = []
+            if len(r):
+                t = a[r[0]:r[-1] + 1, c[0]:c[-1] + 1]
+                L = [(q, t, int(c[0]), int(r[0]))]
+                if classify(t, il) is None:
+                    n, lab, st, _c = cv2.connectedComponentsWithStats((t > 100).astype(np.uint8), connectivity=8)
+                    big = [j for j in range(1, n) if st[j][4] > 0.04 * il * il]
+                    if 2 <= len(big) <= 12:
+                        S_ = []
+                        for j in big:
+                            x_, y_, w_, h_ = (int(v) for v in st[j][:4])
+                            s = np.where(lab[y_:y_ + h_, x_:x_ + w_] == j, t[y_:y_ + h_, x_:x_ + w_], 0).astype(np.uint8)
+                            S_.append((q[:1] + (q[1:], j), s, int(c[0]) + x_, int(r[0]) + y_))
+                        ks = [(classify(s[1], il) or ("",))[0] for s in S_]         # 한글 조각('으'의 동그라미 = 온음표)이 섞이지 않게 모두 음표류일 때만
+                        if all(k in ("head", "half", "dot", "sharp", "flat", "natural") or k.startswith(("rest4", "rest8", "rest16", "flag", "clef")) for k in ks) and set(ks) != {"dot"}:
+                            L = S_
+            cut[q] = L
+        fin += [(k, t, x + dx, y + dy) for k, t, dx, dy in cut[q]]
+    return fin
 
 
 def _on_page(gray, img, X, Y):
@@ -428,9 +456,12 @@ def text_trust(pdf_path, page_index):
         doc = pdfium.PdfDocument(pdf_path)
         tp = doc[page_index].get_textpage()
         buf, fl, m_ = ctypes.create_string_buffer(256), ctypes.c_int(), R.FS_MATRIX()
-        seen, val = set(), {}
+        seen, val, low = set(), {}, set()
         for j in range(tp.count_chars()):
             u = R.FPDFText_GetUnicode(tp, j)
+            if 0 < u < 32 and R.FPDFText_IsGenerated(tp, j) != 1 and u not in (9, 10, 13):      # [v10.30] 번호를 1번부터 다시 매긴 글꼴
+                R.FPDFText_GetFontInfo(tp, j, buf, 256, ctypes.byref(fl))
+                low.add(buf.value.decode("latin1", "replace"))
             if not (48 <= u <= 57 or 65 <= u <= 90 or 97 <= u <= 122 or u in (35, 37, 38, 0x153, 0x152)):
                 continue
             o = R.FPDFText_GetTextObject(tp, j)
@@ -456,7 +487,7 @@ def text_trust(pdf_path, page_index):
             v = looks_like(a[0], chr(u))
             if v is not None:
                 val.setdefault(name, []).append(v)
-        return {n: (float(np.median(v)) >= (0.45 if len(v) >= 3 else 0.35), len(v), round(float(np.median(v)), 2)) for n, v in val.items()}
+        return {n: (float(np.median(v)) >= (0.45 if len(v) >= 3 else 0.35), len(v), round(float(np.median(v)), 2)) for n, v in val.items() if n not in low} | {n: (False, 0, 0.0) for n in low}
 
 
 def from_pdf(meta, staves):

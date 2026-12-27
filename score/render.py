@@ -1203,7 +1203,7 @@ _ARTIC_GLYPH = {
     ("marcato", True): "\uE4AC", ("marcato", False): "\uE4AD",
     # [v2.80] 꾸밈·숨표
     ("trill", True): "\uE566", ("trill", False): "\uE566",
-    ("mordent", True): "\uE56C", ("mordent", False): "\uE56C",
+    ("mordent", True): "\uE56C", ("mordent", False): "\uE56C", ("imordent", True): "\uE56D", ("imordent", False): "\uE56D",
     ("turn", True): "\uE567", ("turn", False): "\uE567",
     ("breath", True): "\uE4CE", ("breath", False): "\uE4CE",
     ("caesura", True): "\uE4D1", ("caesura", False): "\uE4D1",          # [v2.90]
@@ -2164,7 +2164,7 @@ def _draw_note(d, g, layout, F, ss, xoff=0, beam_y=None, stem_up=None, draw_flag
             _dx0 = max(dot_rx + ss * 0.25, _ddx * KX)     # [v6.83] 원본 점 자리(머리 가운데에서)
         _dyv = _dot_y(y, sysL, ss, F)
         _ddy = getattr(e, "dot_dy", None)
-        if _ddy is not None and abs(_ddy * KY) < 1.1 * ss and _lay_pristine(e):
+        if _ddy is not None and abs(_ddy * KY) < 1.8 * ss and _lay_pristine(e):
             _dyv = y + _ddy * KY                          # [v9.70] 원본 점의 칸(아래 성부는 아래 칸)
         _dot(d, x + _dx0, _dyv, ss)
         if getattr(e, "double_dot", False):               # [v1.10 겹점]
@@ -2353,7 +2353,10 @@ def _draw_rest(d, g, layout, F, ss, xoff=0):
             else:
                 _dot(d, x + w + ss * 0.4, L[2] - ss * 0.5, ss)
         if getattr(e, "double_dot", False):
-            _dot(d, x + w + ss * 0.9, L[2] - ss * 0.5, ss)
+            if getattr(e, "rest_dot", None) and getattr(e, "dot_gap", None):      # [v10.30] 겹점쉼표의 둘째 점도 원본 자리(체념 36마디)
+                _dot(d, x + (e.rest_dot[0] + e.dot_gap) * F * getattr(layout, "src_sx", 1.0), _sysline(sysL, F)[0] + e.rest_dot[1] * ss, ss)
+            else:
+                _dot(d, x + w + ss * 0.9, L[2] - ss * 0.5, ss)
         return
 
     # ---- 폴백: 벡터 드로잉 ----

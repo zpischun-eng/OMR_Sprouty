@@ -44,10 +44,16 @@ def _ink_tempo_marks(img, ctx, il):
     have = [it for it in (ctx.get("header_items") or []) + (ctx.get("text_items") or [])
             if "=" in (it.get("text") or "") or it.get("kind") == "tempo"]
     out = []
+    bare = [it for it in have if (it.get("text") or "").strip().startswith("=")]        # [v10.30] '= 70'만 글자이고 음표는 그림인 것(다행이다)
+    have = [it for it in have if not any(it is q for q in bare)]
     for t in tempo_marks.find(gray, tops, il0):
         if any(abs(h.get("y", 0) - t["y"]) < 2.5 * il0 and h.get("x0", 0) - 3 * il0 <= t["x1"]
                and t["x0"] <= h.get("x1", 0) + 3 * il0 for h in have):
             continue
+        dup = [h for h in bare if abs(h.get("y", 0) - t["y"]) < 1.5 * il0 and h.get("x0", 0) - 3 * il0 <= t["x1"] and t["x0"] <= h.get("x1", 0) + 3 * il0]
+        for k in ("header_items", "text_items"):
+            if dup and ctx.get(k):
+                ctx[k] = [h for h in ctx[k] if not any(h is q for q in dup)]
         out.append(t)
     return out
 
@@ -85,6 +91,13 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             score = score_model.build_from_context(ctx, barlines, barline_types)
             notes.append("Audiveris가 놓친 마디선을 원본에서 찾아 넣었습니다: "
                          + ", ".join(f"{n_}마디 안" for n_, _l, _x in _miss_bl))
+    except Exception:
+        import traceback
+        traceback.print_exc()
+    try:                                               # [v10.30] 줄 끝 예고 박자표를 마디로 셌다(사랑하면 할수록 3쪽)
+        _tl = drop_tail_measures(score, ctx)
+        if _tl:
+            notes.append("줄 끝 예고 박자표를 마디로 센 것을 바로잡았습니다: " + ", ".join(f"{q_}마디" for q_ in _tl))
     except Exception:
         import traceback
         traceback.print_exc()
@@ -938,6 +951,26 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         except Exception:
             import traceback
             traceback.print_exc()
+    # [v10.30] 첫 줄의 코드 이름들('G D Em Bm C G')을 제목 한 줄로 읽어 가운데에 몰아 찍던 것 — 코드로 되돌린다(너에게 난 나에게 넌 3쪽)
+    _hd = [it for it in (ctx.get("header_items") or []) if len((it.get("text") or "").split()) >= 3
+           and all(w_[0].isupper() and _is_ch(w_) for w_ in it["text"].split())]
+    if _hd:
+        ctx["header_items"] = [it for it in ctx["header_items"] if not any(it is q_ for q_ in _hd)]
+    try:                                                   # [v10.30] 빠졌거나 일부만 읽힌 코드 이름을 글자 모양으로 채운다
+        from omr_bridge import chord_shapes as _csh, ink_check as _ikc
+        text_items, _ncs = _csh.complete(_ikc._gray(img, ctx.get("_upscale_factor", 1.0) or 1.0), score, ctx.get("staff_groups") or {}, text_items)
+        # 코드 이름 줄을 빠르기말 한 줄로도 읽어 둔 것('B m C7'·'C/E')은 뺀다 — 코드로 그린다
+        _sure = [it for it in text_items if it.get("sure")]
+        if _sure and ctx.get("header_items"):
+            ctx["header_items"] = [it for it in ctx["header_items"] if it.get("x0") is None or it.get("kind") not in ("tempo", "text") or "=" in (it.get("text") or "")
+                                   or sum(max(0.0, min(it["x1"], q_["x1"]) - max(it["x0"], q_["x0"])) for q_ in _sure if abs(q_["y"] - it["y"]) < 1.1 * il)
+                                   < 0.45 * min(max(1.0, it["x1"] - it["x0"]), max([q_["x1"] - q_["x0"] for q_ in _sure if abs(q_["y"] - it["y"]) < 1.1 * il
+                                                                                and q_["x1"] > it["x0"] and q_["x0"] < it["x1"]] or [1e9]))]
+        if _ncs:
+            notes.append(f"빠진 코드 이름 {len(_ncs)}개를 글자 모양으로 읽었습니다: " + ", ".join(_ncs[:8]))
+    except Exception:
+        import traceback
+        traceback.print_exc()
     try:
         text_items, n_ch = attach_pdf_chords(score, text_items, ctx.get("staff_groups") or {}, il)
         if n_ch:
@@ -952,7 +985,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     except Exception:
         import traceback
         traceback.print_exc()
-    text_items = place_measure_numbers(score, text_items, ctx.get("staff_groups") or {}, ctx.get("staff_left") or {}, il)
+    text_items = place_measure_numbers(score, text_items, ctx.get("staff_groups") or {}, ctx.get("staff_left") or {}, il, sheet)
     header_items = list(ctx.get("header_items") or []) + (_ai["header_items"] if _ai else []) + text_items
     # [v7.13] 종류(kind)가 빠진 글자 항목이 있으면 그리기에서 죽었다(천재교육 그리운 금강산 — KeyError: 'kind').
     # 글자 위치가 없는 항목은 버리고, 종류가 없으면 보통 글자로 본다
@@ -1010,6 +1043,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                       if "D.S" in (i_.get("text") or "") and i_.get("h")])
         if _cd:
             _rest, _nc = attach_pdf_chords(score, _cd, _sg, il)
+            header_items += [dict(r_) for r_ in _rest]                              # [v10.30] 붙일 음이 없는 코드도 글자로는 남긴다
             if _nc:
                 notes.append(f"그림에서 빠진 코드 이름 {_nc}개를 더 읽었습니다: " + ", ".join(c_["text"] for c_ in _cd[:8]))
         if _wd:
@@ -1172,7 +1206,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         traceback.print_exc()
     try:                                                       # [v9.98] 겹쳐 보고 남은 선을 고친다
         from omr_bridge import selfcheck as _sc, rebuild as _rbk
-        _fk = _rbk.drop_false_keys(score, pm.staff_groups)                              # [v10.05]
+        _fk = _rbk.drop_false_keys(score, pm.staff_groups, ctx.get("glyphs"))                              # [v10.05]
         if _fk:
             pm.notes.append("임시표를 새 조표로 읽은 것을 지웠습니다: " + ", ".join(f"{q_}마디" for q_ in _fk))
         _ta = _rbk.touched_accidentals(score, _gl, pm.staff_groups)                      # [v10.06]
@@ -1279,28 +1313,74 @@ def apply_pdf_time_signatures(score, sigs, staff_groups, barlines, il):
     return out
 
 
-def place_measure_numbers(score, text_items, staff_groups, staff_left, il):
+def drop_tail_measures(score, ctx):
+    """겹세로줄 뒤에 예고 박자표·조표만 찍힌 줄 끝을 마디로 센 것(오선 끝을 쉼표로 읽어 생긴다): 음표가 없고 진짜 쉼표도 없는 좁은 마지막 마디를
+    없애고, 그 박자·조 바뀜은 다음 줄 첫 마디로 넘긴다. 반환: 없앤 마디 번호들."""
+    tails, out = getattr(score, "staff_tail", None) or {}, []
+    for sid, grp in sorted((ctx.get("staff_groups") or {}).items()):
+        ms = sorted((m for m in score.measures if m.system == sid), key=lambda q: q.number)
+        if len(ms) < 2 or not grp:
+            continue
+        m, b, il = ms[-1], getattr(ms[-1], "_src_bounds", None), (grp[0][4] - grp[0][0]) / 4.0
+        nx = next((q for q in score.measures if q.number == m.number + 1), None)
+        if nx is None or not b or not any(q.time_sig_change or getattr(q, "key_change", None) is not None for q in (m, nx)) or not m.elements:
+            continue
+        if any(e.kind != "rest" or not e.src_bbox or e.src_bbox[2] > 0.45 * il for e in m.elements):
+            continue
+        xs = [e.src_bbox[0] + e.src_bbox[2] for e in m.elements if e.src_bbox]
+        end = tails.get(sid) or (max(xs) if xs else None)
+        if end is None or end - b[0] > 6.0 * il:
+            continue
+        nx.time_sig_change = nx.time_sig_change or m.time_sig_change
+        for k in ("ts_symbol", "ts_printed"):
+            if getattr(m, k, None) is not None and getattr(nx, k, None) is None:
+                setattr(nx, k, getattr(m, k))
+        if getattr(m, "key_change", None) is not None and getattr(nx, "key_change", None) is None:
+            nx.key_change = m.key_change
+        score.measures.remove(m)
+        for q in score.measures:
+            if q.number > m.number:
+                q.number -= 1
+        score.staff_tail = {**tails, sid: float(end)}
+        tails = score.staff_tail
+        out.append(m.number)
+    return out
+
+
+def place_measure_numbers(score, text_items, staff_groups, staff_left, il, sheet=1):
     """[v9.60] 원본에 찍힌 줄 머리 마디 번호(중경고 교가·봄이 오면)를 원본 자리에 그린다. 숫자뿐인 글자 가운데 줄 머리 근처(보표 시작선
     ±2.5칸), 첫 보표 위 0.8~4.5칸에 있는 것만 남기고 나머지 숫자는 전처럼 버린다. 줄 첫 마디에 src_num으로도 적어, 편집기가 따로
     붙이던 번호와 겹치지 않게 한다."""
     first = {}
     for m in sorted(score.measures, key=lambda q: q.number):
         first.setdefault(m.system, m)
-    keep, last = [], 0
+    # [v10.30] 둘째 쪽부터는 쪽 안의 마디 번호가 1부터라 찍힌 번호와 크게 다르다(다행이다) — 줄마다의 차이가 한결같으면 그 차이를 쪽의 시작 번호로 본다
+    keep, last, cand = [], 0, []
     for it in sorted(text_items, key=lambda q: q.get("y") or 0):
         if not it.get("mnum"):
             keep.append(it)
             continue
         for sid, grp in staff_groups.items():
             m = first.get(sid)
-            if not grp or m is None or getattr(m, "src_num", None) or m.number == 1:
+            if not grp or m is None or getattr(m, "src_num", None):
                 continue
-            v = int(it["text"])
-            if 0.8 * il <= grp[0][0] - it["y"] <= 4.5 * il and abs(it["x0"] - (staff_left.get(sid) or 0)) <= 2.5 * il \
-                    and last < v and abs(v - m.number) <= max(4, m.number // 4):
-                m.src_num, last = it["text"], v
-                keep.append(it)
+            if 0.8 * il <= grp[0][0] - it["y"] <= 4.5 * il and abs(it["x0"] - (staff_left.get(sid) or 0)) <= 2.5 * il:
+                cand.append((it, m, int(it["text"])))
                 break
+    off = 0
+    d = sorted(v - m.number for _i, m, v in cand)
+    if len(d) >= 2 and d[len(d) // 2] > 4:
+        mid = d[len(d) // 2]
+        if sum(abs(q - mid) <= 4 for q in d) >= max(2, 0.7 * len(d)):
+            off = mid
+    if len(cand) == 1 and sheet > 1 and cand[0][1].number == 1 and cand[0][2] > 4 * (sheet - 1):      # 한 줄뿐인 끝 쪽(사랑해도 될까요 5쪽)
+        off = cand[0][2] - 1
+    for it, m, v in cand:
+        if getattr(m, "src_num", None) or (m.number == 1 and off == 0):
+            continue
+        if last < v and abs(v - off - m.number) <= max(4, m.number // 4):
+            m.src_num, last = it["text"], v
+            keep.append(it)
     return keep
 
 
@@ -1431,7 +1511,7 @@ def attach_pdf_chords(score, text_items, staff_groups, il):
         for line, grp in staff_groups.items():
             for k, ys in enumerate(grp):
                 gap = ys[0] - cy
-                if 0.3 * il <= gap <= 6.0 * il and (best is None or gap < best[0]):
+                if 0.3 * il <= gap <= (9.8 if it.get("sure") else 6.0) * il and (best is None or gap < best[0]):
                     best = (gap, line, k + 1)
         if best is None:
             keep.append(it)
@@ -1464,6 +1544,8 @@ def attach_pdf_chords(score, text_items, staff_groups, il):
         e = min(cand, key=lambda q: _dx(q, cx))
         h = _ch.parse(t)
         h.update({"x": cx, "y": cy, "src": it.get("src") or "pdf"})
+        if it.get("sure"):
+            h["sure"], h["_it"] = True, dict(it)
         if it.get("measured"):                                        # [v10.05] AI 글자지만 자리는 원본에서 확인했다
             h["measured"] = True
         if it.get("x0") is not None and it.get("x1") is not None:
@@ -1472,6 +1554,14 @@ def attach_pdf_chords(score, text_items, staff_groups, il):
             h["bh"] = float(it["h"])
         if it.get("face"):                                            # [v9.62] 원본 글꼴 갈래와 찍힌 글자 그대로(C#dim·Bb)
             h["face"], h["raw"], h["raw_of"] = it["face"], t, _ch.display(h)      # 코드를 고치면 raw는 쓰이지 않는다
+        # [v10.30] 긴 음 하나 위의 셋째 코드부터(가수가 쉬는 마디에 코드 넷 — 넌 감동이었어)는 앞의 것을 덮어쓰지 않고 글자로 남긴다
+        o1_, o2_ = getattr(e, "harmony", None), getattr(e, "harmony2", None)
+        if o1_ and o2_ and all(o_.get("x") is not None and abs(o_["x"] - cx) > 1.5 * il for o_ in (o1_, o2_)):
+            free = [q for q in cand if not getattr(q, "harmony", None) and _dx(q, cx) < 8 * il]
+            if not free:
+                keep.append(it)
+                continue
+            e = min(free, key=lambda q: _dx(q, cx))
         old = getattr(e, "harmony", None)
         if old and old.get("x") is not None and abs(old["x"] - cx) > 1.5 * il and abs((old.get("y") or cy) - cy) < 1.5 * il:
             # [v9.71] 긴 음 하나 위에 코드가 둘(성가 046번 16마디 D–G) — 먼저 붙은 코드를 덮어쓰지 않는다
@@ -1479,7 +1569,14 @@ def attach_pdf_chords(score, text_items, staff_groups, il):
             e.harmony = first
             if second["x"] > first["x"]:                   # 음보다 왼쪽(음자리표·조표 위)의 것은 잘못 읽은 글자다(통일송 21마디)
                 e.harmony2 = second
+            elif second.get("_it"):                       # [v10.30] 모양까지 확인한 코드 이름은 버리지 않고 글자로 남긴다
+                keep.append(dict(second["_it"]))
         else:
             e.harmony = h
         n += 1
+    for m in score.measures:
+        for e in m.elements:
+            for h in (getattr(e, "harmony", None), getattr(e, "harmony2", None)):
+                if h:
+                    h.pop("_it", None)
     return keep, n

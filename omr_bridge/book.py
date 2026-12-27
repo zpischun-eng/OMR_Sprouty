@@ -626,6 +626,8 @@ def _shift_el(e, dy):
         e.dynamic = dict(e.dynamic, y=e.dynamic["y"] + dy)
     if getattr(e, "harmony", None) and e.harmony.get("y") is not None:     # [v3.00] 코드 원본 높이
         e.harmony = dict(e.harmony, y=e.harmony["y"] + dy)
+    if getattr(e, "harmony2", None) and e.harmony2.get("y") is not None:   # [v10.30] 둘째 코드도 — 빠뜨려 2쪽 이후의 것이 1쪽에 찍혔다
+        e.harmony2 = dict(e.harmony2, y=e.harmony2["y"] + dy)
 
 
 def renumber_endings(score):

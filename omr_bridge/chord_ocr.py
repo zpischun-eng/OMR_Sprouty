@@ -121,6 +121,13 @@ def find_chords(gray, score, staff_groups, il, tess, scale=1.0):
                     if old is None or cf > old[5]:
                         words[k] = (t, x, y, w, h, cf)
             for t, x, y, w, h, cf in words.values():
+                try:                                     # [v10.30] 글자 모양으로 한 번 더 — ♭이 빠지거나 앞부분만 읽힌 이름을 바로잡는다
+                    from .chord_shapes import read as _rd
+                    r = _rd(gray, (x, y0 + y, x + w, y0 + y + h), sil, 9.0)
+                except Exception:
+                    r = None
+                if r and r[1] >= 0.8 and r[0][0] == t[0] and r[0] != t and (len(r[0]) > len(t) or cf < 80):
+                    t, x, y, w, h = r[0], r[2][0], r[2][1] - y0, r[2][2] - r[2][0], r[2][3] - r[2][1]
                 items.append({"text": t, "kind": "text", "x0": (x) * scale, "x1": (x + w) * scale,
                               "y": (y0 + y + h / 2.0) * scale, "h": h * scale, "src": "ocr"})
     return items
@@ -231,7 +238,8 @@ WORD_TEXT = {"rit": "rit.", "rall": "rall.", "dim": "dim.", "cresc": "cresc.", "
              "accel": "accel.", "a_tempo": "a tempo", "molto_rit": "molto rit.", "poco_rit": "poco rit.",
              "poco_a_poco": "poco a poco", "ritard": "ritard.", "riten": "riten.", "allarg": "allarg.",
              "al_fine": "al Fine", "al_coda": "al Coda",      # 'D.C.'과 떨어져 읽힌 뒷부분 — attach_nav가 합친다
-             "espress": "espress.", "dolce": "dolce", "legato": "legato", "cantabile": "cantabile"}
+             "espress": "espress.", "dolce": "dolce", "legato": "legato", "cantabile": "cantabile",
+             "dss": "D.S.S.", "dsss": "D.S.S.S."}      # [v10.30] 겹세뇨·세 겹 세뇨로 돌아가라는 말(고해·I Believe) — 글자로만 그린다
 
 
 def _key_letters(t):
@@ -256,7 +264,7 @@ def word_key(text):
         return None
     if t in _LETTERS:
         k = _LETTERS[t]
-        if k in ("dc", "ds") and not ("D" in raw and any(c in raw for c in "CS")):
+        if k in ("dc", "ds", "dss", "dsss") and not ("D" in raw and any(c in raw for c in "CS")):
             return None                                  # 소문자 'dc'·'ds'는 가사 조각
         return k
     best = max(((difflib.SequenceMatcher(None, t, q).ratio(), q) for q in _LETTERS), default=(0, ""))
@@ -659,6 +667,37 @@ def find_words(gray, score, staff_groups, tess, covered, chord_boxes, max_words=
             if t >= 0.68:
                 syms.append({"kind": "coda", "x": xa + x_ + w_ / 2.0, "y": ya + y_ + h_ / 2.0, "h": float(h_), "line": m.system, "score": round(float(t), 2)})
                 break
+    # [v10.30] 코드 이름은 글자 모양으로 먼저 읽는다(chord_shapes) — 글자 인식 도구가 없어도 되고, 낱말 사전에 없는 'A♭7'도 읽는다.
+    from . import chord_shapes as _cs
+    seen_, used = [], []
+    for b in left:
+        if b[5]:
+            r = _cs.read(gray, b[:4], b[7], 9.0)
+            if r and r[1] >= 0.8 and r[2][2] >= b[2] - 0.35 * b[7]:
+                seen_.append((b, r))
+    if not offs:                                          # 먼저 읽힌 코드가 없는 쪽: 여럿이 한 높이에 늘어서 있으면 그것이 코드 줄이다
+        o_ = sorted(tops[b[6]] - (r[2][1] + r[2][3]) / 2.0 for b, r in seen_)
+        if len(o_) >= 4 and len({r[0] for _b, r in seen_}) >= 3:
+            md, q_ = o_[len(o_) // 2], [b[7] for b, _r in seen_]
+            offs = [v for v in o_ if abs(v - md) <= 1.6 * q_[0]]
+            if len(offs) < max(4, 0.6 * len(o_)):
+                offs = []
+    if offs:
+        done = [(c["x0"], c["y"] - c["h"] / 2.0, c["x1"], c["y"] + c["h"] / 2.0) for c in chords]
+        for b, r in seen_:
+            q = r[2]
+            if not on_row((q[0], q[1], q[2], q[3], 1, True, b[6], b[7]), 0.8 if len(r[0]) == 1 else 2.2) or any(
+                    min(q[2], d[2]) - max(q[0], d[0]) > 0.3 * (d[2] - d[0]) and min(q[3], d[3]) > max(q[1], d[1]) for d in used):
+                continue
+            hit = [c for c, d in zip(chords, done) if min(q[2], d[2]) - max(q[0], d[0]) > 0.3 * (d[2] - d[0]) and min(q[3], d[3]) > max(q[1], d[1])]
+            if hit and any(len(c["text"]) >= len(r[0]) for c in hit):
+                continue
+            chords[:] = [c for c in chords if not any(c is h_ for h_ in hit)]
+            done = [(c["x0"], c["y"] - c["h"] / 2.0, c["x1"], c["y"] + c["h"] / 2.0) for c in chords]
+            used.append(q)
+            chords.append({"text": r[0], "kind": "text", "x0": float(q[0]), "x1": float(q[2]), "y": (q[1] + q[3]) / 2.0, "h": float(q[3] - q[1]), "src": "ocr"})
+            done.append(q)
+        rest = [b for b in rest if not any(min(b[2], d[2]) - max(b[0], d[0]) > 0.5 * (b[2] - b[0]) and min(b[3], d[3]) - max(b[1], d[1]) > 0.5 * (b[3] - b[1]) for d in used)]
     if not tess:
         return words, chords, syms
     # 가사 줄(같은 높이에 다섯 낱말 넘게 나란한 것)은 글자 인식에 넣지 않는다

@@ -54,7 +54,7 @@ def find(gray, staff_tops, il):
     out = []
     bw = (gray < 150).astype(np.uint8)
     for top in staff_tops:
-        y0, y1 = int(max(0, top - 6.0 * il)), int(max(0, top - 0.3 * il))
+        y0, y1 = int(max(0, top - 10.0 * il)), int(max(0, top - 0.3 * il))
         if y1 - y0 < il * 2:
             continue
         band = bw[y0:y1]

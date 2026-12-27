@@ -94,9 +94,9 @@ def measure_volta_labels(score, gray, staff_groups):
         if cols:
             src["lx"] = float(xa + np.mean([c for c in cols if cols[-1] - c <= 0.3 * il]))
             lx_, yl = int(round(src["lx"])), y0 + int(0.5 * il)          # [v9.98] 다리가 어디까지 내려오나
-            while yl < min(H, y0 + 3.6 * il) and ink[yl, max(0, lx_ - 1):lx_ + 2].any():
+            while yl < min(H, y0 + 6.0 * il) and ink[yl, max(0, lx_ - 1):lx_ + 2].any():
                 yl += 1
-            if 1.0 * il <= yl - y0 <= 3.4 * il:
+            if 1.0 * il <= yl - y0 <= 5.6 * il:
                 m.ending_leg = float(yl - y0)
         m.ending_src = src
         n += 1

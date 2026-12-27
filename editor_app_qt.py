@@ -62,7 +62,7 @@ from sprouty_loading import BusyOverlay     # [v9.98] 대기 화면(콩나물 �
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "10.20"
+APP_VERSION = "10.30"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -6101,7 +6101,7 @@ class ScoreEditorWindow(QMainWindow):
                      "dyn:ppp": "ppp", "dyn:pp": "pp", "dyn:p": "p", "dyn:mp": "mp", "dyn:mf": "mf",
                      "dyn:f": "f", "dyn:ff": "ff", "dyn:fff": "fff", "dyn:fp": "fp", "dyn:sfz": "sfz",
                      # [v2.80] 꾸밈·숨표·아르페지오·이동·옥타브·페달
-                     "trill": "트릴 tr", "mordent": "모르덴트", "turn": "턴", "breath": "숨표",
+                     "trill": "트릴 tr", "mordent": "모르덴트", "imordent": "모르덴트(세로줄)", "turn": "턴", "breath": "숨표",
                      "arpeggio": "아르페지오", "segno": "세뇨", "coda": "코다",
                      "dc": "D.C.", "ds": "D.S.", "fine": "Fine", "dc_al_fine": "D.C. al Fine",
                      "dc_al_coda": "D.C. al Coda", "ds_al_fine": "D.S. al Fine", "ds_al_coda": "D.S. al Coda",

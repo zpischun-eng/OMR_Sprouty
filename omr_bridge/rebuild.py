@@ -126,8 +126,12 @@ def _stem_of(gray, hd, il, up):
                 gap += 1
             y += st
         L = abs(end - cy)
-        if L < 1.9 * il or L > 9 * il:
+        if L < 1.9 * il or L > 17 * il:
             continue
+        if L > 9 * il:                                       # [v10.30] 넓게 벌어진 분산화음의 아주 긴 기둥(내 여자라니까 12마디 — 13칸): 끝에 빔이 있을 때만(마디선이 아니게)
+            yt = slice(*sorted((int(end - st * 0.1 * il), int(end - st * 0.45 * il))))
+            if max((gray[yt, min(W - 1, max(0, int(x + s * 0.45 * il)))] < _DARK).mean() for s in (-1, 1)) < 0.8:
+                continue
         mid = slice(*sorted((int(cy + st * 0.9 * il), int(cy + st * 1.7 * il))))
         side = [(gray[mid, min(W - 1, max(0, int(x + s * 0.25 * il)))] < _DARK).mean() for s in (-1, 1)]
         if min(side) > 0.5:
@@ -218,7 +222,7 @@ def _line_thickness(gray, ys, x0, x1):
                 while b < len(c) - 1 and c[b + 1]:
                     b += 1
                 v.append(b - a + 1)
-    return float(np.median(v)) if v else 3.0
+    return min(float(np.median(v)), 0.25 * _il(ys)) if v else 3.0      # [v10.30] 연한 회색 오선은 안 잡히고 음표만 잡혀 두껍게 나온다
 
 
 def _ink_flags(gray, c, il, lt):
@@ -259,7 +263,7 @@ def _own_stem(gray, hd, heads, st, il, up):
     H, W = gray.shape[:2]
     x, y, s_, gap = int(round(st[0])), int(hd[1]), 1 if up else -1, 0
     end = y
-    while 0 <= y < H and gap <= 2 and abs(y - hd[1]) < 9 * il:
+    while 0 <= y < H and gap <= 2 and abs(y - hd[1]) < 17 * il:
         if gray[y, max(0, x - 1):x + 2].min() < _DARK:
             end, gap = y, 0
         else:
@@ -447,7 +451,7 @@ def _clen(c):
 def _mark_triplets(ch, glyphs, ys, il, lim):
     """[v10.10] 셋잇단 3이 가운데에 선 화음들(같은 기둥 방향, 짧은 음 셋의 길이)에 표시한다. 겹치거나 못 찾은 3이 있으면 False."""
     for g in glyphs or []:
-        if g["key"] != "tup3":
+        if g["key"] not in ("tup3", "text3"):
             continue
         tx, ty = (g["x0"] + g["x1"]) / 2.0, (g["y0"] + g["y1"]) / 2.0
         if not lim[0] < ty < lim[1] or not ch or not min(c["stem"][0] for c in ch) < tx < max(c["stem"][0] for c in ch) + il:
@@ -470,6 +474,8 @@ def _mark_triplets(ch, glyphs, ys, il, lim):
                     if d < 1.2 * il and (best is None or d < best[0]):
                         best = (d, r)
         if best is None:
+            if g["key"] == "text3":
+                continue
             return False
         for c in best[1]:
             c["tup"] = (tx, ty)
@@ -594,6 +600,10 @@ def rebuild(score, gray, staff_groups, m, sn):
         lead = [v for k, v in hx.items() if k in ("clef", "key", "time") and v is not None]
         xs = [e.src_bbox[0] for e in old if e.src_bbox]
         x0 = max([b[0]] + [v + 1.3 * il for v in lead]) if lead else (min(xs) if xs else b[0] + 4 * il)
+    if gl:                                               # [v10.30] 두 보표 사이의 덧줄 음은 이미 딴 보표의 음으로 읽힌 대로 둔다(내 여자라니까 9마디)
+        ot = [(e.src_bbox[0] + e.src_bbox[2] / 2.0, e.src_bbox[1] + e.src_bbox[3] / 2.0) for e in m.elements if e.staff_no != sn and e.kind == "note" and e.src_bbox]
+        gl = [g for g in gl if g["key"] not in ("head", "half", "whole") or ys[0] - il < (g["y0"] + g["y1"]) / 2.0 < ys[4] + il
+              or not any(abs((g["x0"] + g["x1"]) / 2.0 - x_) < 0.4 * il and abs((g["y0"] + g["y1"]) / 2.0 - y_) < 0.3 * il for x_, y_ in ot)]
     got = read_staff(gray, ys, x0, b[1] - 0.3 * il, size,
                      ((grp[sn - 2][4] + ys[0]) / 2.0 if sn > 1 else -1e9, (ys[4] + grp[sn][0]) / 2.0 if sn < len(grp) else 1e9), glyphs=gl)
     if not gl:                                           # 그림뿐인 악보: 스치는 기둥을 가린 것과 가리지 않은 것을 모두 후보로
@@ -637,6 +647,19 @@ def rebuild(score, gray, staff_groups, m, sn):
                     best = v
             if best is not None:
                 m.target_capacity = None
+    if best is None and min(q.number for q in score.measures) == m.number and getattr(score, "_omr_sheet", 1) in (1, None):
+        # [v10.30] 못갖춘마디로 시작하는 곡의 첫 마디(겁쟁이): 다른 보표가 비었거나 같은 길이일 때 찍힌 만큼만으로 본다
+        others = {}
+        for e in m.elements:
+            if e.staff_no != sn:
+                others[(e.staff_no, e.voice_no)] = others.get((e.staff_no, e.voice_no), 0.0) + e.quarter_length()
+        for ch in got[0]:
+            if len({c["up"] for c in ch}) == 1:
+                tot = sum(_clen(c) for c in ch) + sum(r.quarter_length() for r in rests)
+                if 0.4 < tot < cap - 0.01 and others and all(abs(v - tot) < 0.01 for v in others.values()):
+                    v = _voices(ch, rests, tot, il)
+                    if v and (best is None or v[0] > best[0]):
+                        best = v
     if best is None:
         return False
     best = best[1]
@@ -662,6 +685,8 @@ def rebuild(score, gray, staff_groups, m, sn):
     bg = max([e.beam_group for q in score.measures for e in q.elements if e.beam_group is not None] + [0]) + 1
     vbase = min((e.voice_no for e in old), default=1)
     used, new, fresh, bmap = set(), [], [], {}
+    for e in old:
+        e.gap_voice = False
     for vi, (chs, rs) in enumerate(best):
         for r in rs:
             r.voice_no = vbase + vi
@@ -724,6 +749,11 @@ def rebuild(score, gray, staff_groups, m, sn):
             r_ = gray[int(max(0, ay - 1.3 * il)):int(ay + 1.0 * il), int(max(0, ax - 0.45 * il)):int(ax + 0.45 * il)] < _DARK
             if not r_.size or r_.any(axis=1).mean() < 0.6:
                 e.accidental, e.alter = None, ks.get(e.step, 0)
+    for vi, (chs, rs) in enumerate(best):
+        if len(best) > 1 and sum(_clen(c) for c in chs) + sum(r.quarter_length() for r in rs) < cap - 0.01:
+            for e in new:
+                if e.voice_no == vbase + vi:
+                    e.gap_voice = True
     gone = [e for e in notes if id(e) not in used and not e.is_grace]
     keep_g = [e for e in old if e.is_grace and id(e) not in used]
     real = [e for e in new if e.kind == "note"]
@@ -765,7 +795,10 @@ def rebuild(score, gray, staff_groups, m, sn):
     score.ink_blobs = [q for q in getattr(score, "ink_blobs", None) or [] if not (
         q.get("kind") == "head" and b[0] - il < (q["box"][0] + q["box"][2]) / 2.0 < b[1] + il and lo < (q["box"][1] + q["box"][3]) / 2.0 < hi)]
     score.suggestions = [q for q in getattr(score, "suggestions", None) or [] if not (q.get("measure") == m.number and q.get("staff_no", q.get("staff", sn)) == sn)]
-    if fresh:
+    if fresh and gl:                                     # [v10.30] 새로 넣은 음의 임시표도 글꼴에서(넌 감동이었어 23마디)
+        from .glyph_sync import sync_accidentals
+        sync_accidentals(score, gl, staff_groups, only=m)
+    elif fresh:
         from types import SimpleNamespace
         from .ink_check import recover_accidentals
         try:
@@ -1047,7 +1080,7 @@ def rehearsal_letters(gray, score, staff_groups, staff_left, have, il0):
     return out
 
 
-def drop_false_keys(score, staff_groups):
+def drop_false_keys(score, staff_groups, glyphs=None):
     """[v10.05] 화음 앞의 임시표들을 새 조표로 읽은 것(오페라의 유령 24마디: ♭ 둘) → 마디선과 첫 음 사이에 조표가 들어갈 자리가 없으면 지운다."""
     from score.model import _alter_map
     out = []
@@ -1057,10 +1090,16 @@ def drop_false_keys(score, staff_groups):
             continue
         grp = (staff_groups or {}).get(m.system)
         xs = [e.src_bbox[0] for e in m.elements if e.src_bbox and not e.is_grace]
-        if not grp or not xs or m.key_change == 0:
+        if not grp or not xs:
             continue
         il = _il(grp[0])
-        if min(xs) - m._src_bounds[0] >= (0.75 * abs(m.key_change) + 0.6) * il:
+        # [v10.30] 글꼴로 임시표를 읽는 쪽: 조표는 모든 보표에 찍힌다 — 마디 머리에 임시표가 하나도 없는 보표가 있으면 화음의 임시표를 잘못 읽은 것(넌 감동이었어 23마디)
+        acc = [g for g in glyphs or [] if g["key"] in ("sharp", "flat", "natural")]
+        none = len(acc) >= 3 and any(not any(m._src_bounds[0] - 0.5 * il < g["x0"] < m._src_bounds[0] + 4.0 * il and ys[0] - 1.6 * il < (g["y0"] + g["y1"]) / 2.0 < ys[4] + 1.6 * il
+                                             for g in acc) for ys in grp)
+        if m.key_change == 0 and not none:
+            continue
+        if not none and min(xs) - m._src_bounds[0] >= (0.75 * abs(m.key_change) + 0.6) * il:
             continue
         old = score.key_at(ms[i - 1].number)
         m.key_change = None

@@ -124,7 +124,29 @@ def find(gray, ys, x0=0, x1=None):
     return out
 
 
-def sync(score, gray, staff_groups, blobs=None, singles=False):
+def from_glyphs(glyphs, gray, ys, x0=0, x1=1e9, ylim=None):
+    """[v10.30] PDF 음악 글꼴의 작은 머리 + 작은 꼬리 → find와 같은 꼴. 그림에서 재기에는 너무 작게 찍힌 앞꾸밈음(사랑해도 될까요 — 보통 음의 절반)."""
+    il = _il(ys)
+    out = []
+    hs = [g for g in glyphs if g["key"] == "head" and 0.4 <= g["size"] <= 0.78]
+    fl = [g for g in glyphs if g["key"].startswith("flag") and g["key"].endswith("u") and g["size"] <= 0.8]
+    big = sum(1 for g in glyphs if g["key"] == "head" and g["size"] > 0.85)
+    if not hs or big < 3 * len(hs):
+        return out
+    for h in hs:
+        cx, cy = (h["x0"] + h["x1"]) / 2.0, (h["y0"] + h["y1"]) / 2.0
+        if not x0 <= cx <= x1 or not ys[0] - 4.5 * il <= cy <= ys[4] + 3.5 * il or (ylim and not ylim[0] < cy < ylim[1]):
+            continue
+        f = next((q for q in fl if abs(q["x0"] - h["x1"]) < 0.3 * il and 0.6 * il < cy - q["y0"] < 3.0 * il), None)
+        if f is None:
+            continue
+        sx, top = float(f["x0"]) + 1.0, float(f["y0"])
+        slash = slash_line(gray, ys, int(round(sx)), int(top), cx, cy, h["y1"] - h["y0"])
+        out.append(([{"box": (h["x0"], h["y0"], h["x1"], h["y1"]), "cx": cx, "cy": cy, "sx": sx, "top": top}], 0, 2, slash))
+    return out
+
+
+def sync(score, gray, staff_groups, blobs=None, singles=False, groups=None):
     """빔으로 묶인 꾸밈음을 원본대로 맞춘다. 반환: 고친 마디 번호들."""
     from score.model import Element, _alter_map
     from .ink_check import _DIA_TOP, _STEP
@@ -140,7 +162,7 @@ def sync(score, gray, staff_groups, blobs=None, singles=False):
             if il < 8:
                 continue
             al = [(m, e) for m in ms for e in m.elements if e.staff_no == sn and e.src_bbox]
-            for g, nb, fl, slash in find(gray, ys):
+            for g, nb, fl, slash in (find(gray, ys) if groups is None else groups(sid, sn, ys)):
                 gx0, gx1 = g[0]["box"][0], g[-1]["box"][2]
                 gy0, gy1 = min(q["top"] for q in g), max(q["box"][3] for q in g)
 

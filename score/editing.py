@@ -137,6 +137,12 @@ def _real_voice_pool(measure: Measure, by_voice: dict, capacity: float = None) -
     #     → 어긋남 → 오류. 점이 빠진 경우도 뒤 음이 어긋나 오류로 남는다.
     # (v1.20은 '마디 처음보다 늦게 시작하는 성부만' 봐줘서 뒤쪽 쉼표 생략과 다른 보표 기준을 놓쳤다)
     ok = _omitted_rest_voices(measure, pool, by_voice, capacity, full)
+    # [v10.30] 원본에서 다시 읽으며 음마다 같은 자리의 다른 성부와 시각을 맞춰 본 성부 — 가운데의 쉼표를 적지 않은 것(체념 16마디)
+    gap = {}
+    for e in measure.elements:
+        if not e.is_grace:
+            gap.setdefault((e.staff_no, e.voice_no), []).append(bool(getattr(e, "gap_voice", False)))
+    ok = set(ok) | {k for k, v in gap.items() if v and all(v)}
     return {k: (capacity if (v < capacity - 0.01 and k in ok) else v) for k, v in pool.items()}
 
 

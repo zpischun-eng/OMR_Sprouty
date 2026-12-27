@@ -1042,15 +1042,24 @@ def _assign_voice_stems(glyphs, by_staff_no, sy):
         if len(poly) < 2:
             # [v6.83] 성부가 둘 이상인데 겹치는 자리가 없는 마디(위 성부는 쉼표뿐 — 음악사 9마디의 온쉼표):
             # 쉼표를 원본 높이에 둔다(가운데에서 2칸 넘게 떨어진 것만 — 보통 자리 쉼표는 그대로)
-            if len({g.element.voice_no for g in gs}) >= 2:
+            two = len({g.element.voice_no for g in gs}) >= 2
+            if two or any(getattr(g.element, "rest_seen", False) for g in gs):
                 mid = top + 2 * space
                 for g in gs:
                     bb = g.element.src_bbox
                     if g.element.kind != "rest" or not bb or not bb[3] or getattr(g.element, "synthetic", False):
                         continue
+                    seen = getattr(g.element, "rest_seen", False)      # [v10.30] 글꼴로 자리를 확인한 쉼표: 한 칸만 옮겨 있어도(너에게 난 7마디·가시 24마디)
+                    if not two and not seen:
+                        continue
                     nat = {1: -0.75, 2: -0.25}.get(g.element.duration_base, 0.0)
                     k = round(((bb[1] + bb[3] / 2.0) * sy - mid) / space - nat)
                     # [v8.10] 제1원칙 — 네모 쉼표(온·2분)는 원본에서 한 칸이라도 옮겨 있으면 그 자리에(오 내 사랑 5마디 아래 2분쉼표)
+                    if seen:
+                        cy = (bb[1] + bb[3] / 2.0) * sy
+                        if abs((cy - mid) / space - {8: 0.15, 16: 0.64, 32: 0.15}.get(g.element.duration_base, 0.0)) >= 0.6:
+                            g.rest_exact, g.rest_dy, g.y = True, cy - mid, cy
+                        continue
                     if abs(k) >= (1 if g.element.duration_base in (1, 2) else 2):
                         g.rest_dy = _rest_exact_dy(g, bb, sy, mid, space, nat, k)
                         g.y = mid + g.rest_dy

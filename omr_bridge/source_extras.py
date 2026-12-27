@@ -273,9 +273,9 @@ def measure_volta_ends(score, gray, staff_groups):
                 if closed:                                 # [v9.98] 오른쪽 다리 길이(왼쪽과 다를 수 있다)
                     cx_ = max(range(max(0, x - int(0.25 * il)), min(W, x + 2)), key=lambda c: int(ink[r:r + int(1.2 * il), c].sum()))
                     yl = r + int(0.5 * il)
-                    while yl < min(H, r + 3.6 * il) and ink[yl, max(0, cx_ - 1):cx_ + 2].any():
+                    while yl < min(H, r + 6.0 * il) and ink[yl, max(0, cx_ - 1):cx_ + 2].any():
                         yl += 1
-                    if 1.0 * il <= yl - r <= 3.4 * il:
+                    if 1.0 * il <= yl - r <= 5.6 * il:
                         ms[j].ending_leg_r = float(yl - r)
                 n += 1
         i = j + 1
@@ -767,7 +767,7 @@ def signs_from_pdf(glyphs, staff_groups, signs):
         if ch not in ("x", "w"):
             continue
         cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
-        st = _staff_at(staff_groups, cy, 8.0, 0.0)
+        st = _staff_at(staff_groups, cy, 12.0, 0.0)      # [v10.30] 세 층으로 쌓은 세뇨(고해 3쪽)
         if st is None or any(abs(s["x"] - cx) < 0.5 * st[3] and abs(s["y"] - cy) < 0.5 * st[3] for s in out):
             continue
         out.append({"kind": "segno" if ch == "x" else "coda", "x": cx, "y": cy, "h": float(y1 - y0), "line": st[0], "score": 1.0, "exact": True})

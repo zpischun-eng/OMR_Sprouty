@@ -317,7 +317,7 @@ def _apply_marks(score, events, measures, spq):
             out.append((st + dly, dur - dly, mi, el, mn))
             continue
         oks = own.get(id(el), set())
-        if ("trill" in oks or "mordent" in oks or "turn" in oks) and meas is not None:
+        if ("trill" in oks or "mordent" in oks or "imordent" in oks or "turn" in oks) and meas is not None:
             ks = oks
             up_ = _neighbor_midi(score, meas, el, +1)
             lo_ = _neighbor_midi(score, meas, el, -1)
@@ -332,6 +332,10 @@ def _apply_marks(score, events, measures, spq):
                     out.append((t, min(u, st + dur - t), mi if k_ % 2 == 0 else up_, el, mn))
                     t += u
                     k_ += 1
+                continue
+            if "imordent" in ks and lo_ is not None:                # [v10.30] 세로줄이 있는 모르덴트: 아래 이웃음
+                u = min(0.08, dur / 4)
+                out += [(st, u, mi, el, mn), (st + u, u, lo_, el, mn), (st + 2 * u, dur - 2 * u, mi, el, mn)]
                 continue
             if "mordent" in ks and up_ is not None:
                 u = min(0.08, dur / 4)

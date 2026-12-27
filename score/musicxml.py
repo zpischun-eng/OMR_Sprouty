@@ -755,7 +755,7 @@ def _emit_slot(m, s, vnum, staff, n_staves, cap, marks, hp_start, hp_stop, beam_
                 for a in arts:
                     if a["kind"] in _tag:
                         _sub(ae, _tag[a["kind"]], placement="above" if a["above"] else "below")
-            _orn = {"trill": "trill-mark", "mordent": "mordent", "turn": "turn", "tremolo": "tremolo",
+            _orn = {"trill": "trill-mark", "mordent": "inverted-mordent", "imordent": "mordent", "turn": "turn", "tremolo": "tremolo",
                     "yoseong": "wavy-line", "orn_shape": "other-ornament"}
             if any(a["kind"] in _orn for a in arts):  # [v2.80] 꾸밈
                 oe = _sub(nots, "ornaments")
