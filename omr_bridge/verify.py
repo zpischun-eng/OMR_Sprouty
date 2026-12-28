@@ -1456,6 +1456,11 @@ def run_batch(folder, out_dir=None, limit=0, progress=None, cancelled=None, crop
     return write_reports(out_dir, items, folder, app_version, total=len(files), timing=timing)
 
 
+def is_ghost(b):
+    """[v10.41] 원본에는 없는데 우리가 그린 덩어리 — 빠뜨림·어긋남과 달리 언제나 우리 쪽 잘못이라 따로 센다."""
+    return int(b.get("miss") or 0) < 0.1 * int(b.get("extra") or 0)
+
+
 def write_reports(out_dir, items, folder="", app_version="", total=None, timing=None):
     out_dir = Path(out_dir)
     rows = []
@@ -1476,6 +1481,7 @@ def write_reports(out_dir, items, folder="", app_version="", total=None, timing=
                      "ai_changed": " ".join(str(r["measure"]) for r in (it.get("ai") or [])
                                             if r.get("result") == "changed"),                  # [v7.80]
                      "n_fallback": len((it.get("fallback") or {}).get("list") or []) if it.get("fallback") else "",   # [v10.04]
+                     "n_ghost": sum(1 for b in it["blobs"] if is_ghost(b)),                      # [v10.41] 원본에 없는 것을 그린 곳
                      "seconds": it.get("seconds"),
                      "carried_from": it.get("carried_from") or "",
                      "aud_events": " ".join(it.get("aud_events") or []),
@@ -1544,6 +1550,7 @@ def write_reports(out_dir, items, folder="", app_version="", total=None, timing=
                "type_counts": {t: sum(r[f"n_{t}"] for r in rows) for t in TYPE_ORDER},
                "cause_counts": dict(sorted(cause_counts.items(), key=lambda kv: -kv[1])),
                "seconds_total": round(sum((it.get("seconds") or 0) for it in items), 1),
+               "ghosts": sum(r["n_ghost"] for r in rows),               # [v10.41]
                "measures_source": sum(len(it.get("source_marks") or []) for it in items),     # [v7.40] 원본 그대로
                "measures_suspect": sum(len(it.get("suspect_measures") or []) for it in items),  # [v7.70] 숨은 오류 후보
                "measures_source_beat": sum(len(it.get("source_beat") or []) for it in items),  # [v7.81] 원본 박 오류 의심
@@ -1627,6 +1634,8 @@ def _write_html(out_dir, rows, items, summary):
              f"<p>{_h.escape(s['when'])} · 파일 {s['files_done']}개(정상 {s['files_ok']}, 실패 {s['files_fail']}) · "
              f"원본에만 평균 {s['avg_miss_pct']}% · 편집 악보에만 평균 {s['avg_extra_pct']}% · "
              f"마디 검산 통과 평균 {s['avg_measures_ok_pct']}%</p>",
+             (f"<p><b>원본에 없는 것을 그린 곳 {s['ghosts']}군데</b>" + (" — 많은 곡: " + " · ".join(
+                 f"{_h.escape(r['file'])} {r['n_ghost']}" for r in sorted(rows, key=lambda r: -r["n_ghost"])[:5] if r["n_ghost"]) if s["ghosts"] else "") + "</p>"),
              (f"<p><b>걸린 시간 {_h.escape(s['wall_text'])}</b> ({_h.escape(s.get('started', ''))} ~ "
               f"{_h.escape(s.get('finished', '')[11:])}, 동시 {s.get('jobs')}곡) · 새로 검증 {s.get('files_run')}곡"
               + (f" · 같은 버전으로 이미 끝나 건너뜀 {s['files_resumed']}곡" if s.get("files_resumed") else "")

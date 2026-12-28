@@ -65,6 +65,12 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
     img = doc.stacked_bgr
     ctx = doc.ctx
     notes = list(ctx.get("_bridge_notes") or [])          # [v6.30] 문서 읽기 단계의 알림(가상 마디줄 다시 읽기 등)
+    try:                                               # [v10.41] 글자 정보에서 온 것은 원본 그림에 찍혀 있는지부터
+        from omr_bridge import evidence as _evd, ink_check as _ikv0
+        notes += _evd.run(ctx, _ikv0._gray(img, ctx.get("_upscale_factor") or 1.0))
+    except Exception:
+        import traceback
+        traceback.print_exc()
     barlines = ctx.get("barlines") or {}
     barline_types = ctx.get("barline_types") or {}
     if not ctx.get("_stem_bars_done"):                  # [v10.05] 화음 기둥을 마디선으로 읽은 것
