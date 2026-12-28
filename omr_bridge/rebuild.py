@@ -177,7 +177,7 @@ def _strokes(gray, ch, il, side):
             # [v10.40] 촘촘한 16분에서 옆 음의 짧은 빔 토막이 여기까지 뻗어 있을 수 있다 — 이 기둥에 붙은 것만
             x3 = [v for v in (int(round(x + side * g * il)) for g in (0.1, 0.16, 0.22)) if 0 <= v < W]
             cn.append(sum(1 for r in _runs(gray[a:b, xx] < _DARK) if 0.28 * il <= r[1] - r[0] <= 0.85 * il
-                          and all((gray[a + r[0]:a + r[1], v] < _DARK).mean() > 0.55 for v in x3)))
+                          and all(_joins(gray, v, a + r[0], a + r[1]) for v in x3)))
     return min(cn) if cn else 0
 
 
@@ -485,8 +485,17 @@ def _mark_triplets(ch, glyphs, ys, il, lim):
     return True
 
 
-def _voices(ch, rests, cap, il):
-    """화음·쉼표를 성부로 나눈다: (믿음 3~1, [(화음 목록, 쉼표 목록)]) 또는 None. 박자가 꼭 맞는 것만."""
+def _joins(gray, x, y0, y1):
+    """[v10.42] 세로칸 x에 [y0, y1) 획이 이어져 있나. 가파른 빔은 기둥까지 오면서 위아래로 비켜 가므로(너를위해 49마디) 같은 줄이 아니라
+    겹치는 토막의 굵기를 본다 — 오선(가늘다)은 이어진 것으로 치지 않는다."""
+    t = y1 - y0
+    p = max(0, y0 - t)
+    return any(p + b > y0 - 0.25 * t and p + a < y1 + 0.25 * t and b - a >= 0.6 * t for a, b in _runs(gray[p:y1 + t, x] < _DARK))
+
+
+def _voices(ch, rests, cap, il, keep=False):
+    """화음·쉼표를 성부로 나눈다: (믿음 3~1, [(화음 목록, 쉼표 목록)]) 또는 None. 박자가 꼭 맞는 것만.
+    keep: [v10.42] 쉼표를 글꼴에서 읽었으면(찍혀 있는 것이 확실하면) 박자를 맞추려고 버리지 않는다(너를위해 49마디)."""
     L = lambda cs, rs: sum(_clen(c) for c in cs) + sum(r.quarter_length() for r in rs)
     xs = sorted((c["stem"][0] + (-0.6 if c["up"] else 0.6) * il, c["up"]) for c in ch)
     clash = any(b[0] - a[0] < (0.9 if a[1] != b[1] else 0.6) * il for a, b in zip(xs, xs[1:]))      # [v10.10] 방향이 같으면 촘촘해도 한 성부(아시나요)
@@ -494,7 +503,7 @@ def _voices(ch, rests, cap, il):
     subs = [[r for i, r in enumerate(rests) if k >> i & 1] for k in range(2 ** n)] if n <= 4 else [list(rests)]
     subs.sort(key=lambda s: -len(s))
     if not clash:
-        for s in subs:
+        for s in subs[:1] if keep else subs:
             if abs(L(ch, s) - cap) < 0.01:
                 return 3, [(ch, s)]
     up, dn = [c for c in ch if c["up"]], [c for c in ch if not c["up"]]
@@ -503,7 +512,7 @@ def _voices(ch, rests, cap, il):
             if abs(L(up, a) - cap) > 0.01:
                 continue
             for b in subs:
-                if not any(r in a for r in b) and abs(L(dn, b) - cap) < 0.01:
+                if not any(r in a for r in b) and abs(L(dn, b) - cap) < 0.01 and (not keep or len(a) + len(b) == n):
                     return 3, [(up, a), (dn, b)]
         # 한 성부는 마디를 채우고, 다른 성부는 가운데에서 들어온다(쉼표를 적지 않은 피아노 악보)
         for main, part in ((up, dn), (dn, up)):
@@ -629,14 +638,18 @@ def rebuild(score, gray, staff_groups, m, sn):
         rests = _glyph_rests(gl, gray, ys, x0, b[1] - 0.3 * il, rests, sn)
     best = None
     lim = ((grp[sn - 2][4] + ys[0]) / 2.0 if sn > 1 else ys[0] - 8 * il, (ys[4] + grp[sn][0]) / 2.0 if sn < len(grp) else ys[4] + 8 * il)
-    for ch in got[0]:
-        if gl and not _mark_triplets(ch, gl, ys, il, lim):
-            continue
-        for r in rests if gl else ():
-            r.in_triplet = False
-        v = _voices(ch, rests, cap, il)
-        if v and (best is None or v[0] > best[0]):
-            best = v
+    # [v10.42] 글꼴로 읽은 쉼표는 찍혀 있는 것이 확실하다: 쉼표를 모두 쓰는 풀이를 먼저 찾고, 없을 때만(여러 마디가 한 마디로 붙은 곳 등) 일부를 뺀다
+    for keep in ((True, False) if gl else (False,)):
+        for ch in got[0]:
+            if gl and not _mark_triplets(ch, gl, ys, il, lim):
+                continue
+            for r in rests if gl else ():
+                r.in_triplet = False
+            v = _voices(ch, rests, cap, il, keep)
+            if v and (best is None or v[0] > best[0]):
+                best = v
+        if best is not None:
+            break
     if best is None and m.target_capacity is not None:   # [v10.10] 음이 빠진 채 셈한 마디 길이를 이 마디의 박자로 삼은 것 — 악보의 박자로도 본다
         ts = (score.beats, score.beat_type)
         for q in sorted(score.measures, key=lambda q: q.number):
@@ -875,7 +888,7 @@ def _stroke_list(gray, st, hy, up, il, side):
     r = [(a + (p + q - 1) / 2.0, float(q - p), float(xx)) for p, q in _runs(gray[a:b, xx] < _DARK) if 0.28 * il <= q - p <= 0.85 * il]
     # [v10.40] 촘촘한 16분에서 옆 음의 짧은 빔 토막이 여기까지 뻗어 있을 수 있다(사랑two 49마디) — 이 기둥에 바로 붙은 것만
     x3 = [int(round(x + side * f * il)) for f in (0.1, 0.16, 0.22)]
-    r = [q for q in r if all(0 <= v < W and (gray[int(q[0] - 0.4 * q[1]):int(q[0] + 0.4 * q[1]) + 1, v] < _DARK).mean() > 0.55 for v in x3)]
+    r = [q for q in r if all(0 <= v < W and _joins(gray, v, int(q[0] - 0.5 * q[1]), int(q[0] + 0.5 * q[1]) + 1) for v in x3)]
     return r if up else r[::-1]
 
 
