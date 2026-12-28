@@ -85,6 +85,7 @@ ITEMS = {
     # 파일 · 보기 · 재생
     "open": ("file", "악보 열기", "Ctrl+O", "악보 PDF·이미지 파일을 엽니다. 창에 파일을 끌어다 놓아도 됩니다."),
     "save": ("file", "저장", "Ctrl+S", "편집한 악보를 원본 옆에 같은 이름(.sprouty)으로 저장합니다. 다음에 열면 이어서 편집합니다."),
+    "export": ("file", "내보내기", "", "누르면 저장할 형식(MusicXML · MIDI)을 고르는 메뉴가 열립니다."),
     "export_xml": ("file", "MusicXML 내보내기", "Ctrl+E", "MuseScore·시벨리우스 등에서 열 수 있는 파일로 저장합니다."),
     "export_midi": ("file", "MIDI 내보내기", "", "소리 파일(.mid)로 저장합니다."),
     "play": ("file", "재생 · 정지", "Space", "악보를 소리로 들으며 확인합니다."),

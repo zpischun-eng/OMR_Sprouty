@@ -1222,12 +1222,28 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         from omr_bridge import glyph_sync as _gs
         _gs.brackets(score, _gl, pm.staff_groups)
         pm.notes += _gs.run(score, _gl, score._glyphs, pm.staff_groups, ctx.get("staff_clefs") or {})
+        _mk = _gs.move_tail_keys(score, pm.staff_groups)
+        if _mk:
+            pm.notes.append("줄 끝의 예고 조표를 다음 줄부터 바뀌는 것으로 바로잡았습니다: " + ", ".join(f"{v}마디" for v in _mk))
+        if _gs.tuplets_from_digits(score, score._glyphs or [], pm.staff_groups):
+            pm.notes.append("잇단음을 원본의 숫자로 찾았습니다")
         if _gs.bar_rests(score, _gl, pm.staff_groups, pm.barlines):
             pm.notes.append("여러 마디 쉼표를 원본에서 찾아 넣었습니다")
         if _gs.ottava_lines(score, _gl, pm.staff_groups):
             pm.notes.append("옥타브 표시(8va)를 원본에서 찾아 넣었습니다")
+        seal_recognized(score)
         pm.notes += _sc.run(pm, doc.stacked_bgr, _gl)
+        _ts = _gs.chord_tie_strands(score, _gl, pm.staff_groups)
+        if _ts:
+            pm.notes.append("화음 붙임줄의 빠진 가닥을 원본에서 찾아 넣었습니다: " + ", ".join(f"{v}마디" for v in _ts))
         _gs.anchor_ottavas(score, pm.staff_groups)
+        _gs.beam_breaks(score, _gl, pm.staff_groups)
+        _gs.volta_labels(score, _gl)
+        if getattr(score, "_glyphs", None):
+            _gs.column_dots(score, _gl, score._glyphs, pm.staff_groups)
+            _gs.tuplets_from_digits(score, score._glyphs, pm.staff_groups)
+            _gs.place_digits(score, _gl, score._glyphs, pm.staff_groups)
+        seal_recognized(score)
         _ft.flag_widths(pm.score, _gl, pm.staff_groups)                                  # [v10.04] 이음줄을 다 맞춘 뒤에(꼬리에 걸친 짧은 붙임줄 — 잠보 13마디)
     except Exception:
         import traceback
@@ -1324,6 +1340,15 @@ def apply_pdf_time_signatures(score, sigs, staff_groups, barlines, il):
     return out
 
 
+def seal_recognized(score):
+    """[v10.50] 인식하는 동안 우리가 길이·음높이를 바로잡은 음은 '사용자가 고친 음'이 아니다. _orig을 지금 값으로 맞춰 원본에서 잰
+    곡선·빔·기둥을 그대로 쓰게 한다. 고치는 곳마다 따로 맞추다가 빠뜨린 곳이 있었다(가시 9마디: 붙임줄이 관례 자리에 그려짐)."""
+    for m in score.measures:
+        for e in m.elements:
+            if getattr(e, "_orig", None) is not None:
+                e._orig = (e.step, e.octave, e.duration_base, e.src_x)
+
+
 def drop_tail_measures(score, ctx):
     """겹세로줄 뒤에 예고 박자표·조표만 찍힌 줄 끝을 마디로 센 것(오선 끝을 쉼표로 읽어 생긴다): 음표가 없고 진짜 쉼표도 없는 좁은 마지막 마디를
     없애고, 그 박자·조 바뀜은 다음 줄 첫 마디로 넘긴다. 반환: 없앤 마디 번호들."""
@@ -1336,8 +1361,14 @@ def drop_tail_measures(score, ctx):
         nx = next((q for q in score.measures if q.number == m.number + 1), None)
         if nx is None or not b or not any(q.time_sig_change or getattr(q, "key_change", None) is not None for q in (m, nx)) or not m.elements:
             continue
-        if any(e.kind != "rest" or not e.src_bbox or e.src_bbox[2] > 0.45 * il for e in m.elements):
+        # [v10.50] 예고 조표의 ♮·♯을 2분음표로 읽은 것도(귀로 5마디): 글꼴로 읽은 쪽인데 그 자리에 머리는 없고 조표 글자가 있다
+        gl = ctx.get("glyphs") or []
+        at = lambda e, ks: any(g["key"] in ks and g["x0"] - 0.6 * il < e.src_bbox[0] + e.src_bbox[2] / 2.0 < g["x1"] + 0.6 * il
+                               and g["y0"] - 0.6 * il < e.src_bbox[1] + e.src_bbox[3] / 2.0 < g["y1"] + 0.6 * il for g in gl)
+        fake = lambda e: bool(gl and e.src_bbox and e.kind == "note" and at(e, ("sharp", "flat", "natural")) and not at(e, ("head", "half", "whole", "xhead")))
+        if any(not fake(e) and (e.kind != "rest" or not e.src_bbox or e.src_bbox[2] > 0.45 * il) for e in m.elements):
             continue
+        gone = {id(e) for e in m.elements}
         xs = [e.src_bbox[0] + e.src_bbox[2] for e in m.elements if e.src_bbox]
         end = tails.get(sid) or (max(xs) if xs else None)
         if end is None or end - b[0] > 6.0 * il:
@@ -1349,6 +1380,7 @@ def drop_tail_measures(score, ctx):
         if getattr(m, "key_change", None) is not None and getattr(nx, "key_change", None) is None:
             nx.key_change = m.key_change
         score.measures.remove(m)
+        score.arcs[:] = [a for a in score.arcs if id(a.start) not in gone and id(a.stop) not in gone]
         for q in score.measures:
             if q.number > m.number:
                 q.number -= 1

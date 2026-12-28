@@ -374,7 +374,17 @@ def ghost_rests(score, gray, glyphs, staff_groups):
     for m in score.measures:
         grp = (staff_groups or {}).get(m.system) or []
         for e in list(m.elements):
-            if e.kind != "rest" or e.duration_base not in (1, 2) or not e.src_bbox or e.staff_no > len(grp) or getattr(e, "synthetic", False):
+            if e.kind != "rest" or not e.src_bbox or e.staff_no > len(grp) or getattr(e, "synthetic", False):
+                continue
+            if e.duration_base > 2:                          # [v10.50] 짧은 쉼표는 다른 획(볼타 다리·마디선)을 잘못 읽은 것일 수 있어 잉크로는 못 가린다 — 글자가 없고, 빼야 박자가 맞을 때만
+                ys = grp[e.staff_no - 1]
+                if any(g["key"].startswith("rest") and abs((g["x0"] + g["x1"]) / 2.0 - _cx(e)) < 1.2 * _il(ys) and abs((g["y0"] + g["y1"]) / 2.0 - _cy(e)) < 2.5 * _il(ys) for g in glyphs) \
+                        or editing.validate(score).get(m.number, ("ok",))[0] != "over":
+                    continue
+                i = m.elements.index(e)
+                m.elements.remove(e)
+                if editing.validate(score).get(m.number, ("ok",))[0] != "ok":
+                    m.elements.insert(i, e)
                 continue
             ys = grp[e.staff_no - 1]
             il = _il(ys)
@@ -676,9 +686,13 @@ def ink_voltas(score, gray, staff_groups):
                 leg = ink[y:y + int(1.0 * il), a:a + w]
                 if leg.any(axis=1).mean() < 0.95 or leg.mean() > 0.95 or ink[max(0, y - int(0.5 * il)):y - 2, a:a + w].any(axis=1).mean() > 0.5:
                     continue
+                # [v10.50] 볼타 선은 가늘다. 두꺼운 것은 빔이다(진혼 2쪽: 빔을 선으로, 코드 F를 숫자 1로 읽었다)
+                mid = ink[max(0, y - int(0.6 * il)):y + int(0.6 * il), a + w + 2:max(a + w + 3, e - w - 2)]
+                if mid.size and np.median(mid.sum(0)) > 0.35 * il:
+                    continue
                 best = None
                 # 숫자는 선 아래 안쪽에, 또는 다리 바깥 왼쪽에 찍힌다(다시 사랑한다 말할까)
-                for rx0, ry0, rx1, ry1 in ((a + 0.3 * il, y + 0.2 * il, a + 2.8 * il, y + 2.4 * il), (a - 1.9 * il, y - 0.7 * il, a - 1, y + 1.5 * il)):
+                for rx0, ry0, rx1, ry1 in ((a + 0.3 * il, y + 0.2 * il, a + 2.8 * il, y + 2.4 * il), (a - 2.6 * il, y - 2.4 * il, a - 1, y + 1.5 * il)):
                     rx0, ry0 = int(max(0, rx0)), int(max(0, ry0))
                     r = ink[ry0:int(ry1), rx0:int(rx1)].astype(np.uint8)
                     if best is not None and best[0][0] >= 0.7 or not r.size:
@@ -691,7 +705,7 @@ def ink_voltas(score, gray, staff_groups):
                             v = max((looks_like(s, d) or 0, d) for d in "1234")
                             if best is None or v > best[0]:
                                 best = (v, rx0 + x_, ry0 + y_ + h_ / 2.0, h_)
-                src = {"text": best[0][1], "x0": float(best[1]), "y": float(best[2]), "h": float(best[3])} if best else None
+                src = {"text": best[0][1], "x0": float(best[1]), "y": float(best[2]), "h": float(best[3]), "lx": float(a)} if best else None
                 best = best[0] if best else None
                 if best is None or best[0] < 0.7:
                     continue
@@ -737,6 +751,30 @@ def volta_rows(score, gray, staff_groups):
                         break
         if add:
             m.ending_ys = sorted(list(ys_) + add)
+
+
+def volta_labels(score, gray):
+    """[v10.50] 보표마다 되풀이된 볼타의 번호: 첫 줄의 번호와 같은 모양이 아랫줄의 같은 자리에도 찍혀 있으면 그 자리에 그린다
+    (예전에는 줄이 둘 이상이면 원본 자리를 버리고 늘 선 안쪽에 '1.'로 그렸다). ending_src["rows"] = [첫 줄에서의 차이 또는 None]."""
+    for m in score.measures:
+        ys_, s = getattr(m, "ending_ys", None), getattr(m, "ending_src", None)
+        if not ys_ or not s or len(ys_) < 2 or not s.get("h"):
+            continue
+        h, w = float(s["h"]), max(0.7 * float(s["h"]), float(s.get("x1", s["x0"])) - float(s["x0"]))
+        cut = lambda dy: gray[int(max(0, s["y"] + dy - 0.65 * h)):int(max(0, s["y"] + dy - 0.65 * h)) + int(1.3 * h), int(max(0, s["x0"] - 2)):int(s["x0"] + w)].astype(float)
+        k = min(range(len(ys_)), key=lambda i: abs(ys_[i] - s["y"]))      # 번호를 잰 줄
+        t, rows = cut(0.0), []
+        for i, y in enumerate(ys_):
+            best = 1.0 if i == k else 0.0
+            dy = float(y - ys_[k])
+            for d in range(-3, 4) if i != k else ():
+                c = cut(dy + d)
+                if c.shape == t.shape and c.size and c.std() > 5 and t.std() > 5:
+                    v = float(np.corrcoef(c.ravel(), t.ravel())[0, 1])
+                    if v > best:
+                        best, off = v, dy + d
+            rows.append((0.0 if i == k else off) if best > 0.75 else None)
+        s["rows"] = rows
 
 
 def lone_fermatas(score, glyphs, staff_groups):
@@ -1351,6 +1389,32 @@ def split_chords(score, gray, staff_groups):
     return out
 
 
+def _beam_runs(gray, x, q, s, il):
+    """기둥 끝의 굵은 토막 q = (가운데 y, 굵기, x)가 s 쪽으로 한 칸 넘게 같은 굵기로 이어지는가 — 꼬리(휘어 가늘어진다)·머리와 가린다."""
+    H, W = gray.shape[:2]
+    y, n = float(q[0]), 0
+    for d in range(int(0.3 * il), int(1.3 * il), 2):
+        xx = int(round(x + s * d))
+        if not 0 <= xx < W:
+            return False
+        y0 = int(max(0, y - 0.6 * il))
+        c = gray[y0:int(min(H, y + 0.6 * il)) + 1, xx] < 140
+        best, a = None, None
+        for i, v in enumerate(list(c) + [False]):
+            if v and a is None:
+                a = i
+            elif not v and a is not None:
+                m = y0 + (a + i - 1) / 2.0
+                if i - a >= 0.28 * il and (best is None or abs(m - y) < abs(best - y)):
+                    best = m
+                a = None
+        if best is None or abs(best - y) > 0.25 * il:
+            return False
+        y = best
+        n += 1
+    return n > 0
+
+
 def mismatch(score, gray, glyphs, staff_groups, m, sn):
     """[v10.40] 글꼴로 읽은 머리·점·빔·셋잇단 숫자와 우리 음표가 어긋난 수. 그림 차이는 작아도 음길이가 틀린 마디를 찾는다
     (사랑two 18마디: 16분+점8분을 점8분+8분으로)."""
@@ -1379,6 +1443,16 @@ def mismatch(score, gray, glyphs, staff_groups, m, sn):
             k = max(len(_stroke_list(gray, e.src_stem, (min if up else max)(hy), up, il, s)) for s in (-1, 1))
             if k and 8 * 2 ** (k - 1) != e.duration_base:
                 n += 1
+        elif e.beam_group in (-1, None) and e.src_stem and e.duration_base >= 4 and e.src_stem[2] - e.src_stem[1] > 1.5 * il:
+            # [v10.50] 묶이지 않았다고 읽은 음도 의심한다: 기둥 끝에 이웃 기둥까지 이어지는 빔이 붙어 있나(정말 사랑했을까 6·7마디)
+            hy = [_cy(q) for q in ch]
+            up = abs(max(hy) - e.src_stem[2]) < abs(min(hy) - e.src_stem[1])
+            tip = e.src_stem[1] if up else e.src_stem[2]
+            for s in (-1, 1):
+                q = _stroke_list(gray, e.src_stem, (min if up else max)(hy), up, il, s)
+                if q and abs(q[0][0] - tip) < 0.7 * il and _beam_runs(gray, e.src_stem[0], q[0], s, il):
+                    n += 1
+                    break
     n += len(split_pairs(gray, gs, il))
     ys = grp[sn - 1]
     for g in glyphs:
@@ -1507,4 +1581,339 @@ def run(score, gray, glyphs, staff_groups, staff_clefs):
     q = arpeggios(score, gray, glyphs if "wiggle" in keys else [], staff_groups)
     if q:
         out.append("아르페지오(물결)를 넣었습니다: " + ", ".join(f"{v}마디" for v in q))
+    return out
+
+
+def beam_breaks(score, gray, staff_groups):
+    """[v10.50] 겹빔이 묶음 가운데에서 끊기는 자리(안되나요 26마디: 16분음표 여섯을 셋씩 — 둘째 빔만 끊긴다). 음길이만 보면 이어진 것으로
+    그려지므로, 이웃한 두 음이 모두 겹빔을 가질 때마다 사이의 원본에서 빔 줄 수를 세어 본다. 반환: 마디들."""
+    H, W = gray.shape[:2]
+    out = set()
+    by = {}
+    for m in score.measures:
+        for e in m.elements:
+            e.beam_cut = None
+            if e.kind == "note" and not e.is_grace and e.beam_group not in (-1, None) and e.duration_base >= 8:
+                by.setdefault((m.system, e.beam_group), []).append((m, e))
+    for (sid, _g), q in by.items():
+        grp = (staff_groups or {}).get(sid) or []
+        stems = {}
+        for m, e in q:
+            if not e.src_stem or not e.src_bbox or e.staff_no > len(grp):
+                stems = None
+                break
+            stems.setdefault(round(e.src_stem[0]), []).append((m, e))
+        if not stems or len(stems) < 2:
+            continue
+        il = _il(grp[q[0][1].staff_no - 1])
+        cols = []
+        for x in sorted(stems):
+            es = [e for _m, e in stems[x]]
+            st = es[0].src_stem
+            top, bot = min(e.src_stem[1] for e in es), max(e.src_stem[2] for e in es)
+            hy = sum(_cy(e) for e in es) / len(es)
+            up = abs(hy - bot) < abs(hy - top)
+            cols.append((st[0], top if up else bot, up, int(np.log2(es[0].duration_base)) - 2, es, stems[x][0][0]))
+        for a, b in zip(cols, cols[1:]):
+            k = min(a[3], b[3])
+            if k < 2 or a[2] != b[2] or b[0] - a[0] < 0.7 * il:
+                continue
+            ns = []
+            for f in (0.4, 0.5, 0.6):
+                x = int(round(a[0] + f * (b[0] - a[0])))
+                y = a[1] + f * (b[1] - a[1])
+                y0, y1 = (y - 0.7 * il, y + (0.75 * k + 0.35) * il) if a[2] else (y - (0.75 * k + 0.35) * il, y + 0.7 * il)
+                c = gray[int(max(0, y0)):int(min(H, y1)), min(W - 1, max(0, x))] < 140
+                n = r = 0
+                for v in list(c) + [False]:
+                    if v:
+                        r += 1
+                    else:
+                        n += int(r >= 0.3 * il) + int(r >= 1.0 * il)      # 붙어 보이는 두 줄
+                        r = 0
+                ns.append(n)
+            if len(set(ns)) == 1 and 1 <= ns[0] < k:
+                for e in a[4]:
+                    e.beam_cut = ns[0]
+                out.add(a[5].number)
+    return sorted(out)
+
+
+TUP_NORMAL = {3: (2,), 5: (4,), 6: (4,), 7: (4, 8), 9: (8,)}
+
+
+def tup_digit(key):
+    """'tup7'·'text6' → 7·6, 아니면 None."""
+    n = int(key[-1]) if key[:3] == "tup" and key[3:].isdigit() or key[:4] == "text" and key[4:].isdigit() else None
+    return n if n in TUP_NORMAL else None
+
+
+def _slots(m, sn):
+    """보표의 음(화음)·쉼표를 왼쪽부터: [(가운데 x, 길이, [요소])]."""
+    by = {}
+    for e in m.elements:
+        if e.staff_no == sn and e.kind in ("note", "rest") and not e.is_grace and e.src_bbox:
+            by.setdefault(("c", e.chord_group) if e.kind == "note" and e.chord_group not in (-1, None) else ("e", id(e)), []).append(e)
+    from score.model import raw_quarter
+    return sorted(((sum(_cx(e) for e in q) / len(q), raw_quarter(q[0]), q) for q in by.values()), key=lambda t: t[0])
+
+
+def tuplets_from_digits(score, glyphs, staff_groups):
+    """[v10.50] 찍혀 있는 잇단 숫자(3·5·6·7·9)로 묶음을 찾는다: 숫자가 가운데에 선 이웃한 음들의 길이가 '숫자 × 가장 짧은 음'이면 그 묶음이다.
+    Audiveris는 3과 6만 읽고, 숫자를 놓치면 박자가 넘친다(정말 사랑했을까 40마디 6잇단, 귀로 10마디 7잇단). 3은 쉼표가 섞인 묶음도 본다
+    (바보 37마디: 8분쉼표 + 8분음표 둘). 박자가 나빠지면 그대로 둔다. 반환: 마디들."""
+    from score import editing
+    ds = [(tup_digit(g["key"]), (g["x0"] + g["x1"]) / 2.0, (g["y0"] + g["y1"]) / 2.0) for g in glyphs if tup_digit(g["key"])]
+    good, out = ("ok", "anacrusis", "time_change"), set()
+    if not ds:
+        return []
+    bad = lambda m: (lambda v: 0.0 if v[0] in good else abs(float(v[1]) - float(v[2])) if len(v) > 2 else 9.0)(editing.validate(score).get(m.number, ("ok",)))
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        for sn, ys in enumerate(grp, 1):
+            il = _il(ys)
+            b = _span(m, il)
+            if not b:
+                continue
+            here = [d for d in ds if b[0] < d[1] < b[1] and ys[0] - 10 * il < d[2] < ys[4] + 10 * il]
+            sl = _slots(m, sn) if here else []
+            todo = []
+            for n, tx, ty in here:
+                best = None
+                for i in range(len(sl)):
+                    for k in range(2, min(n, len(sl) - i) + 1):
+                        r = sl[i:i + k]
+                        es = [e for q in r for e in q[2]]
+                        if any(e.in_triplet for e in es):
+                            break
+                        notes = [q for q in r if q[2][0].kind == "note"]
+                        if len(notes) < 2 and n > 3 or not notes or (n > 3 and len(notes) < k):
+                            continue
+                        u = min(q[1] for q in r)
+                        if abs(sum(q[1] for q in r) - n * u) > 1e-6 or u > 1.0:
+                            continue
+                        bg = {q[2][0].beam_group for q in notes}
+                        if n > 3 and (len(bg) > 1 or -1 in bg or None in bg):
+                            continue
+                        if min(min(abs(ty - _cy(e)) for e in es), min([abs(ty - v) for e in es if e.src_stem for v in e.src_stem[1:3]] or [99 * il])) > 2.6 * il:
+                            continue
+                        c = [(r[0][0] + r[-1][0]) / 2.0]
+                        st = [q[2][0].src_stem[0] for q in notes if q[2][0].src_stem]
+                        if len(st) == len(r):
+                            c.append((st[0] + st[-1]) / 2.0)
+                        if len(notes) < k:                        # 쉼표가 낀 묶음: 숫자가 음표 쪽 가운데나 쉼표 위에 따로 찍히기도 한다
+                            c.append((notes[0][0] + notes[-1][0]) / 2.0)
+                            c += [q[0] for q in r if q[2][0].kind == "rest"]
+                        d = min(abs(v - tx) for v in c)
+                        if d < 1.0 * il and (best is None or (d, k) < best[0]):
+                            best = ((d, k), es)
+                if best:
+                    todo.append((n, best[1]))
+            for n, es in todo:
+                if any(e.in_triplet for e in es):
+                    continue
+                was, old = bad(m), [(e, e.in_triplet, e.tup_actual, e.tup_normal) for e in es]
+                pick = None
+                for nm in TUP_NORMAL[n]:
+                    for e in es:
+                        e.in_triplet, e.tup_actual, e.tup_normal = True, n, nm
+                    v = bad(m)
+                    if pick is None or v < 1e-6 < pick[0]:         # 드문 비율(7:8)은 박자가 꼭 맞을 때만
+                        pick = (v, nm)
+                for e in es:
+                    e.tup_normal = pick[1]
+                # 5 이상은 숫자·개수·묶음이 모두 맞은 것이라 그대로 믿는다(쉼표를 생략한 성부는 고쳐도 셈이 비어 보인다 — 귀로 10마디 왼손)
+                if n == 3 and pick[0] >= was or was < 1e-6 < pick[0]:
+                    for e, a, c, d in old:
+                        e.in_triplet, e.tup_actual, e.tup_normal = a, c, d
+                else:
+                    out.add(m.number)
+    return sorted(out)
+
+
+def place_digits(score, gray, glyphs, staff_groups):
+    """[v10.50] 잇단음 묶음마다 원본 숫자의 자리를 건다. 숫자가 둘 찍힌 묶음(바보 37마디: 쉼표 위에 하나, 음표 위에 하나)은 둘 다,
+    원본에 괄호가 없으면 괄호도 그리지 않는다."""
+    from score.model import tuplet_groups
+    ds = [(tup_digit(g["key"]), (g["x0"] + g["x1"]) / 2.0, (g["y0"] + g["y1"]) / 2.0) for g in glyphs if tup_digit(g["key"])]
+    if not ds:
+        return
+    for m in score.measures:
+        grp = (staff_groups or {}).get(m.system) or []
+        for els, _c in tuplet_groups(m.elements):
+            els = [e for e in els if e.src_bbox]
+            if len(els) < 2 or els[0].staff_no > len(grp):
+                continue
+            il = _il(grp[els[0].staff_no - 1])
+            rest = any(e.kind == "rest" for e in els)
+            if els[0].tup_actual == 3 and not rest:
+                continue                                      # 음표만의 셋잇단은 이미 다른 단계에서 잰다
+            xs = [_cx(e) for e in els]
+            q = sorted(d for d in ds if d[0] == els[0].tup_actual and min(xs) - 0.8 * il < d[1] < max(xs) + 1.2 * il
+                       and min(min(abs(d[2] - _cy(e)) for e in els), min([abs(d[2] - v) for e in els if e.src_stem for v in e.src_stem[1:3]] or [99 * il])) < 2.8 * il)
+            if not 1 <= len(q) <= 2:
+                continue
+            e0, mx = els[0], sum(xs) / len(xs)
+            e0.tup_hide = False
+            e0.tup_src = (float(q[0][1] - mx), float(q[0][2] - _cy(e0)))
+            e0.tup_more = [(float(d[1] - mx), float(d[2] - _cy(e0))) for d in q[1:]] or None
+            y, a, b = q[0][2], int(min(xs)), int(q[0][1] - 0.8 * il)
+            z = gray[int(max(0, y - 0.9 * il)):int(y + 0.9 * il), a:b] < 140
+            on = [min(abs(y - 0.9 * il + i - v) for v in grp[e0.staff_no - 1]) > 0.2 * il for i in range(z.shape[0])] if z.size else []
+            e0.tup_bare = len(q) > 1 or not (z.size and b - a > 0.5 * il and any(o and r > 0.85 for o, r in zip(on, z.mean(1))))
+
+
+def chord_tie_strands(score, gray, staff_groups):
+    """[v10.50] 화음에서 화음으로 가는 붙임줄의 빠진 가닥(귀로 23~32마디: 네 음 가운데 맨 아래만 빠짐). 한 가닥이라도 이어진 두 화음 사이에서만,
+    두 화음에 모두 있는 같은 음에 아직 붙임줄이 없고 원본에 설명되지 않은 곡선이 남아 있을 때 그 곡선을 준다.
+    함께 움직이는 음(도-미-솔 → 도-파-라의 미·솔)은 같은 음이 없으므로 건드리지 않는다. 반환: 마디들."""
+    from score.model import Arc
+    H, W = gray.shape[:2]
+    out = set()
+    where = {id(e): m for m in score.measures for e in m.elements}
+    pairs = {}
+    for a in list(score.arcs):
+        s, t = a.start, a.stop
+        if a.kind != "tie" or id(s) not in where or id(t) not in where or not s.src_bbox or not t.src_bbox or s.chord_group in (-1, None) or t.chord_group in (-1, None):
+            continue
+        ms, mt = where[id(s)], where[id(t)]
+        if ms.system != mt.system or s.staff_no != t.staff_no:
+            continue
+        pairs.setdefault((id(ms), s.staff_no, s.chord_group, id(mt), t.chord_group), (ms, mt, []))[2].append(a)
+    for (_a, sn, ca, _b, cb), (ms, mt, arcs) in pairs.items():
+        grp = (staff_groups or {}).get(ms.system) or []
+        if sn > len(grp):
+            continue
+        il = _il(grp[sn - 1])
+        A = [e for e in ms.elements if e.kind == "note" and e.chord_group == ca and e.src_bbox]
+        B = [e for e in mt.elements if e.kind == "note" and e.chord_group == cb and e.src_bbox]
+        tied = {id(a.start) for a in arcs}
+        miss = [(e, q) for e in A for q in B if id(e) not in tied and (q.step, q.octave) == (e.step, e.octave) and abs(_cy(e) - _cy(q)) < 0.4 * il]
+        if not miss:
+            continue
+        xa, xb = max(e.src_bbox[0] + e.src_bbox[2] for e in A), min(e.src_bbox[0] for e in B)
+        ya, yb = int(max(0, min(map(_cy, A)) - 2.0 * il)), int(min(H, max(map(_cy, A)) + 2.6 * il))
+        x0 = int(max(0, min(e.src_bbox[0] for e in A)))
+        x1 = int(min(W, max(e.src_bbox[0] + e.src_bbox[2] for e in B)))
+        if xb - xa < 1.2 * il:
+            continue
+        r = (gray[ya:yb, x0:x1] < 140).astype(np.uint8)
+        for e in A + B:
+            bx, by, bw, bh = e.src_bbox
+            r[max(0, by - 2 - ya):max(0, by + bh + 2 - ya), max(0, bx - 2 - x0):max(0, bx + bw + 2 - x0)] = 0
+        k = max(1, int(round(0.1 * il)))
+        for g in grp:
+            for ly in g:
+                p, q = int(round(ly - ya)) - k, int(round(ly - ya)) + k
+                if p > 0 and q < r.shape[0]:
+                    r[p:q + 1, (r[p] == 0) & (r[q] == 0)] = 0
+        n, lab, st, _c = cv2.connectedComponentsWithStats(cv2.dilate(r, np.ones((1, 5), np.uint8)), connectivity=8)
+        have = []
+        for a in score.arcs:
+            c = getattr(a, "src_curve", None)
+            if c and c[0] < x1 and c[6] > x0:
+                have.append(lambda x, c=c: None if not c[0] <= x <= c[6] else _bez_y(c, x))
+        cand = []
+        for j in range(1, n):
+            x, y, w, h, _ar = (int(v) for v in st[j])
+            if w < 0.62 * (xb - xa) or h > 2.6 * il or h < 0.12 * il:
+                continue
+            comp = (lab[y:y + h, x:x + w] == j) & (r[y:y + h, x:x + w] > 0)
+            cs = comp.sum(0)
+            on = np.flatnonzero(cs)
+            if len(on) < 0.75 * w or np.median(cs[on]) > 0.35 * il:
+                continue
+            cy = (comp * np.arange(h)[:, None]).sum(0)[on] / cs[on] + ya + y
+            xs = on + x0 + x
+            m_ = len(on) // 2
+            s_ = max(2, len(on) // 10)
+            yl, yr, ym = float(cy[:s_].mean()), float(cy[-s_:].mean()), float(np.median(cy[m_ - s_ // 2:m_ + s_ // 2 + 1]))
+            if abs(ym - (yl + yr) / 2.0) < 0.1 * il or abs(yl - yr) > 0.8 * il:
+                continue
+            v = [f(float(xs[m_])) for f in have]
+            if any(q is not None and abs(q - ym) < 0.3 * il for q in v):
+                continue                                      # 이미 그린 가닥
+            c_ = (ym - 0.125 * (yl + yr)) / 0.75
+            a_, b_ = float(xs[0]), float(xs[-1])
+            cand.append(((a_, yl, a_ + 0.25 * (b_ - a_), c_, b_ - 0.25 * (b_ - a_), c_, b_, yr), (yl + yr) / 2.0, ym))
+        new = []
+        for (e, q) in miss:
+            best = min(cand, key=lambda t: abs(t[1] - _cy(e)), default=None)
+            if best is None or abs(best[1] - _cy(e)) > 2.6 * il:
+                continue
+            cand.remove(best)
+            a = Arc(start=e, stop=q, kind="tie", above=best[2] < best[1])
+            a.src_curve = tuple(float(v) for v in best[0])
+            new.append(a)
+        if not new:
+            continue
+        score.arcs.extend(new)
+        for a in new:
+            a.start.tie_start, a.stop.tie_stop = True, True
+        full = sorted(arcs + new, key=lambda a: _cy(a.start))
+        cs = [getattr(a, "src_curve", None) for a in full]
+        if all(cs) and len({id(a.start) for a in full}) == len(full):      # 가닥은 위에서부터 음 순서대로다
+            for a, c in zip(full, sorted(cs, key=lambda c: c[1] + c[7] + (c[3] + c[5]))):
+                a.src_curve = c
+                a.above = c[3] < c[1]
+        out.add(ms.number)
+    return sorted(out)
+
+
+def _bez_y(c, x):
+    """곡선(3차)의 x 자리 높이."""
+    lo, hi = 0.0, 1.0
+    f = lambda t, i: (1 - t) ** 3 * c[i] + 3 * (1 - t) ** 2 * t * c[i + 2] + 3 * (1 - t) * t * t * c[i + 4] + t ** 3 * c[i + 6]
+    for _ in range(24):
+        mid = (lo + hi) / 2.0
+        if f(mid, 0) < x:
+            lo = mid
+        else:
+            hi = mid
+    return f(lo, 1)
+
+
+def move_tail_keys(score, staff_groups):
+    """[v10.50] 줄 끝 마지막 마디선 뒤의 예고 조표를 그 마디에서 바뀐 것으로 읽은 것(귀로 2·7마디): 조표는 다음 줄 첫 마디부터 바뀐다.
+    그 마디의 음높이도 원래 조표로 되돌린다. 반환: 마디들."""
+    from score.model import _alter_map
+    ms = sorted(score.measures, key=lambda m: m.number)
+    out = []
+    for i, m in enumerate(ms):
+        k = getattr(m, "key_change", None)
+        if k is None or i == 0 or (i + 1 < len(ms) and ms[i + 1].system == m.system) or ms[i - 1].system != m.system:
+            continue
+        grp = (staff_groups or {}).get(m.system) or []
+        b = getattr(m, "_src_bounds", None)
+        xs = (((getattr(score, "header_x", None) or {}).get(m.system) or {}).get(1) or {}).get("tail_key_xs")
+        if not grp or not b or not xs or min(xs) < b[1] + 0.2 * _il(grp[0]):
+            continue
+        old = score.key_at(ms[i - 1].number)
+        # 이 마디 머리에도 조표가 찍혀 있으면(♮♮ — 귀로 2마디) 이 마디의 조표는 그것이다
+        il, own = _il(grp[0]), None
+        x1 = min([e.src_bbox[0] for e in m.elements if e.src_bbox] or [b[0] + 6 * il])
+        ks = [g for g in getattr(score, "_glyphs", None) or [] if g["key"] in ("sharp", "flat", "natural") and b[0] - 0.3 * il < g["x0"] and g["x1"] < min(x1, b[0] + 8 * il)
+              and grp[0][0] - 1.6 * il < (g["y0"] + g["y1"]) / 2.0 < grp[0][4] + il]
+        if ks and {g["key"] for g in ks} == {"natural"} and len(ks) == abs(old):
+            own = 0
+        elif ks and "natural" not in {g["key"] for g in ks} and len({g["key"] for g in ks}) == 1 and len(ks) >= 2:
+            own = len(ks) if ks[0]["key"] == "sharp" else -len(ks)
+        if own is not None:
+            old = own
+        if old == k:
+            continue
+        nx = ms[i + 1] if i + 1 < len(ms) else None
+        if nx is not None and getattr(nx, "key_change", None) not in (None, k):
+            continue
+        a_new, a_old, seen = _alter_map(k), _alter_map(old), set()
+        for e in sorted((e for e in m.elements if e.kind == "note"), key=lambda e: e.src_x or 0):
+            key = (e.staff_no, e.step, e.octave)
+            if e.accidental:
+                seen.add(key)
+            elif key not in seen and e.alter == a_new.get(e.step, 0):
+                e.alter = a_old.get(e.step, 0)
+        m.key_change = own
+        if nx is not None:
+            nx.key_change = k
+        out.append(m.number)
     return out

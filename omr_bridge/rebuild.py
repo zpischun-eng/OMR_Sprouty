@@ -451,7 +451,7 @@ def _clen(c):
     return 4.0 / c["base"] * (1.75 if c.get("gap2") else 1.5 if c["dotted"] else 1.0) * (2.0 / 3.0 if c.get("tup") else 1.0)
 
 
-def _mark_triplets(ch, glyphs, ys, il, lim):
+def _mark_triplets(ch, glyphs, ys, il, lim, rests=()):
     """[v10.10] 셋잇단 3이 가운데에 선 화음들(같은 기둥 방향, 짧은 음 셋의 길이)에 표시한다. 겹치거나 못 찾은 3이 있으면 False."""
     for g in glyphs or []:
         if g["key"] not in ("tup3", "text3"):
@@ -476,7 +476,28 @@ def _mark_triplets(ch, glyphs, ys, il, lim):
                     d += 0.0 if (ty < tip) == up else 0.3 * il
                     if d < 1.2 * il and (best is None or d < best[0]):
                         best = (d, r)
-        if best is None:
+        if best is None:                                     # [v10.50] 쉼표가 낀 셋잇단(바보 37마디: 8분쉼표 + 8분음표 둘, 3이 쉼표 위와 음표 위에 따로)
+            seq = sorted([(sum(h[0] for h in c["heads"]) / len(c["heads"]), _len(c["base"], c["dotted"]), c, None) for c in ch if c["base"] > 1]
+                         + [(r.src_bbox[0] + r.src_bbox[2] / 2.0, r.quarter_length(), None, r) for r in rests if not r.in_triplet], key=lambda t: t[0])
+            hit = None
+            for i in range(len(seq)):
+                for k in (2, 3):
+                    q = seq[i:i + k]
+                    ns, rs = [t for t in q if t[2] is not None], [t for t in q if t[3] is not None]
+                    if len(q) < k or not ns or not rs or any(t[2].get("tup") for t in ns) or abs(sum(t[1] for t in q) - 3 * min(t[1] for t in q)) > 0.001:
+                        continue
+                    d = min([abs((q[0][0] + q[-1][0]) / 2.0 - tx), abs((ns[0][0] + ns[-1][0]) / 2.0 - tx)] + [abs(t[0] - tx) for t in rs])
+                    if d < 1.0 * il and (hit is None or d < hit[0]):
+                        hit = (d, ns, rs)
+            if hit:
+                for t in hit[1]:
+                    t[2]["tup"] = (tx, ty)
+                for t in hit[2]:
+                    t[3].in_triplet, t[3].tup_actual, t[3].tup_normal = True, 3, 2
+                continue
+            if any(abs(r.src_bbox[0] + r.src_bbox[2] / 2.0 - tx) < 1.0 * il and r.in_triplet for r in rests) or (
+                    any(r.in_triplet for r in rests) and any(c.get("tup") and abs(c["stem"][0] - tx) < 2.0 * il for c in ch)):
+                continue                                     # 같은 묶음의 둘째 숫자
             if g["key"] == "text3":
                 continue
             return False
@@ -641,14 +662,21 @@ def rebuild(score, gray, staff_groups, m, sn):
     # [v10.42] 글꼴로 읽은 쉼표는 찍혀 있는 것이 확실하다: 쉼표를 모두 쓰는 풀이를 먼저 찾고, 없을 때만(여러 마디가 한 마디로 붙은 곳 등) 일부를 뺀다
     for keep in ((True, False) if gl else (False,)):
         for ch in got[0]:
-            if gl and not _mark_triplets(ch, gl, ys, il, lim):
-                continue
             for r in rests if gl else ():
                 r.in_triplet = False
+            for c in ch if gl else ():
+                c.pop("tup", None)
+            if gl and not _mark_triplets(ch, gl, ys, il, lim, rests):
+                continue
+            rt = [r for r in rests if r.in_triplet]
             v = _voices(ch, rests, cap, il, keep)
-            if v and (best is None or v[0] > best[0]):
-                best = v
+            # [v10.50] 믿음이 같으면 원본의 기둥을 더 많이 설명하는 풀이(두 성부가 함께 쓰는 머리 — 정말 사랑했을까 6·7마디)
+            k = (v[0], len(ch) if gl else 0) if v else None
+            if v and (best is None or k > best_k):
+                best, best_rt, best_k = v, rt, k
         if best is not None:
+            for r in rests if gl else ():                    # 고른 풀이의 셋잇단 쉼표만
+                r.in_triplet = any(r is q for q in best_rt)
             break
     if best is None and m.target_capacity is not None:   # [v10.10] 음이 빠진 채 셈한 마디 길이를 이 마디의 박자로 삼은 것 — 악보의 박자로도 본다
         ts = (score.beats, score.beat_type)

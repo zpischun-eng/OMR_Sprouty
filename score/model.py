@@ -137,6 +137,7 @@ class Element:
     # [v2.30 원본 기하] 원본 기둥 (x, y위, y아래)·빔 [(x1,y1,x2,y2,두께)] — 원본 좌표
     src_stem: Optional[tuple] = None
     src_beams: Optional[list] = None
+    beam_cut: Optional[int] = None    # [v10.50] 다음 음까지 이어지는 빔 줄 수(원본에서 겹빔이 끊긴 자리만)
     dynamic: dict = None           # [셈여림] {"key": "mf", "x","y": 원본좌표 또는 None, "auto": 자동인식 여부}
                                     # key는 내부 키(pp/p/mp/mf/f/ff/sfz/fp…)이고 화면 문구와 분리된다.
     disp_x: float = None           # [화면 표시 전용 x] 편집으로 음표를 쪼개 원본 간격이 모자랄 때만

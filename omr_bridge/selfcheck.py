@@ -227,6 +227,11 @@ def _apply(score, sid, sn, il, shp, sx, sy, new_only=False, ink=None):
                     vx = np.linspace(max(_ox[0], x0), min(_ox[-1], x1), 25)
                     vo, vn = np.interp(vx, _ox, oy), np.interp(vx, [q[0] for q in pts], [q[1] for q in pts])
                     px_, py_ = np.clip((_ox * sx).astype(int), 0, ink.shape[1] - 1), np.clip((oy * sy).astype(int), 1, ink.shape[0] - 2)
+                    on = np.mean(ink[py_, px_] | ink[py_ - 1, px_] | ink[py_ + 1, px_]) > 0.9
+                    # [v10.50] 이미 제 잉크 위에 있는 선을 두 머리의 바깥까지 늘이지 않는다: 머리 윤곽을 선으로 따라간 것이다(가시 9마디).
+                    # 여럿을 한꺼번에 고쳐 볼 때는 다른 선이 나아진 덕에 이런 선이 묻어 통과한다
+                    if on and k == "src_curve" and s.src_bbox and t.src_bbox and x0 < s.src_bbox[0] and x1 > t.src_bbox[0] + t.src_bbox[2]:
+                        continue
                     if np.median(np.abs(vo - vn)) > 0.28 * il and np.mean(ink[py_, px_] | ink[py_ - 1, px_] | ink[py_ + 1, px_]) > 0.9:
                         continue
             cand.append((d + 0.3 * hy + (0.0 if old is None or twin else 0.7 * max(0.0, far - 0.5 * il)), a, k, far, twin, old is None))
@@ -1133,7 +1138,10 @@ def run(pm, bgr, gray=None):
             fix_hidden(pm, bgr)                                # 붙일 음이 없어 못 넣은 셈여림(오 내 사랑 30마디 p)
             _g2, blobs = fix_arcs(pm, bgr)
     if blobs:
+        n_arcs = len(pm.score.arcs)
         got = fix_marks(pm, bgr, blobs)
+        if len(pm.score.arcs) < n_arcs:                       # [v10.50] 잘못 잰 선을 지운 자리에 진짜 선이 남아 있을 수 있다: 원본에서 다시 잰다(가시 9마디 붙임줄)
+            fix_arcs(pm, bgr)
         if got:
             out.append("원본과 겹쳐 보고 점·숫자·쉼표의 자리를 고쳤습니다: " + ", ".join(f"{q}마디" for q in got))
     try:

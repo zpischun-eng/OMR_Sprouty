@@ -62,7 +62,7 @@ from sprouty_loading import BusyOverlay     # [v9.98] 대기 화면(콩나물 �
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "10.42"
+APP_VERSION = "10.50"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -2376,8 +2376,7 @@ class TopToolbar(QFrame):
         actions = [                                    # [v4.40] 힌트 글은 help_content 한 곳에서
             ("악보 열기", self.openImageRequested, HC.tip("open")),
             ("저장", self.saveRequested, HC.tip("save")),
-            ("MusicXML 내보내기", self.exportMusicXmlRequested, HC.tip("export_xml")),
-            ("MIDI 내보내기", self.exportMidiRequested, HC.tip("export_midi")),
+            ("내보내기 ▾", None, HC.tip("export")),              # [v10.50] MusicXML·MIDI를 한 버튼 아래 메뉴로
             ("▶ 재생", self.playRequested, HC.tip("play")),
             ("조바꿈", self.transposeRequested, HC.tip("transpose")),
             ("곡 정보", self.songInfoRequested, HC.tip("song_info")),
@@ -2385,6 +2384,9 @@ class TopToolbar(QFrame):
             ("정보", self.aboutRequested, HC.tip("about")),
             ("도움말", self.helpRequested, HC.tip("help")),
         ]
+        # 내보내기 메뉴: 내부 키 → 신호 (화면 문구는 EXPORT_LABELS에서만)
+        self.export_signals = {"musicxml": self.exportMusicXmlRequested, "midi": self.exportMidiRequested}
+        self.export_btn = None
         self.play_btn = None
         for idx, (label, signal, tip) in enumerate(actions):
             btn = QToolButton()
@@ -2399,7 +2401,11 @@ class TopToolbar(QFrame):
                 f"font-weight:600; font-size:13px; color:{Tokens.TEXT}; background:transparent; }}"
                 f"QToolButton:hover {{ background:{Tokens.CHIP_BG}; }}"
             )
-            btn.clicked.connect(signal.emit)
+            if signal is None:
+                self.export_btn = btn
+                self._build_export_menu(btn)
+            else:
+                btn.clicked.connect(signal.emit)
             cap_layout.addWidget(btn)
             if signal is self.playRequested:
                 # [v3.00] 코드 반주 켜기/끄기(재생·MIDI 내보내기)
@@ -2426,6 +2432,21 @@ class TopToolbar(QFrame):
         )
         outer.addWidget(self.stats_label, 0, Qt.AlignRight)
 
+    def _build_export_menu(self, btn):
+        """[v10.50] '내보내기'를 누르면 형식을 고르는 메뉴가 바로 열린다."""
+        btn.setPopupMode(QToolButton.InstantPopup)
+        btn.setStyleSheet(btn.styleSheet() + "QToolButton::menu-indicator { image:none; width:0; }")
+        self.export_menu = QMenu(btn)
+        self.export_menu.setToolTipsVisible(True)
+        self.export_actions = {}
+        for key, signal in self.export_signals.items():
+            act = self.export_menu.addAction(EXPORT_LABELS[key])
+            act.setData(key)
+            act.setToolTip(HC.tip(EXPORT_HELP[key]))
+            act.triggered.connect(lambda _=False, s=signal: s.emit())
+            self.export_actions[key] = act
+        btn.setMenu(self.export_menu)
+
     def set_stats(self, total: int, ok: int, error: int, src: int = 0, sus: int = 0, sbeat: int = 0):
         self.stats_label.setText(f"마디 {total}개 중 정상 {ok}"
                                  + (f" · 원본 그대로 {src}" if src else "")
@@ -2436,6 +2457,10 @@ class TopToolbar(QFrame):
 # ----------------------------------------------------------------------------
 # 하단 편집 바 (좌: 선택 정보 / 우: 버튼 그룹)
 # ----------------------------------------------------------------------------
+
+# [내보내기 메뉴] 내부 키 → 화면 문구 / 도움말 키
+EXPORT_LABELS = {"musicxml": "MusicXML (.musicxml)", "midi": "MIDI (.mid)"}
+EXPORT_HELP = {"musicxml": "export_xml", "midi": "export_midi"}
 
 # [셈여림 메뉴] 내부 키 → 화면 문구. 키는 score.editing / 렌더러 / MusicXML이 쓰는 값이고,
 # 문구는 표시 시점에만 쓰인다(번역·문구 변경이 동작에 영향을 주지 않도록 분리).

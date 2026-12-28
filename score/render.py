@@ -687,7 +687,7 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                     if getattr(group_els[0], "tup_hide", False):
                         continue                         # [v9.70] 원본이 숫자를 생략했다
                     tick = ss * 0.35 * (1 if above else -1)   # 양 끝 눈금은 음표 쪽으로 꺾인다
-                    if len(glyphs_in_group) >= 2 and not beamed:
+                    if len(glyphs_in_group) >= 2 and not beamed and not getattr(group_els[0], "tup_bare", False):
                         _sl = (getattr(group_els[0], "tup_slope", None) or 0.0) if _ts0 is not None else 0.0
                         _tl = getattr(group_els[0], "tup_line", None) if _ts0 is not None else None      # [v10.10] 원본 괄호의 높이와 굵기
                         _to = _tl[0] * F * getattr(layout, "src_sy", 1.0) if _tl else 0.0
@@ -711,6 +711,9 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                             _b4 = _tf.getbbox(_txt, anchor="mm")
                             _tx, _ty = tx - (_b4[0] + _b4[2]) / 2.0, ty - (_b4[1] + _b4[3]) / 2.0
                         d.text((_tx, _ty), _txt, fill=_tup_col, font=_tf, anchor="mm")
+                        for _dx, _dy in (getattr(group_els[0], "tup_more", None) or []) if _ts0 is not None else ():      # [v10.50] 숫자가 둘 찍힌 묶음
+                            d.text((_tx + (_dx - _ts0[0]) * F * getattr(layout, "src_sx", 1.0), _ty + (_dy - _ts0[1]) * F * getattr(layout, "src_sy", 1.0)),
+                                   _txt, fill=_tup_col, font=_tf, anchor="mm")
                     else:
                         d.text((tx, ty), str(group_els[0].tup_actual), fill=_tup_col, font=tri_font, anchor="mm")
 
@@ -2493,7 +2496,7 @@ def _draw_group(d, gs, layout, F, ss, xoff=0):
     notes = [anc for anc, _m in groups_]          # 아래 빔 계산은 화음 단위(기준 음)로
 
     counts = [sl.beam_count(g.element.duration_base) for g in notes]
-    segs = sl.beam_segments(counts)
+    segs = sl.beam_segments(counts, [getattr(g.element, "beam_cut", None) for g in notes])
     thick = max(3, int(round(ss * 0.462)))        # [v2.32] 원본보다 얇아 보여 10% 더 굵게(0.42 → 0.462칸)
     gap = ss * 0.68
     if all(getattr(g.element, "is_grace", False) for g in notes):          # [v9.50] 꾸밈음 빔은 작게

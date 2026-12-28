@@ -216,6 +216,10 @@ def _read_page(pdf_path, page_index, dpi, cx, cy, il, gray):
         c = classify(a[0], il)
         if c and c[0] == "fret" and u < 32:                 # 제목의 한글 한 글자('를')가 격자로 보인다
             c = None
+        if not c and 0.8 <= a[0].shape[0] / il <= 1.8 and 0.35 <= a[0].shape[1] / il <= 1.3:      # [v10.50] 보통 기울임 글꼴로 찍은 잇단 숫자(정말 사랑했을까의 6)
+            v = sorted(((looks_like(a[0], q) or 0.0, q) for q in "3456789"), reverse=True)
+            if v[0][1] in "5679" and v[0][0] >= 0.58 and v[0][0] - v[1][0] >= 0.08:
+                c = ("text" + v[0][1], float(v[0][0]), 0.8)     # 잇단음인지는 tuplets_from_digits가 길이로 가린다
         if not c:
             UNKNOWN.append((name, u, a[0], sum(1 for q in occ if q[0] == k)))
         else:
@@ -229,7 +233,7 @@ def _read_page(pdf_path, page_index, dpi, cx, cy, il, gray):
     ok = {}
     out = []
     for k, x, y in occ:
-        if k not in shape or (shape[k][2] not in core and shape[k][0][0] not in ("fret", "tup3")):
+        if k not in shape or (shape[k][2] not in core and shape[k][0][0] not in ("fret", "tup3", "text5", "text6", "text7", "text9")):
             continue
         (key, sc, size), (img, dx, dy), _fam = shape[k]
         if key == "tup3" and _fam not in core:

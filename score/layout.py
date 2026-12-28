@@ -259,12 +259,13 @@ def beam_count(base):
     return {8: 1, 16: 2, 32: 3}.get(base, 0)
 
 
-def beam_segments(counts):
+def beam_segments(counts, cuts=None):
     """그룹 내 각 음표의 빔 개수 리스트 → 레벨별로 이어지는 구간을 계산.
 
     반환: {레벨: [(시작index, 끝index), ...]}  (시작==끝이면 홑빔 stub)
     예) [1,2,1] → {1:[(0,2)], 2:[(1,1)]}   [2,2,1] → {1:[(0,2)], 2:[(0,1)]}
     """
+    cuts = cuts or [None] * len(counts)       # [v10.50] 음마다: 다음 음까지 실제로 이어지는 빔 줄 수(None = 음길이대로)
     counts = [max(1, c) for c in counts]     # 그룹에 있으면 최소 1빔으로 이어 준다
     maxlevel = max(counts) if counts else 0
     out = {}
@@ -274,7 +275,7 @@ def beam_segments(counts):
         while i < n:
             if counts[i] >= level:
                 j = i
-                while j + 1 < n and counts[j + 1] >= level:
+                while j + 1 < n and counts[j + 1] >= level and (cuts[j] is None or cuts[j] >= level):
                     j += 1
                 spans.append((i, j))
                 i = j + 1
@@ -409,6 +410,8 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                                              "xs": [q * sx for q in _tk] if _tk else None})
                     _n_cancel = abs(_pf) if (_pf and (_nx.key_change == 0 or (_pf > 0) != (_nx.key_change > 0)
                                                     or abs(_nx.key_change) < abs(_pf))) else 0
+                    if _n_cancel and _nx.key_change and (_pf > 0) == (_nx.key_change > 0):      # [v10.50] ♯3 → ♯1은 ♮가 셋이 아니라 둘(정말 사랑했을까 31마디) — 그리는 쪽과 같게
+                        _n_cancel = abs(_pf) - abs(_nx.key_change)
                     if _tk and len(_tk) == abs(_nx.key_change) and _n_cancel:       # [v10.10] 제자리표 없이 새 조표만 찍는 악보(안되나요)
                         layout.key_marks[-1]["prev"], _n_cancel = 0, 0
                     if _tk and len(_tk) != _n_cancel + abs(_nx.key_change):
@@ -696,9 +699,12 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                     for q_ in layout.endings[-len(ys_src):]:
                         q_.leg_r = end_m.ending_leg_r * sy
                 es_ = getattr(start_m, "ending_src", None)          # [v9.44] 원본에 찍힌 번호('1.2.' 등)와 그 자리
-                if es_ and len(ys_src) == 1:
-                    layout.endings[-1].label = {"text": es_["text"], "x": es_["x0"] * sx, "y": es_["y"] * sy, "h": es_["h"] * sy,
-                                                 "face": es_.get("face"), "lx": es_["lx"] * sx if es_.get("lx") else None}
+                rows_ = [0.0] if len(ys_src) == 1 else (es_ or {}).get("rows") or []      # [v10.50] 보표마다 되풀이된 볼타도 번호를 원본 자리에(다시 사랑한다 말할까 7마디)
+                for q_, dy_ in zip(layout.endings[-len(ys_src):], rows_) if es_ else ():
+                    if dy_ is None:
+                        continue
+                    q_.label = {"text": es_["text"], "x": es_["x0"] * sx, "y": (es_["y"] + dy_) * sy, "h": es_["h"] * sy,
+                                "face": es_.get("face"), "lx": es_["lx"] * sx if es_.get("lx") else None}
             else:
                 part_tops = {}
                 for s_ in sorted((s for s in layout.systems if s.index == start_m.system),
