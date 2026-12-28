@@ -1216,7 +1216,12 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         from omr_bridge import glyph_sync as _gs
         _gs.brackets(score, _gl, pm.staff_groups)
         pm.notes += _gs.run(score, _gl, score._glyphs, pm.staff_groups, ctx.get("staff_clefs") or {})
+        if _gs.bar_rests(score, _gl, pm.staff_groups, pm.barlines):
+            pm.notes.append("여러 마디 쉼표를 원본에서 찾아 넣었습니다")
+        if _gs.ottava_lines(score, _gl, pm.staff_groups):
+            pm.notes.append("옥타브 표시(8va)를 원본에서 찾아 넣었습니다")
         pm.notes += _sc.run(pm, doc.stacked_bgr, _gl)
+        _gs.anchor_ottavas(score, pm.staff_groups)
         _ft.flag_widths(pm.score, _gl, pm.staff_groups)                                  # [v10.04] 이음줄을 다 맞춘 뒤에(꼬리에 걸친 짧은 붙임줄 — 잠보 13마디)
     except Exception:
         import traceback

@@ -174,7 +174,10 @@ def _strokes(gray, ch, il, side):
     for f in (0.3, 0.42):
         xx = int(x + side * f * il)
         if 0 <= xx < W and b > a:
-            cn.append(sum(1 for r in _runs(gray[a:b, xx] < _DARK) if 0.28 * il <= r[1] - r[0] <= 0.85 * il))
+            # [v10.40] 촘촘한 16분에서 옆 음의 짧은 빔 토막이 여기까지 뻗어 있을 수 있다 — 이 기둥에 붙은 것만
+            x3 = [v for v in (int(round(x + side * g * il)) for g in (0.1, 0.16, 0.22)) if 0 <= v < W]
+            cn.append(sum(1 for r in _runs(gray[a:b, xx] < _DARK) if 0.28 * il <= r[1] - r[0] <= 0.85 * il
+                          and all((gray[a + r[0]:a + r[1], v] < _DARK).mean() > 0.55 for v in x3)))
     return min(cn) if cn else 0
 
 
@@ -870,6 +873,9 @@ def _stroke_list(gray, st, hy, up, il, side):
     if not 0 <= xx < W or b <= a:
         return []
     r = [(a + (p + q - 1) / 2.0, float(q - p), float(xx)) for p, q in _runs(gray[a:b, xx] < _DARK) if 0.28 * il <= q - p <= 0.85 * il]
+    # [v10.40] 촘촘한 16분에서 옆 음의 짧은 빔 토막이 여기까지 뻗어 있을 수 있다(사랑two 49마디) — 이 기둥에 바로 붙은 것만
+    x3 = [int(round(x + side * f * il)) for f in (0.1, 0.16, 0.22)]
+    r = [q for q in r if all(0 <= v < W and (gray[int(q[0] - 0.4 * q[1]):int(q[0] + 0.4 * q[1]) + 1, v] < _DARK).mean() > 0.55 for v in x3)]
     return r if up else r[::-1]
 
 
@@ -907,7 +913,11 @@ def measure_beams(gray, group, il):
                 if len(q) > v:                                # 반쪽 빔: 잉크가 끊기는 데까지
                     y, x = q[v][0], q[v][2]
                     kx = 0
-                    while kx < 2.5 * il and gray[int(round(y + k * s * kx)), int(x + s * kx)] < _DARK:
+                    hh = max(1, int(0.32 * q[v][1]))              # [v10.40] 오선에 겹친 반쪽 빔: 가운데만 보면 오선을 따라 더 길게 잰다(안되나요)
+                    while kx < 2.5 * il:
+                        yy, xx = int(round(y + k * s * kx)), int(x + s * kx)
+                        if not 0 <= xx < gray.shape[1] or (gray[max(0, yy - hh):yy + hh + 1, xx] < _DARK).mean() < 0.7:
+                            break
                         kx += 1
                     xe, d = x + s * kx, y - at(x)
                     xs_, ys_ = sorted((group[i][0][0], xe)), None

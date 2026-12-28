@@ -676,7 +676,7 @@ def _fix_ghost_arc(score, blob, il, sx, sy, u):
                     continue
                 hx, hy = (e.src_bbox[0] + e.src_bbox[2] / 2.0) * sx, (e.src_bbox[1] + e.src_bbox[3] / 2.0) * sy
                 z = 0.55 if abs(hy - (r[1] + r[3]) / 2.0) < 2.2 * il and (0 < hx - r[0] < 5 * il if k.endswith("b") else 0 < r[2] - hx) and r[2] - r[0] > 1.2 * il else 0
-            if z > 0.35 and (best is None or z > best[0]):
+            if z > (0.18 if k == "src_curve" else 0.35) and (best is None or z > best[0]):
                 best = (z, q, k)
     if best is None:
         return False
@@ -1026,6 +1026,18 @@ def fix_measures(pm, bgr, gray, blobs):
         m = by_no.get(no)
         for sn in range(1, len(pm.staff_groups.get(m.system) or []) + 1):
             todo.setdefault((no, sn), 0)
+    # [v10.40] 글꼴로 읽은 기호와 어긋난 마디: 그림 차이가 작아도 다시 읽는다
+    gl = getattr(score, "_glyphs", None) or []
+    fonts = sum(1 for g in gl if g["key"] == "head") >= 10
+    mis = {}
+    if fonts:
+        from omr_bridge import glyph_sync as gs
+        for m in score.measures:
+            for sn in range(1, len(pm.staff_groups.get(m.system) or []) + 1):
+                v = gs.mismatch(score, gray, gl, pm.staff_groups, m, sn)
+                if v:
+                    mis[(m.number, sn)] = v
+                    todo.setdefault((m.number, sn), 0)
     out = []
     band = {}                                             # 줄마다 지금 상태의 비교 결과
 
@@ -1034,7 +1046,7 @@ def fix_measures(pm, bgr, gray, blobs):
             band[sid] = page.look(sid)[0]
         return band[sid]
     for (no, sn), w in sorted(todo.items(), key=lambda t: -t[1]):
-        if w < 0.45 * il * il and no not in bad0:
+        if w < 0.45 * il * il and no not in bad0 and (no, sn) not in mis:
             continue
         m = by_no[no]
         old = now(m.system)
@@ -1053,7 +1065,27 @@ def fix_measures(pm, bgr, gray, blobs):
                 band[m.system], bad0 = nb, b1
                 out.append(no)
                 continue
+            if (no, sn) in mis and b1 <= bad0 and gain >= -0.15 * il * il and gs.mismatch(score, gray, gl, pm.staff_groups, m, sn) < mis[(no, sn)]:
+                band[m.system], bad0 = nb, b1
+                out.append(no)
+                continue
             if len(b1) <= len(bad0) and (gain >= 0.3 * il * il or (gain >= 0 and len(b1) < len(bad0))):
+                band[m.system], bad0 = nb, b1
+                out.append(no)
+                continue
+        rb.restore(score, m, s)
+    for no, sn in sorted(mis):                            # 그래도 빠진 2분·온음표 머리는 하나씩
+        m = by_no[no]
+        old, s = now(m.system), rb.snapshot(score, m)
+        try:
+            k = gs.add_heads(score, gray, gl, pm.staff_groups, m, sn)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            k = 0
+        if k:
+            nb, b1 = page.look(m.system)[0], bad()
+            if b1 <= bad0 and _weight(nb) < _weight(old):
                 band[m.system], bad0 = nb, b1
                 out.append(no)
                 continue

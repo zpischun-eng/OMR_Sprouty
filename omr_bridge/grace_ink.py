@@ -133,6 +133,45 @@ def from_glyphs(glyphs, gray, ys, x0=0, x1=1e9, ylim=None):
     big = sum(1 for g in glyphs if g["key"] == "head" and g["size"] > 0.85)
     if not hs or big < 3 * len(hs):
         return out
+    ink = gray < 150
+
+    def stem(h):
+        """작은 머리 오른쪽 끝에서 위로 뻗은 기둥 (x, 위 끝)."""
+        best = None
+        for c in range(int(h["x1"] - 0.25 * il), int(h["x1"] + 0.15 * il) + 1):
+            y = int((h["y0"] + h["y1"]) / 2.0)
+            while 1 < y and 0 < c < ink.shape[1] and ink[y - 1, c]:
+                y -= 1
+            if best is None or y < best[1]:
+                best = (c, y)
+        return best if best and 0.9 * il < h["y0"] - best[1] + 0.3 * il < 3.0 * il else None
+    ps, i = sorted((h for h in hs if x0 <= (h["x0"] + h["x1"]) / 2.0 <= x1 and ys[0] - 4.5 * il <= h["y0"] <= ys[4] + 3.5 * il), key=lambda h: h["x0"]), 0
+    while i < len(ps):                                       # [v10.40] 빔으로 묶인 작은 음(사랑하기 때문에 33마디)
+        g, nb = [], 0
+        while i < len(ps):
+            s = stem(ps[i])
+            if s is None or any(abs(q["x0"] - ps[i]["x1"]) < 0.3 * il and 0 < ps[i]["y1"] - q["y0"] < 3 * il for q in fl):
+                break
+            q = {"box": tuple(int(round(ps[i][k])) for k in ("x0", "y0", "x1", "y1")), "cx": (ps[i]["x0"] + ps[i]["x1"]) / 2.0, "cy": (ps[i]["y0"] + ps[i]["y1"]) / 2.0,
+                 "sx": float(s[0]), "top": float(s[1])}
+            if g:
+                p = g[-1]
+                if not 0.4 * il < q["sx"] - p["sx"] < 2.0 * il or abs(q["top"] - p["top"]) > 0.9 * il:
+                    break
+                c, t = int((q["sx"] + p["sx"]) / 2.0), (q["top"] + p["top"]) / 2.0
+                r = [v for v in _runs(ink[int(max(0, t - 0.25 * il)):int(t + 1.1 * il), c]) if v[1] - v[0] >= 0.12 * il]
+                if not r or r[0][0] > 0.45 * il:
+                    break
+                k = max(1, min(3, len(r) if len(r) > 1 else int(round((r[0][1] - r[0][0]) / (0.35 * il)))))
+                nb = max(nb, k)
+                p["beam"] = q["beam"] = (0.25 * il, 0.38 * il)
+            g.append(q)
+            i += 1
+        if len(g) > 1:
+            if ylim is None or all(ylim[0] < q["cy"] < ylim[1] for q in g):
+                out.append((g, nb, 0, False))
+        elif not g:
+            i += 1
     for h in hs:
         cx, cy = (h["x0"] + h["x1"]) / 2.0, (h["y0"] + h["y1"]) / 2.0
         if not x0 <= cx <= x1 or not ys[0] - 4.5 * il <= cy <= ys[4] + 3.5 * il or (ylim and not ylim[0] < cy < ylim[1]):

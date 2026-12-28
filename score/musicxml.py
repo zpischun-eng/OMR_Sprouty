@@ -344,6 +344,17 @@ def score_to_element(score, title="악보 인식 결과"):
             _EXTRA_DIRS.setdefault(id(ot["start"]), []).append(("octave-shift", {"type": typ, "size": size}))
         if ot.get("stop") is not None:
             _EXTRA_DIRS.setdefault(id(ot["stop"]), []).append(("octave-shift", {"type": "stop", "size": size}))
+    global _OTT                                                    # [v10.40] MusicXML의 음높이는 '울리는' 음이다 — 8va 구간은 한 옥타브 올려 적는다
+    _OTT = {}
+    at = {id(e): (m.number, e.src_x or 0) for m in score.measures for e in m.elements}
+    for ot in (getattr(score, "ottavas", None) or []):
+        a, b = ot.get("start"), ot.get("stop")
+        if a is None or b is None or id(a) not in at or id(b) not in at:
+            continue
+        for m in score.measures:
+            for e in m.elements:
+                if e.staff_no == a.staff_no and at[id(a)] <= at[id(e)] <= at[id(b)]:
+                    _OTT[id(e)] = {"8va": 1, "8vb": -1, "15ma": 2}.get(ot["kind"], 0)
     for pd in (getattr(score, "pedals", None) or []):
         line_ = "yes" if pd.get("style") == "line" else "no"
         if pd.get("start") is not None:
@@ -569,6 +580,7 @@ def _add_perc_parts(root, part_list, score):
 
 
 _EXTRA_DIRS = {}
+_OTT = {}
 _GLISS = {}
 _NAV_WORDS = {"dc": "D.C.", "ds": "D.S.", "fine": "Fine", "dc_al_fine": "D.C. al Fine", "dc_al_coda": "D.C. al Coda",
               "ds_al_fine": "D.S. al Fine", "ds_al_coda": "D.S. al Coda", "to_coda": "To Coda"}
@@ -694,7 +706,7 @@ def _emit_slot(m, s, vnum, staff, n_staves, cap, marks, hp_start, hp_stop, beam_
             _sub(pt, "step", e.step)
             if e.alter:
                 _sub(pt, "alter", e.alter)
-            _sub(pt, "octave", e.octave)
+            _sub(pt, "octave", e.octave + _OTT.get(id(e), 0))
         mk = marks.get(id(e), set())
         tie_types = {t[1] for t in mk if t[0] == "tied"}
         if not getattr(e, "is_grace", False):

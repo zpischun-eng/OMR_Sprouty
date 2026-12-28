@@ -478,6 +478,8 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
         gl["y2"] += dy
         if gl.get("shape"):                              # [v10.02] 둘째 쪽부터 물결 모양이 첫 쪽에 그려졌다
             gl["shape"] = [([(px, py + dy) for px, py in pts], hole) for pts, hole in gl["shape"]]
+    for ot in (getattr(sc, "ottavas", None) or []):        # [v10.40] 옥타브 표시도 둘째 쪽부터 옮겨 잇는다
+        ot["y"] += dy
     for m_ in sc.measures:                               # [v2.54] 볼타 원본 높이
         if getattr(m_, "ending_ys", None):
             m_.ending_ys = [y_ + dy for y_ in m_.ending_ys]
@@ -553,6 +555,7 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
         state.score.hairpins += getattr(sc, "hairpins", [])
         state.score.glissandos = list(getattr(state.score, "glissandos", None) or []) + \
             list(getattr(sc, "glissandos", None) or [])
+        state.score.ottavas = list(getattr(state.score, "ottavas", None) or []) + list(getattr(sc, "ottavas", None) or [])
         state.score.suggestions = list(getattr(state.score, "suggestions", None) or []) + \
             list(getattr(sc, "suggestions", None) or [])
         state.score.ink_blobs = list(getattr(state.score, "ink_blobs", None) or []) + \

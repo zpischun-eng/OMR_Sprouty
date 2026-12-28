@@ -675,7 +675,8 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
             # 오른쪽 다리: 되돌이(:|)로 끝나는 볼타만 닫고, 나머지(마지막 볼타·줄을 넘어가는 볼타)는 연다
             open_end = getattr(end_m, "end_barline", "normal") != "repeat_end"
             _ee = getattr(end_m, "ending_end", None)       # [v9.60] 원본에서 잰 끝과 다리
-            if _ee and not (not open_end and not _ee[1]):  # [v9.62] 도돌이로 끝나면 늘 닫힌다 — 옆 볼타까지 이어 잰 것은 버린다(행진 24마디)
+            if _ee and (_ee[1] or open_end or abs(_ee[0] * sx - x2) < 0.9 * space):      # [v10.40] 마디 끝에 딱 맞게 끝난 선은 도돌이라도 원본대로 연다(마리아)
+                # [v9.62] 도돌이로 끝나면 늘 닫힌다 — 옆 볼타까지 이어 잰 것은 버린다(행진 24마디)
                 open_end = not _ee[1]
                 x2 = _ee[0] * sx + (space * 0.6 if open_end else space * 0.35)      # _draw_ending이 안쪽으로 당기는 만큼
             # [v2.54] 파트마다 하나씩(원본처럼 합창 위에도, 피아노 위에도) — 각 파트 첫 보표 위 같은 높이
@@ -933,6 +934,9 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
                 layout.marks[-1]["rel"] = [v * (sy if i_ % 2 else sx) for i_, v in enumerate(nv["rel"])]
     for ot in (getattr(score, "ottavas", None) or []):
         layout.marks.append({"kind": ot["kind"], "x1": ot["x1"] * sx, "x2": ot["x2"] * sx, "y": ot["y"] * sy})
+        if ot.get("ink"):                                # [v10.40] 원본 윤곽 그대로
+            layout.marks[-1] = {"kind": "ink", "x": ot["x1"] * sx, "y": ot["y"] * sy,
+                                "ink": [([(px * sx, py * sy) for px, py in pts], hole) for pts, hole in ot["ink"]]}
     for pd in (getattr(score, "pedals", None) or []):
         if pd.get("style") == "line":                  # [v2.90] 계단형 페달 선
             layout.marks.append({"kind": "ped_line", "x1": pd["x1"] * sx, "x2": pd["x2"] * sx, "y": pd["y1"] * sy,
@@ -1306,7 +1310,8 @@ def _align_chord_columns(glyphs, space):
                     g.x = col
                 continue
             second = any(o is not g and abs(o.y - g.y) <= space * 0.6 for o in mem)
-            nx = col + (offset if dxv > 0 else -offset) if second else col
+            off = abs(dxv) if whole and 0.85 * space <= abs(dxv) <= 1.9 * space else offset      # [v10.40] 온음표 2도는 겹쳐 붙이는 정도가 악보마다 다르다 — 원본 간격
+            nx = col + (off if dxv > 0 else -off) if second else col
             d = nx - g.x
             g.cell = (g.cell[0] + d, g.cell[1], g.cell[2] + d, g.cell[3])
             g.x = nx
