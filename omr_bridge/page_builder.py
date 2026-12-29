@@ -1220,11 +1220,19 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             pm.notes.append("다른 기호에 닿아 있던 임시표를 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _ta))
         score._glyphs = ctx.get("glyphs") or None                                        # [v10.10]
         from omr_bridge import glyph_sync as _gs
+        from omr_bridge import glyph_fill as _gf                                          # [v10.60]
+        for fn, msg in ((lambda: _gf.shared_flags(score, _gl, score._glyphs, pm.staff_groups), "한 머리를 두 성부가 함께 쓰는 자리의 빠진 음을 넣었습니다"),
+                        (lambda: _gf.missing_rests(score, score._glyphs, pm.staff_groups), "원본에 찍힌 쉼표를 넣었습니다")):
+            _q = fn()
+            if _q:
+                pm.notes.append(msg + ": " + ", ".join(f"{v}마디" for v in _q))
         _gs.brackets(score, _gl, pm.staff_groups)
         pm.notes += _gs.run(score, _gl, score._glyphs, pm.staff_groups, ctx.get("staff_clefs") or {})
         _mk = _gs.move_tail_keys(score, pm.staff_groups)
         if _mk:
             pm.notes.append("줄 끝의 예고 조표를 다음 줄부터 바뀌는 것으로 바로잡았습니다: " + ", ".join(f"{v}마디" for v in _mk))
+        _gf.key_positions(score, score._glyphs, pm.staff_groups)
+        _gf.ghost_fermatas(score, _gl, pm.staff_groups)
         if _gs.tuplets_from_digits(score, score._glyphs or [], pm.staff_groups):
             pm.notes.append("잇단음을 원본의 숫자로 찾았습니다")
         if _gs.bar_rests(score, _gl, pm.staff_groups, pm.barlines):
@@ -1236,6 +1244,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         _ts = _gs.chord_tie_strands(score, _gl, pm.staff_groups)
         if _ts:
             pm.notes.append("화음 붙임줄의 빠진 가닥을 원본에서 찾아 넣었습니다: " + ", ".join(f"{v}마디" for v in _ts))
+        _gs.arpeggios(score, _gl, [g for g in score._glyphs or [] if g["key"] == "wiggle"], pm.staff_groups)      # [v10.60] 다시 읽어 넣은 화음의 물결
         _gs.anchor_ottavas(score, pm.staff_groups)
         _gs.beam_breaks(score, _gl, pm.staff_groups)
         _gs.volta_labels(score, _gl)

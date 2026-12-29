@@ -167,10 +167,10 @@ def _waves_from_glyphs(glyphs, il):
     return out
 
 
-def _waves_from_ink(gray, ys, x1, ya, yb, il):
+def _waves_from_ink(gray, ys, x1, ya, yb, il, more=2):
     """머리 왼쪽 끝 x1의 왼쪽에 선 세로 물결 [x0, y0, x1, y1] 하나(그림뿐인 악보)."""
     H, W = gray.shape[:2]
-    xa, xb = int(max(0, x1 - 2.3 * il)), int(min(W, x1 - 0.12 * il))
+    xa, xb = int(max(0, x1 - 2.8 * il)), int(min(W, x1 - 0.12 * il))
     y0, y1 = int(max(0, ya - 1.8 * il)), int(min(H, yb + 1.8 * il))
     if xb - xa < 0.5 * il or y1 - y0 < 2 * il:
         return None
@@ -181,11 +181,14 @@ def _waves_from_ink(gray, ys, x1, ya, yb, il):
     n, lab, st, _c = cv2.connectedComponentsWithStats(a, connectivity=8)
     for j in range(1, n):
         x, y, bw, bh, ar = (int(v) for v in st[j])
+        if more and bh > 2.2 * il and 0.3 * il <= bw <= 1.0 * il and x > 0 and x + bw < w and (y == 0 or y + bh >= a.shape[0]):
+            # [v10.60] 두 보표에 걸친 긴 물결이 찾는 범위에서 잘렸다(한남자 55마디) — 넓혀서 다시
+            return _waves_from_ink(gray, ys, x1, ya - (8 * il if y == 0 else 0), yb + (8 * il if y + bh >= a.shape[0] else 0), il, more - 1)
         if bh < 2.2 * il or not 0.3 * il <= bw <= 1.0 * il or x == 0 or (x + bw >= w and (lab[y:y + bh, w - 1] == j).mean() > 0.12) or y == 0 or y + bh >= a.shape[0]:
             continue
         b = lab[y:y + bh, x:x + bw] == j
         r = b.sum(1)
-        if (r == 0).any() or np.median(r) > (0.5 if bh > 3.2 * il else 0.42) * il or ar > 0.5 * bw * bh * 1.2:
+        if (r == 0).any() or np.median(r) > (0.5 if bh > 3.2 * il else 0.42) * il or ar > (0.6 if bh < 3.2 * il else 0.75) * bw * bh:
             continue
         mid = (b * np.arange(bw)).sum(1) / r
         mid = np.convolve(mid, np.ones(5) / 5, mode="valid")
@@ -213,10 +216,13 @@ def arpeggios(score, gray, glyphs, staff_groups):
             if not ns:
                 continue
             ws = [w for w in _waves_from_glyphs(_line_glyphs(glyphs, grp, sn), il) if w[3] - w[1] > 1.8 * il] if glyphs else []
-            from_g = bool(ws)
-            if not ws:                                        # [v10.40] 물결이 글꼴로 읽히지 않은 PDF도 잉크에서(사랑하기 때문에 끝마디)
-                ws, seen = [], []
+            from_g = len(ws)
+            if True:                                          # [v10.60] 글꼴 물결이 하나라도 있으면 나머지 화음은 찾지 않던 것을 화음마다로(한남자 55마디)
+                #                                               [v10.40] 물결이 글꼴로 읽히지 않은 PDF도 잉크에서(사랑하기 때문에 끝마디)
+                seen = []
                 for e in ns:
+                    if any(-0.3 * il < e.src_bbox[0] - w[2] < 3.2 * il and w[1] - 1.2 * il < _cy(e) < w[3] + 1.2 * il for w in ws[:from_g]):
+                        continue
                     if any(abs(_cx(e) - x) < 1.4 * il for x in seen):
                         continue
                     seen.append(_cx(e))
@@ -230,7 +236,7 @@ def arpeggios(score, gray, glyphs, staff_groups):
                         ws.append(w)
             if from_g:                                        # 물결의 끝 꼬리는 다른 글자로 찍혀 빠진다 — 이어진 잉크 끝까지(오선 줄은 건너서)
                 H, W = gray.shape[:2]
-                for w in ws:
+                for w in ws[:from_g]:
                     xa, xb = int(max(0, w[0] - 0.1 * il)), int(min(W, w[2] + 0.1 * il))
                     for k, s_ in ((1, -1), (3, 1)):
                         y, last = int(round(w[k])), int(round(w[k]))
@@ -247,6 +253,9 @@ def arpeggios(score, gray, glyphs, staff_groups):
                 if not c:
                     continue
                 e = min(c, key=lambda q: (round(q.src_bbox[0] / il), _cy(q)))
+                if any(a.get("kind") == "arpeggio" and abs(_cx(q) + a["dx"] - (w[0] + w[2]) / 2.0) < 0.6 * il and min(w[3], _cy(q) + a["dy1"]) - max(w[1], _cy(q) + a["dy0"]) > 0.5 * min(w[3] - w[1], a["dy1"] - a["dy0"])
+                       for q in m.elements if q.kind == "note" and q.src_bbox for a in q.articulations or []):
+                    continue                                  # 두 보표가 함께 쓰는 물결은 한 번만
                 if any(a.get("kind") == "arpeggio" for q in ns if abs(_cx(q) - _cx(e)) < 1.4 * il for a in q.articulations or []):
                     continue
                 hx, hy = _cx(e), _cy(e)
@@ -1455,6 +1464,10 @@ def mismatch(score, gray, glyphs, staff_groups, m, sn):
                     break
     n += len(split_pairs(gray, gs, il))
     ys = grp[sn - 1]
+    # [v10.60] 찍혀 있는데 쓰이지 않은 쉼표: 다른 음을 길게 읽어 박자 합이 우연히 맞은 마디(습관 8마디)는 박자 검산으로 잡히지 않는다
+    rs = [e for e in m.elements if e.kind == "rest" and e.src_bbox]
+    n += sum(1 for g in _line_glyphs(glyphs, grp, sn, 3, 3) if g["key"].startswith("rest") and b[0] < (g["x0"] + g["x1"]) / 2.0 < b[1]
+             and not any(abs(_cx(e) - (g["x0"] + g["x1"]) / 2.0) < 1.2 * il and abs(_cy(e) - (g["y0"] + g["y1"]) / 2.0) < 3 * il for e in rs))
     for g in glyphs:
         if g["key"] == "tup3" and b[0] < g["x0"] < b[1] and ys[0] - 5 * il < g["y0"] < ys[4] + 5 * il:
             x = (g["x0"] + g["x1"]) / 2.0
@@ -1746,7 +1759,7 @@ def place_digits(score, gray, glyphs, staff_groups):
                 continue
             il = _il(grp[els[0].staff_no - 1])
             rest = any(e.kind == "rest" for e in els)
-            if els[0].tup_actual == 3 and not rest:
+            if els[0].tup_actual == 3 and not rest and any(getattr(e, "tup_src", None) for e in els):
                 continue                                      # 음표만의 셋잇단은 이미 다른 단계에서 잰다
             xs = [_cx(e) for e in els]
             q = sorted(d for d in ds if d[0] == els[0].tup_actual and min(xs) - 0.8 * il < d[1] < max(xs) + 1.2 * il
@@ -1780,14 +1793,41 @@ def chord_tie_strands(score, gray, staff_groups):
         if ms.system != mt.system or s.staff_no != t.staff_no:
             continue
         pairs.setdefault((id(ms), s.staff_no, s.chord_group, id(mt), t.chord_group), (ms, mt, []))[2].append(a)
-    for (_a, sn, ca, _b, cb), (ms, mt, arcs) in pairs.items():
+    jobs = [(sn, ms, mt, arcs, [e for e in ms.elements if e.kind == "note" and e.chord_group == ca and e.src_bbox],
+             [e for e in mt.elements if e.kind == "note" and e.chord_group == cb and e.src_bbox]) for (_a, sn, ca, _b, cb), (ms, mt, arcs) in pairs.items()]
+    done = {(id(A[0]), id(B[0])) for *_q, A, B in jobs if A and B}
+    n_sure = len(jobs)
+    for sid in {m.system for m in score.measures}:             # [v10.60] 붙임줄을 하나도 읽지 못한 이웃: 두 화음의 음이 모두 같을 때만(안되나요 66마디)
+        for sn in range(1, len((staff_groups or {}).get(sid) or []) + 1):
+            il = _il(staff_groups[sid][sn - 1])
+            col = []
+            for m, e in sorted(((m, e) for m in score.measures if m.system == sid for e in m.elements if e.staff_no == sn and e.src_bbox and not e.is_grace), key=lambda t: _cx(t[1])):
+                if col and _cx(e) - _cx(col[-1][1][0]) < 1.5 * il and col[-1][0] is m:
+                    col[-1][1].append(e)
+                else:
+                    col.append((m, [e]))
+            for (ma, A), (mb, B) in zip(col, col[1:]):
+                pa, pb = [[(e.step, e.octave) for e in q] for q in (A, B)]
+                if any(e.kind != "note" for e in A + B) or sorted(pa) != sorted(pb) or len(set(pa)) != len(pa) or any((id(a), id(b)) in done for a in A for b in B):
+                    continue
+                arcs = [a for a in score.arcs if any(a.start is e for e in A) and any(a.stop is e for e in B)]
+                jobs.append((sn, ma, mb, arcs, A, B))
+    for ji, (sn, ms, mt, arcs, A, B) in enumerate(jobs):
         grp = (staff_groups or {}).get(ms.system) or []
         if sn > len(grp):
             continue
         il = _il(grp[sn - 1])
-        A = [e for e in ms.elements if e.kind == "note" and e.chord_group == ca and e.src_bbox]
-        B = [e for e in mt.elements if e.kind == "note" and e.chord_group == cb and e.src_bbox]
-        tied = {id(a.start) for a in arcs}
+        # [v10.60] 음이 모두 같은 두 화음 사이에 선이 둘 이상이면 가닥마다 붙임줄이다: 다른 음에 이어진 이음줄로 읽은 것을 같은 음으로(다행이다 8마디)
+        across = [a for a in score.arcs if any(a.start is e for e in A) and any(a.stop is e for e in B)]
+        pa, pb = {(e.step, e.octave): e for e in A}, {(e.step, e.octave): e for e in B}
+        if len(across) >= 2 and set(pa) == set(pb) and len({id(a.start) for a in across}) == len(across):
+            for a in across:
+                q = pb[(a.start.step, a.start.octave)]
+                if a.kind != "tie" or a.stop is not q:
+                    a.kind, a.stop = "tie", q
+                    a.start.tie_start, q.tie_stop = True, True
+                    out.add(ms.number)
+        tied = {id(a.start) for a in list(arcs) + across}
         miss = [(e, q) for e in A for q in B if id(e) not in tied and (q.step, q.octave) == (e.step, e.octave) and abs(_cy(e) - _cy(q)) < 0.4 * il]
         if not miss:
             continue
@@ -1807,21 +1847,31 @@ def chord_tie_strands(score, gray, staff_groups):
                 p, q = int(round(ly - ya)) - k, int(round(ly - ya)) + k
                 if p > 0 and q < r.shape[0]:
                     r[p:q + 1, (r[p] == 0) & (r[q] == 0)] = 0
-        n, lab, st, _c = cv2.connectedComponentsWithStats(cv2.dilate(r, np.ones((1, 5), np.uint8)), connectivity=8)
+        # [v10.60] 마디선·기둥에 닿으면 한 덩어리가 되어 걸러진다: 세로로 긴 획을 지우고 그 틈은 잇는다
+        v_ = cv2.morphologyEx(r, cv2.MORPH_OPEN, np.ones((max(3, int(0.8 * il)), 1), np.uint8))
+        r[v_ > 0] = 0
+        n, lab, st, _c = cv2.connectedComponentsWithStats(cv2.dilate(r, np.ones((3, max(5, int(0.5 * il))), np.uint8)), connectivity=8)
+        fresh = ji >= n_sure
         have = []
         for a in score.arcs:
             c = getattr(a, "src_curve", None)
             if c and c[0] < x1 and c[6] > x0:
                 have.append(lambda x, c=c: None if not c[0] <= x <= c[6] else _bez_y(c, x))
         cand = []
-        for j in range(1, n):
-            x, y, w, h, _ar = (int(v) for v in st[j])
+        parts = [(j,) for j in range(1, n)]
+        ts = [q for q in (getattr(mt, "ts_src_x", None),) if q is not None and xa < q < xb]
+        if ts:                                                # [v10.60] 박자표가 선을 끊은 것: 앞뒤 두 토막을 하나로(네버엔딩스토리 42마디)
+            parts += [(i, j) for i in range(1, n) for j in range(1, n) if st[i][0] + st[i][2] + x0 < ts[0] and st[j][0] + x0 > ts[0]
+                      and st[i][2] > 1.0 * il and st[j][2] > 0.8 * il]
+        for js in parts:
+            x, y = int(min(st[j][0] for j in js)), int(min(st[j][1] for j in js))
+            w, h = int(max(st[j][0] + st[j][2] for j in js)) - x, int(max(st[j][1] + st[j][3] for j in js)) - y
             if w < 0.62 * (xb - xa) or h > 2.6 * il or h < 0.12 * il:
                 continue
-            comp = (lab[y:y + h, x:x + w] == j) & (r[y:y + h, x:x + w] > 0)
+            comp = np.isin(lab[y:y + h, x:x + w], js) & (r[y:y + h, x:x + w] > 0)
             cs = comp.sum(0)
             on = np.flatnonzero(cs)
-            if len(on) < 0.75 * w or np.median(cs[on]) > 0.35 * il:
+            if len(on) < (0.75 if len(js) == 1 else 0.5) * w or np.median(cs[on]) > 0.35 * il:
                 continue
             cy = (comp * np.arange(h)[:, None]).sum(0)[on] / cs[on] + ya + y
             xs = on + x0 + x
@@ -1830,6 +1880,14 @@ def chord_tie_strands(score, gray, staff_groups):
             yl, yr, ym = float(cy[:s_].mean()), float(cy[-s_:].mean()), float(np.median(cy[m_ - s_ // 2:m_ + s_ // 2 + 1]))
             if abs(ym - (yl + yr) / 2.0) < 0.1 * il or abs(yl - yr) > 0.8 * il:
                 continue
+            if fresh:                                         # 붙임줄이 하나도 없던 자리는 더 엄하게: 덜 지워진 오선이 아니라 정말 휜 선인가
+                t_ = (xs - xs[0]) / max(1.0, float(xs[-1] - xs[0]))
+                c2 = np.polyfit(t_, cy, 2)
+                off = np.array([min(abs(q - g_) for g_ in grp[sn - 1]) for q in cy])
+                if abs(c2[0]) / 4.0 < 0.22 * il or not 0.3 < -c2[1] / (2 * c2[0]) < 0.7 or np.abs(np.polyval(c2, t_) - cy).mean() > 0.07 * il \
+                        or (off > 0.2 * il).mean() < 0.55 or len(on) < (0.85 if len(js) == 1 else 0.5) * w \
+                        or np.percentile(cs[on], 90) > 0.4 * il or np.abs(np.polyval(c2, t_) - cy).max() > 0.24 * il:
+                    continue
             v = [f(float(xs[m_])) for f in have]
             if any(q is not None and abs(q - ym) < 0.3 * il for q in v):
                 continue                                      # 이미 그린 가닥
@@ -1847,6 +1905,12 @@ def chord_tie_strands(score, gray, staff_groups):
             new.append(a)
         if not new:
             continue
+        for a in new:                                         # 끊긴 뒤 토막만 따로 이음줄로 읽었던 것은 뺀다
+            c = a.src_curve
+            for o in list(score.arcs):
+                d = getattr(o, "src_curve", None)
+                if d and o.stop is a.stop and not any(o.start is e for e in A) and c[0] < min(d[0], d[6]) and max(d[0], d[6]) < c[6] + 0.5 * il and abs(_bez_y(c, (d[0] + d[6]) / 2.0) - (d[1] + d[7]) / 2.0) < il:
+                    score.arcs.remove(o)
         score.arcs.extend(new)
         for a in new:
             a.start.tie_start, a.stop.tie_stop = True, True

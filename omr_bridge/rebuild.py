@@ -671,7 +671,7 @@ def rebuild(score, gray, staff_groups, m, sn):
             rt = [r for r in rests if r.in_triplet]
             v = _voices(ch, rests, cap, il, keep)
             # [v10.50] 믿음이 같으면 원본의 기둥을 더 많이 설명하는 풀이(두 성부가 함께 쓰는 머리 — 정말 사랑했을까 6·7마디)
-            k = (v[0], len(ch) if gl else 0) if v else None
+            k = (v[0], len(ch)) if v else None                # [v10.60] 그림뿐인 악보에도(거리에서 8마디)
             if v and (best is None or k > best_k):
                 best, best_rt, best_k = v, rt, k
         if best is not None:
