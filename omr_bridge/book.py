@@ -43,6 +43,37 @@ def page_dpi(sizes_pt, base=PDF_DPI):
     return base if a * base * base <= MAX_PAGE_PIXELS else int((SAFE_PAGE_PIXELS / a) ** 0.5)
 
 
+SMALL_STAFF_GAP = 17                  # [v10.70] 오선 간격(화소)이 이보다 좁으면 키워서 읽는다. 시험 악보 223곡에서 다음으로 좁은 곡이 20
+GOOD_STAFF_GAP = 29
+
+
+def staff_gap(gray) -> int:
+    """오선 줄 사이 간격(화소): 세로로 훑어 검은 획이 시작되는 자리 사이의 거리 가운데 가장 흔한 것. 모르면 0."""
+    a = gray[:, ::7] < 160
+    c = np.zeros(120, int)
+    for j in range(a.shape[1]):
+        d = np.diff(np.flatnonzero(np.diff(a[:, j].astype(np.int8)) == 1))
+        np.add.at(c, d[d < 120], 1)
+    return int(np.argmax(c[5:]) + 5) if c[5:].sum() >= 200 else 0
+
+
+def small_staff_dpi(doc, dpi) -> int:
+    """[v10.70] 해상도가 낮은 스캔(오선 간격이 좁음)은 최대 2배까지 키운다(사랑의 서약: 15 → 29). 보통 악보는 그대로."""
+    gaps = [g for g in (staff_gap(np.array(doc[i].render(scale=dpi / 72.0).to_pil().convert("L"))) for i in range(min(3, len(doc)))) if g]
+    if not gaps or min(gaps) > SMALL_STAFF_GAP:
+        return dpi
+    new = int(dpi * min(2.0, GOOD_STAFF_GAP / float(min(gaps))))
+    big = max(doc[i].get_size()[0] * doc[i].get_size()[1] for i in range(len(doc))) / 72.0 ** 2
+    return new if big * new * new <= SAFE_PAGE_PIXELS else dpi
+
+
+def smooth_scaled(gray, dpi):
+    """키운 그림의 계단을 다듬는다(1비트 스캔을 2배로 늘리면 획의 가장자리가 톱니가 된다)."""
+    import cv2
+    b = cv2.GaussianBlur(gray, (0, 0), dpi / PDF_DPI * 0.4).astype(np.float32)
+    return np.clip((b - 128.0) * 2.2 + 128.0, 0, 255).astype(np.uint8)
+
+
 def staffless_pages(pdf_path: str) -> list:
     """[v10.10] 오선이 전혀 없는 쪽 번호들(0부터). 긴 가로줄 잉크가 오선 한 줄(다섯 줄)의 3할에도 못 미칠 때만. 모든 쪽이 그러면 빈 목록."""
     import cv2
@@ -75,6 +106,24 @@ def n_pdf_pages(pdf_path: str) -> int:
 BOOK_CACHE_VERSION = "book-r10f"   # r10: [v10.20] 그림 조각 기호 읽기 · r9: [v10.10] PDF 음악 글꼴 읽기 · r8: [v8.24] 빔 두께 다시 인식 판단 · r3: [v3.80] 색 잉크 전처리, r4: [v4.50] X 머리, r5: [v4.54] 빔 두께 재인식, r6: [v6.83] 마름모 머리
 
 
+_DPI_SEEN = {}
+
+
+def _book_dpi(pdf_path) -> int:
+    """이 PDF를 그릴 해상도(쪽 크기와 오선 간격으로). 같은 파일은 한 번만 잰다."""
+    import os as _os
+    import pypdfium2 as pdfium
+    try:
+        st = _os.stat(pdf_path)
+        k = (str(pdf_path), st.st_size, st.st_mtime_ns)
+        if k not in _DPI_SEEN:
+            doc = pdfium.PdfDocument(str(pdf_path))
+            _DPI_SEEN[k] = small_staff_dpi(doc, page_dpi([doc[i].get_size() for i in range(len(doc))]))
+        return _DPI_SEEN[k]
+    except pdfium.PdfiumError:                        # 열 수 없는 파일은 n_pdf_pages가 알맞은 말로 알린다
+        return PDF_DPI
+
+
 class BookJob:
     """여러 페이지 PDF 하나의 인식 작업(장 단위, 캐시)."""
 
@@ -85,6 +134,9 @@ class BookJob:
         with open(pdf_path, "rb") as f:
             for chunk in iter(lambda: f.read(1 << 20), b""):
                 h.update(chunk)
+        self._dpi = _book_dpi(pdf_path)
+        if self._dpi > PDF_DPI:                       # [v10.70] 키워 읽는 책은 예전 크기로 읽어 둔 것과 섞이지 않게 따로 둔다
+            h.update(f"dpi{self._dpi}".encode("utf-8"))
         self.key = h.hexdigest()[:24]
         self.dir = _cache_root() / f"book_{self.key}"
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -105,9 +157,7 @@ class BookJob:
     def dpi(self) -> int:
         """이 책을 그리는 해상도(모든 쪽 공통)."""
         if getattr(self, "_dpi", None) is None:
-            import pypdfium2 as pdfium
-            doc = pdfium.PdfDocument(str(self.pdf))
-            self._dpi = page_dpi([doc[i].get_size() for i in range(len(doc))])
+            self._dpi = _book_dpi(str(self.pdf))
         return self._dpi
 
     def prepare(self, progress=None):
@@ -126,6 +176,8 @@ class BookJob:
             arr_ = np.array(pil.convert("RGB"))
             # [v3.80] 색 잉크(빨간 악보·색음표)는 검게 — 그냥 회색으로 바꾸면 밝은 색 머리가 사라진다
             pil = Image.fromarray(ink_gray(arr_)) if has_color(arr_) else pil.convert("L")
+            if dpi > PDF_DPI:
+                pil = Image.fromarray(smooth_scaled(np.array(pil), dpi))
             arr = np.array(pil)
             rows = np.where(arr.min(axis=1) < 200)[0]
             cols = np.where(arr.min(axis=0) < 200)[0]

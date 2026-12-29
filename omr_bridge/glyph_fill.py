@@ -229,3 +229,78 @@ def key_positions(score, glyphs, staff_groups):
         m.key_xs = [float((g["x0"] + g["x1"]) / 2.0) for g in run]
         out.append(m.number)
     return out
+
+
+def short_ties(score, gray, staff_groups):
+    """[v10.70] 바짝 붙은 같은 음 사이의 작은 붙임줄(거짓말·귀로·유재하 등). 두 머리 틈의 한가운데에, 머리 위(∩)나 아래(∪)로 휜 가는 활이
+    따로 떨어져 찍혀 있을 때만. 반환: 마디들."""
+    from score.model import Arc
+    H, W = gray.shape[:2]
+    out = set()
+    for sid in {m.system for m in score.measures}:
+        grp = (staff_groups or {}).get(sid) or []
+        for sn in range(1, len(grp) + 1):
+            ys = grp[sn - 1]
+            il = _il(ys)
+            col = []
+            for m, e in sorted(((m, e) for m in score.measures if m.system == sid for e in m.elements
+                                if e.kind == "note" and e.staff_no == sn and e.src_bbox and not e.is_grace), key=lambda t: _cx(t[1])):
+                if col and _cx(e) - _cx(col[-1][1][0]) < 0.9 * il and col[-1][0] is m:
+                    col[-1][1].append(e)
+                else:
+                    col.append((m, [e]))
+            for (ma, A), (_mb, B) in zip(col, col[1:]):
+                busy = {id(a.start) for a in score.arcs if any(a.stop is e for e in B)}
+                pairs = [(a, b) for a in A for b in B if (a.step, a.octave) == (b.step, b.octave) and abs(_cy(a) - _cy(b)) < 0.3 * il and id(a) not in busy]
+                xa, xb = max(e.src_bbox[0] + e.src_bbox[2] for e in A), min(e.src_bbox[0] for e in B)
+                if not pairs or not 0.1 * il < xb - xa < 2.6 * il:
+                    continue
+                x0, x1 = int(max(0, xa - 1.0 * il)), int(min(W, xb + 1.0 * il))
+                y0, y1 = int(max(0, min(_cy(a) for a, _b in pairs) - 2.4 * il)), int(min(H, max(_cy(a) for a, _b in pairs) + 2.4 * il))
+                r = (gray[y0:y1, x0:x1] < 140).astype(np.uint8)
+                for e in A + B:
+                    bx, by, bw, bh = (int(v) for v in e.src_bbox)
+                    r[max(0, by - 1 - y0):max(0, by + bh + 1 - y0), max(0, bx - 1 - x0):max(0, bx + bw + 1 - x0)] = 0
+                k = max(1, int(round(0.12 * il)))
+                for ly in ys:
+                    p, q = int(round(ly - y0)) - k, int(round(ly - y0)) + k
+                    if p > 0 and q < r.shape[0]:
+                        r[p:q + 1, (r[p] == 0) | (r[q] == 0)] = 0
+                n, lab, st, _c = cv2.connectedComponentsWithStats(cv2.dilate(r, np.ones((k + 1, 3), np.uint8)), connectivity=8)
+                for j in range(1, n):
+                    x, y, w, h, _a = (int(v) for v in st[j])
+                    if x <= 0 or y <= 0 or x + w >= r.shape[1] or y + h >= r.shape[0]:
+                        continue
+                    comp = (lab[y:y + h, x:x + w] == j) & (r[y:y + h, x:x + w] > 0)
+                    cs = comp.sum(0)
+                    on = np.flatnonzero(cs)
+                    if not len(on):
+                        continue
+                    ww = on[-1] - on[0] + 1
+                    if not 0.6 * il < ww < 2.6 * il or len(on) < 0.8 * ww or not 0.25 * il < h < 1.3 * il or np.percentile(cs[on], 70) > 0.4 * il:
+                        continue
+                    cy = (comp * np.arange(h)[:, None]).sum(0)[on] / cs[on] + y0 + y
+                    xs = (on + x0 + x).astype(float)
+                    if abs((xs[0] + xs[-1]) / 2.0 - (_cx(A[0]) + _cx(B[0])) / 2.0) > 0.55 * il:
+                        continue
+                    t = (xs - xs[0]) / max(1.0, xs[-1] - xs[0])
+                    c2 = np.polyfit(t, cy, 2)
+                    up = c2[0] > 0                            # 가운데가 위 = ∩
+                    if abs(c2[0]) / 4.0 < 0.18 * il or not 0.3 < -c2[1] / (2 * c2[0]) < 0.7 or np.abs(np.polyval(c2, t) - cy).mean() > 0.08 * il:
+                        continue
+                    yl, yr, ym = (float(np.polyval(c2, v)) for v in (0.0, 1.0, 0.5))
+                    # 그 활이 감싸는 쪽의 가장 가까운 머리
+                    near = [(abs((yl + yr) / 2.0 - _cy(a)), a, b) for a, b in pairs if ((_cy(a) - ym) > 0) == up and abs(ym - _cy(a)) < 2.0 * il]
+                    if not near:
+                        continue
+                    _d, a, b = min(near, key=lambda q: q[0])
+                    c_ = (ym - 0.125 * (yl + yr)) / 0.75
+                    n_ = Arc(start=a, stop=b, kind="tie", above=up)
+                    n_.src_curve = (float(xs[0]), yl, float(xs[0] + 0.25 * ww), c_, float(xs[-1] - 0.25 * ww), c_, float(xs[-1]), yr)
+                    score.arcs.append(n_)
+                    a.tie_start, b.tie_stop = True, True
+                    pairs = [q for q in pairs if q[0] is not a]
+                    out.add(ma.number)
+                    if not pairs:
+                        break
+    return sorted(out)

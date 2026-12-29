@@ -74,10 +74,16 @@ def _render_pdf_page_to_image(pdf_path: str, page_index: int = 0,
         raise OmrBridgeError("PDF에 페이지가 없습니다.")
     page = pdf[page_index]
     from omr_bridge.book import page_dpi
+    from omr_bridge.book import small_staff_dpi, smooth_scaled, PDF_DPI
     dpi = page_dpi([page.get_size()], dpi)                # [v10.10] 쪽 크기가 비정상으로 큰 PDF
+    dpi = small_staff_dpi(pdf, dpi)                       # [v10.70] 해상도가 낮은 스캔
     scale = dpi / 72.0
     bitmap = page.render(scale=scale)
     pil_image = bitmap.to_pil()
+    if dpi > PDF_DPI:
+        import numpy as _np
+        from PIL import Image as _Im
+        pil_image = _Im.fromarray(smooth_scaled(_np.array(pil_image.convert("L")), dpi))
 
     # [처리 속도 개선] 렌더링 직후 그대로 쓰면 페이지 여백까지 포함된
     # 큰 이미지(A4 기준 400dpi ≈ 3300x4700)를 그대로 Audiveris에 넣게

@@ -1244,6 +1244,9 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         _ts = _gs.chord_tie_strands(score, _gl, pm.staff_groups)
         if _ts:
             pm.notes.append("화음 붙임줄의 빠진 가닥을 원본에서 찾아 넣었습니다: " + ", ".join(f"{v}마디" for v in _ts))
+        _st = _gf.short_ties(score, _gl, pm.staff_groups)
+        if _st:
+            pm.notes.append("바짝 붙은 두 음 사이의 붙임줄을 원본에서 찾아 넣었습니다: " + ", ".join(f"{v}마디" for v in _st))
         _gs.arpeggios(score, _gl, [g for g in score._glyphs or [] if g["key"] == "wiggle"], pm.staff_groups)      # [v10.60] 다시 읽어 넣은 화음의 물결
         _gs.anchor_ottavas(score, pm.staff_groups)
         _gs.beam_breaks(score, _gl, pm.staff_groups)
