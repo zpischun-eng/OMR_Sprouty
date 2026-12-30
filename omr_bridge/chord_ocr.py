@@ -501,7 +501,7 @@ def find_codas(gray, staff_groups):
         n, lab, st, _c = cv2.connectedComponentsWithStats((gray[y0:y1] < 140).astype(np.uint8), connectivity=8)
         for j in range(1, n):
             x, y, w, h, ar = (int(v) for v in st[j])
-            if not (2.2 * il <= h <= 4.8 * il and 1.2 * il <= w <= 9 * il) or ar > 0.6 * w * h:
+            if not (1.4 * il <= h <= 4.8 * il and 1.2 * il <= w <= 9 * il) or ar > 0.6 * w * h:
                 continue
             m = lab[y:y + h, x:x + w] == j
             parts = [(0, w)]

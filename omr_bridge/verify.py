@@ -680,6 +680,12 @@ def _text_bands(ink, staves, il):
                 for j in ds:
                     band[max(0, st[j][1] - pad):st[j][1] + st[j][3] + pad, max(0, st[j][0] - pad):st[j][0] + st[j][2] + pad] = True
                 continue
+        # [v10.80] 줄 끝에 홀로 선 가사 한두 자('너', '오늘'): 같은 쪽의 다른 가사 줄 둘 이상과 높이가 꼭 같고, 속이 빈(획으로 된) 글자만 한 조각일 때만
+        if len(r) < 5 and len(lyr) >= 2 and under(r) is not None and sorted(abs(under(r) - v) for v in lyr)[1] < 0.3 \
+                and max(c[5] for c in r) < 0.5 and max(c[4] - c[3] for c in r) < 2.7 * il and max(c[4] - c[3] for c in r) > 1.2 * il:
+            for c in r:
+                band[max(0, c[3] - pad):c[4] + pad, max(0, c[1] - pad):c[2] + pad] = True
+            continue
         if len(r) < 5 or x1 - x0 < 6 * il or fills[len(fills) // 2] >= 0.6:
             continue
         # 줄을 이루는 글자들의 x 범위만(띄엄띄엄 있는 코드 이름 사이의 음표까지 덮지 않게): 글자 주변만

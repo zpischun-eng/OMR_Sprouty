@@ -121,7 +121,7 @@ def shared_flags(score, gray, glyphs, staff_groups):
 def missing_rests(score, glyphs, staff_groups):
     """찍혀 있는 쉼표를 넣는다. 그 자리에 머리 글자가 없는 음표가 있으면 쉼표를 음표로 읽은 것이다(눈을 보고 말해요 36마디). 반환: 마디들."""
     from score.model import Element
-    rs = [g for g in glyphs or () if g["key"].startswith("rest") and g["key"][4:].isdigit()]
+    rs = [g for g in glyphs or () if g["key"].startswith("rest") and g["key"][4:].isdigit() and g.get("size", 1) >= 0.65]
     heads = [((g["x0"] + g["x1"]) / 2.0, (g["y0"] + g["y1"]) / 2.0) for g in glyphs or () if g["key"] in ("head", "half", "whole")]
     if not heads:
         return []
@@ -147,7 +147,9 @@ def missing_rests(score, glyphs, staff_groups):
             m.elements[:] = [e for e in m.elements if e not in bad]
         best = None
         for base in ((2, 1) if b == 1 else (b,)):
-            for v in [bad[0].voice_no] if bad else sorted({q.voice_no for q in m.elements if q.staff_no == sn and not q.is_grace}):
+            # [v10.80] 있는 성부 어디에도 맞지 않으면 따로 둔 성부로: 찍혀 있는 것은 반드시 그린다(너를 보내고 16마디, 눈의꽃 14마디)
+            alone = 1 + max([q.voice_no for q in m.elements] or [0])
+            for v in [bad[0].voice_no] if bad else sorted({q.voice_no for q in m.elements if q.staff_no == sn and not q.is_grace}) + [alone]:
                 keep = list(m.elements)
                 e = Element(kind="rest", duration_base=base, dotted=dot, src_bbox=box, src_x=box[0], staff_no=sn, voice_no=v)
                 e.auto_added = True
@@ -158,12 +160,12 @@ def missing_rests(score, glyphs, staff_groups):
                 from score import editing
                 cap = editing._capacity_of(score, m)
                 s = m.quarter_sum_by_voice(cap).get((sn, v), 0.0)
-                k = (_rank(score, m), max(0.0, s - cap), abs(cap - s), v)
+                k = (_rank(score, m), v == alone, max(0.0, s - cap), abs(cap - s), v)
                 now = list(m.elements)
                 m.elements[:] = keep
                 if best is None or k < best[0]:
                     best = (k, now)
-        if best is not None and best[0][0] <= r0 + 1e-6 and (best[0][1] < 0.01 or bad):
+        if best is not None and best[0][0] <= r0 + 1e-6 and (best[0][2] < 0.01 or bad):
             m.elements[:] = best[1]
             if bad:
                 r = next(e for e in m.elements if e.kind == "rest" and e.src_bbox == box)

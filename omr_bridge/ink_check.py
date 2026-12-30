@@ -2779,6 +2779,69 @@ def _fix_durations_by_ink_core(score, gray, staff_groups, blobs=None):
     return [f"원본 잉크로 확인해 길이를 바로잡았습니다: {', '.join(fixed)}"] if fixed else []
 
 
+def _bent_lines(ink, ys, il):
+    """오선 자리 바로 바깥에 가로로 길게 남는 잉크가 있는가(오선이 두껍거나 휘었다)."""
+    hw = max(1, int(round(il * 0.12)))
+    n = 0
+    for ly in ys:
+        r = int(round(ly))
+        for q in (r - hw - 1, r + hw + 1):
+            n += 0 <= q < ink.shape[0] and ink[q].mean() > 0.35
+    return n >= 2
+
+
+def _ts_in(ink, ys, il, mid, min_score, by_col):
+    """오선을 지운 띠에서 박자표를 붓과 맞춘다. 반환 (키, 닮음, x0, x1) 또는 None."""
+    from omr_bridge import brush
+    ink = ink.copy()
+    hw = max(1, int(round(il * 0.12)))
+    for ly in ys:                                          # 오선 지우기 + 세로로 잇기(붓과 같은 처리)
+        r = int(round(ly))
+        if not by_col:
+            ink[max(0, r - hw):r + hw + 1, :] = 0
+            continue
+        a, b = max(0, r - int(0.45 * il)), min(ink.shape[0], r + int(0.45 * il) + 1)
+        for x in range(ink.shape[1]):
+            col = ink[a:b, x]
+            d = np.diff(np.concatenate(([0], col, [0])).astype(np.int8))
+            for s0, s1 in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)):
+                if s1 - s0 <= 0.32 * il and (s0 > 0 or a == 0) and (s1 < b - a or b == ink.shape[0]):
+                    ink[a + s0:a + s1, x] = 0
+    ink = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(3, int(il * (0.42 if by_col else 0.3))))))
+    cols = ink.any(axis=0)
+    # 오른쪽부터: 0.3칸 이상 빈 틈으로 나뉜 잉크 덩어리들
+    runs, x = [], len(cols) - 1
+    gap = max(2, int((0.5 if by_col else 0.3) * il))
+    while x >= 0:
+        if cols[x]:
+            x1 = x
+            miss = 0
+            while x >= 0 and miss < gap:
+                miss = 0 if cols[x] else miss + 1
+                x -= 1
+            runs.append((x + miss + 1, x1 + 1))
+        else:
+            x -= 1
+    best = None
+    for x0, x1 in runs[:3]:                                # 음표에 가까운 것부터 세 덩어리까지
+        if mid and x1 - x0 < 0.5 * il:
+            continue                                       # 마디선·겹세로줄(가는 세로 막대)
+        sub = ink[:, x0:x1] > 0
+        yy, xx = np.nonzero(sub)
+        if len(xx) < 10:
+            continue
+        crop = sub[yy.min():yy.max() + 1, xx.min():xx.max() + 1]
+        sc = brush.match_timesigs(crop, il)
+        if not sc:
+            continue
+        k, v = max(sc.items(), key=lambda kv: kv[1])
+        if v >= min_score and (best is None or v > best[1]):
+            best = (k, v, x0 + xx.min(), x0 + xx.max())
+        if best:
+            break
+    return best
+
+
 def detect_time_signature(score, gray, staff_groups, line=None, staff_no=1, min_score=0.78, _sc=None, xrange=None):
     """[v3.80] Audiveris가 박자표를 읽지 못했을 때 원본 그림에서 직접 찾는다(붓의 박자표 비교와 같은 방법).
     첫 줄 첫 보표에서 첫 음표 바로 왼쪽의 잉크 덩어리를 오선을 지우고 박자표 모양(C·₵·숫자 12가지)과 비교한다.
@@ -2813,44 +2876,13 @@ def detect_time_signature(score, gray, staff_groups, line=None, staff_no=1, min_
     if xb - xa < (1.0 if xrange is not None else 2.0) * il:
         return None
     ink = (gray[ya:yb, xa:xb] < 140).astype(np.uint8)
-    hw = max(1, int(round(il * 0.12)))
-    for ly in ys:                                          # 오선 지우기 + 세로로 잇기(붓과 같은 처리)
-        r = int(round(ly - ya))
-        ink[max(0, r - hw):r + hw + 1, :] = 0
-    ink = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(3, int(il * 0.3)))))
-    cols = ink.any(axis=0)
-    # 오른쪽부터: 0.3칸 이상 빈 틈으로 나뉜 잉크 덩어리들
-    runs, x = [], len(cols) - 1
-    gap = max(2, int(0.3 * il))
-    while x >= 0:
-        if cols[x]:
-            x1 = x
-            miss = 0
-            while x >= 0 and miss < gap:
-                miss = 0 if cols[x] else miss + 1
-                x -= 1
-            runs.append((x + miss + 1, x1 + 1))
-        else:
-            x -= 1
-    best = None
-    for x0, x1 in runs[:3]:                                # 음표에 가까운 것부터 세 덩어리까지
-        if xrange is not None and x1 - x0 < 0.5 * il:
-            continue                                       # 마디선·겹세로줄(가는 세로 막대)
-        sub = ink[:, x0:x1] > 0
-        yy, xx = np.nonzero(sub)
-        if len(xx) < 10:
-            continue
-        crop = sub[yy.min():yy.max() + 1, xx.min():xx.max() + 1]
-        sc = brush.match_timesigs(crop, il)
-        if not sc:
-            continue
-        k, v = max(sc.items(), key=lambda kv: kv[1])
-        if v >= min_score and (best is None or v > best[1]):
-            best = (k, v, xa + x0 + xx.min(), xa + x0 + xx.max())
-        if best:
-            break
+    best = _ts_in(ink, [ly - ya for ly in ys], il, xrange is not None, min_score, False)
+    if best is None and _bent_lines(ink, [ly - ya for ly in ys], il):
+        # [v10.80] 저해상도 스캔은 오선이 두껍고 조금씩 휘어 덜 지워진다(사랑의 서약의 C): 열마다 실제 두께대로 지우고 다시
+        best = _ts_in(ink, [ly - ya for ly in ys], il, xrange is not None, min_score, True)
     if best is None:
         return None
+    best = (best[0], best[1], best[2] + xa, best[3] + xa)
     k = best[0]
     if _sc is not None:
         _sc.append(best[1])
