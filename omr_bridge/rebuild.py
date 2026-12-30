@@ -506,6 +506,27 @@ def _mark_triplets(ch, glyphs, ys, il, lim, rests=()):
     return True
 
 
+def _mark_implicit(score, m, ch):
+    """[v10.90] 같은 길이의 짧은 음 3·6·9·12개를 묶은 빔을 셋잇단(숫자 없음)으로 표시한다. 하나라도 표시했으면 True."""
+    b, t = score.beats, score.beat_type
+    for q in sorted(score.measures, key=lambda q: q.number):
+        if q.number <= m.number and getattr(q, "time_sig_change", None):
+            b, t = q.time_sig_change[:2]
+    if t in (8, 16) and b % 3 == 0:
+        return False
+    by, n = {}, 0
+    for c in ch:
+        if c["beam"] is not None:
+            by.setdefault(c["beam"], []).append(c)
+    for g, cs in by.items():
+        cs.sort(key=lambda c: c["stem"][0])
+        if len(cs) in (3, 6, 9, 12) and not any(c.get("tup") or c["dotted"] for c in cs) and len({c["base"] for c in cs}) == 1 and cs[0]["base"] in (8, 16):
+            for i, c in enumerate(cs):
+                c["tup"] = (None, g, i // 3)
+            n += 1
+    return n > 0
+
+
 def _joins(gray, x, y0, y1):
     """[v10.42] 세로칸 x에 [y0, y1) 획이 이어져 있나. 가파른 빔은 기둥까지 오면서 위아래로 비켜 가므로(너를위해 49마디) 같은 줄이 아니라
     겹치는 토막의 굵기를 본다 — 오선(가늘다)은 이어진 것으로 치지 않는다."""
@@ -678,6 +699,16 @@ def rebuild(score, gray, staff_groups, m, sn):
             for r in rests if gl else ():                    # 고른 풀이의 셋잇단 쉼표만
                 r.in_triplet = any(r is q for q in best_rt)
             break
+    if best is None:                                     # [v10.90] 숫자 없이 이어지는 셋잇단(Erstarrung): 셋씩 묶인 빔을 셋잇단으로 보면 꼭 맞는가
+        for ch in got[0]:
+            if _mark_implicit(score, m, ch):
+                v = _voices(ch, rests, cap, il)
+                if v and (best is None or (v[0], len(ch)) > best_k):
+                    best, best_k = v, (v[0], len(ch))
+                else:
+                    for c in ch:
+                        if c.get("tup") and c["tup"][0] is None:
+                            c.pop("tup")
     if best is None and m.target_capacity is not None:   # [v10.10] 음이 빠진 채 셈한 마디 길이를 이 마디의 박자로 삼은 것 — 악보의 박자로도 본다
         ts = (score.beats, score.beat_type)
         for q in sorted(score.measures, key=lambda q: q.number):
@@ -767,7 +798,8 @@ def rebuild(score, gray, staff_groups, m, sn):
                     mates = [q for q in chs if q.get("tup") == c["tup"]]
                     if c is mates[0]:
                         hx3 = [sum(h[0] for h in q["heads"]) / len(q["heads"]) for q in mates]
-                        e.tup_src = (float(c["tup"][0] - sum(hx3) / len(hx3)), float(c["tup"][1] - hy))
+                        e.tup_hide = c["tup"][0] is None
+                        e.tup_src = None if e.tup_hide else (float(c["tup"][0] - sum(hx3) / len(hx3)), float(c["tup"][1] - hy))
                     else:
                         e.tup_src = None
                 e.beam_group = bmap[c["beam"]] if c["beam"] is not None else -1

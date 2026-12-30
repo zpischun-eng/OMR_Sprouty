@@ -23,7 +23,7 @@ import xml.etree.ElementTree as ET
 from fractions import Fraction
 from xml.dom import minidom
 
-from .model import tuplet_groups, dot_factor
+from .model import tuplet_groups, dot_factor, voice_key
 
 # 4분음표 = DIVISIONS. 8·3·5·7의 공배수(점 32분, 3·5·7잇단 모두 정수).
 DIVISIONS = 1680
@@ -164,7 +164,7 @@ def measure_anchors(elements, cap):
     시작 위치를 정하는 데 쓴다."""
     by_staff = {}
     for e in elements:
-        by_staff.setdefault(e.staff_no, {}).setdefault(e.voice_no, []).append(e)
+        by_staff.setdefault(voice_key(e)[0], {}).setdefault(voice_key(e)[1], []).append(e)
     out = []
     for sn, vs in by_staff.items():
         vv = {v: _slots(es) for v, es in vs.items()}
@@ -190,7 +190,7 @@ def element_onsets(measure, cap):
     anchors = measure_anchors(measure.elements, cap)
     by_staff = {}
     for e in measure.elements:
-        by_staff.setdefault(e.staff_no, {}).setdefault(e.voice_no, []).append(e)
+        by_staff.setdefault(voice_key(e)[0], {}).setdefault(voice_key(e)[1], []).append(e)
     out = {}
     for sn, vs in by_staff.items():
         vv = {v: _slots(es) for v, es in vs.items()}
@@ -390,12 +390,17 @@ def score_to_element(score, title="악보 인식 결과"):
 
             # ---- 이 마디에서 이 파트의 보표별 요소
             per_staff = {k: [] for k in range(1, n_staves[p] + 1)}
+            by_home, real_staff = {k: [] for k in per_staff}, {}
             line_staff_clef = {}
             for e in measure.elements:
                 pk = mapping.get((measure.system, getattr(e, "staff_no", 1)))
                 if pk is None or pk[0] != p:
                     continue
                 per_staff[pk[1]].append(e)
+                # [v10.90] 두 보표에 걸친 빔의 음은 제 성부(home)의 보표 차례에 쓰되 <staff>는 찍힌 보표로 적는다
+                hk = mapping.get((measure.system, voice_key(e)[0]))
+                real_staff[id(e)] = pk[1]
+                by_home[hk[1] if hk and hk[0] == p else pk[1]].append(e)
             for (ln, sn), (pp, k) in mapping.items():
                 if ln == measure.system and pp == p:
                     cl = (getattr(score, "staff_clefs", None) or {}).get(ln) or []
@@ -467,13 +472,13 @@ def score_to_element(score, title="악보 인식 결과"):
             beam_pos = _beam_positions(measure.elements)
             tup_mark = {}
             for g_els, _c in tuplet_groups(measure.elements):
-                tup_mark.setdefault(id(g_els[0]), []).append("start")
+                tup_mark.setdefault(id(g_els[0]), []).append("start-hidden" if getattr(g_els[0], "tup_hide", False) else "start")
                 tup_mark.setdefault(id(g_els[-1]), []).append("stop")
             pos = 0
             vnum = 0
             ext_anchors = measure_anchors(measure.elements, cap)
             for k in range(1, n_staves[p] + 1):
-                els = per_staff[k]
+                els = by_home[k]
                 if not els:
                     vnum += 1
                     if pos:
@@ -484,7 +489,7 @@ def score_to_element(score, title="악보 인식 결과"):
                     continue
                 voices = {}
                 for e in els:
-                    voices.setdefault(getattr(e, "voice_no", 1), []).append(e)
+                    voices.setdefault(voice_key(e)[1], []).append(e)
                 voices = {v: _slots(es) for v, es in voices.items()}
                 order = _place_voices(voices, cap, ext_anchors)
                 lanes = _lanes(voices, order)
@@ -502,9 +507,11 @@ def score_to_element(score, title="악보 인식 결과"):
                             if n_staves[p] > 1:
                                 _sub(fw, "staff", k)
                             pos = s["on"]
-                        _emit_slot(m, s, vnum, k, n_staves[p], cap, marks, hp_start, hp_stop,
+                        rep_ = s["els"][0]
+                        knee_ = getattr(rep_, "stem_dir_img", None) if getattr(rep_, "knee", False) else None
+                        _emit_slot(m, s, vnum, real_staff.get(id(rep_), k), n_staves[p], cap, marks, hp_start, hp_stop,
                                    beam_pos, tup_mark, cur_clef, s is lane[0] and
-                                   _is_first_slot(s["els"][0], els), stem)
+                                   _is_first_slot(rep_, els), knee_ or stem)
                         pos += s["dur"]
             if p == parts[0]:
                 _nav_directions(m, measure, at_start=False)    # [v2.80] D.C.·D.S.·Fine·To Coda(마디 끝)
@@ -782,7 +789,10 @@ def _emit_slot(m, s, vnum, staff, n_staves, cap, marks, hp_start, hp_stop, beam_
                     elif a["kind"] in _orn:
                         _sub(oe, _orn[a["kind"]], placement="above" if a["above"] else "below")
             for tt in (tmark or ()):
-                _sub(nots, "tuplet", type=tt, bracket="yes")
+                if tt == "start-hidden":                     # [v10.90] 숫자를 생략한 셋잇단: 다른 프로그램에서도 숫자가 보이지 않게
+                    _sub(nots, "tuplet", **{"type": "start", "bracket": "no", "show-number": "none"})
+                else:
+                    _sub(nots, "tuplet", type=tt, bracket="yes")
             for _t, typ in tie_mk:
                 _sub(nots, "tied", type=typ)
             for typ, no in slur_mk:

@@ -17,6 +17,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import zipfile
@@ -122,6 +123,29 @@ def _book_dpi(pdf_path) -> int:
         return _DPI_SEEN[k]
     except pdfium.PdfiumError:                        # 열 수 없는 파일은 n_pdf_pages가 알맞은 말로 알린다
         return PDF_DPI
+
+
+def fill_empty_runs(omr, n: int) -> int:
+    """[v10.90] .omr의 n번째 장에서 줄(runs)이 하나도 없는 run-table을 빈 줄로 채운다. 고친 개수."""
+    omr = Path(omr)
+    tmp = omr.with_suffix(".fix")
+    done = [0]
+
+    def fill(m):
+        size = {k: int(v) for k, v in re.findall(r'(width|height)="(\d+)"', m[1])}
+        done[0] += 1
+        return m[1] + ">" + "<runs></runs>" * size["width" if "VERTICAL" in m[1] else "height"] + "</run-table>"
+    with zipfile.ZipFile(omr) as zi, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zo:
+        for i in zi.infolist():
+            d = zi.read(i)
+            if i.filename.endswith(f"sheet#{n}/sheet#{n}.xml"):
+                d = re.sub(r"(<run-table[^>]*?)\s*(?:/>|>\s*</run-table>)", fill, d.decode("utf-8")).encode("utf-8")
+            zo.writestr(i, d)
+    if done[0]:
+        os.replace(tmp, omr)
+    else:
+        tmp.unlink()
+    return done[0]
 
 
 class BookJob:
@@ -306,6 +330,7 @@ class BookJob:
             _sle(log, f"p{n}")                               # [v6.82] 단계 시간 초과 등 기록
         except Exception:
             pass
+        self._retry_known_failures(n, src, log, env, timeout_sec)      # [v10.90]
         # [v4.54] 빔 두께를 Audiveris가 못 쟀으면(16분 겹빔이 이음줄·8분 빔으로 읽힘) 우리가 재서 이 장만 다시
         from omr_bridge.audiveris_runner import beam_retry_option, _gray_of
         if (self.dir / "book.mxl").exists() and self._sheet_in_omr(n):
@@ -345,6 +370,32 @@ class BookJob:
         if n not in meta["done"]:
             meta["done"].append(n)
         self._save_meta(meta)
+
+    def _retry_known_failures(self, n, src, log, env, timeout_sec):
+        """[v10.90] 원인을 아는 Audiveris 실패는 그 원인만 풀고 한 번 더 한다.
+        1) 기둥을 정렬하다 "Comparison method violates its general contract": 자바의 예전 정렬 방식으로 다시
+        2) "this.sequences is null": 글자 모양 하나가 속이 빈 채 저장돼 제 파일을 다시 못 읽는다 → 빈 줄을 채워 넣고 내보내기만 다시"""
+        if (self.dir / "book.mxl").exists() or list(self.dir.glob("book.mvt*.mxl")):
+            return
+        from omr_bridge.audiveris_runner import find_audiveris_bin, outside_python
+        from omr_bridge import ocr_data
+        text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
+        env = dict(env)
+        if "Comparison method violates" in text:
+            env["JAVA_TOOL_OPTIONS"] = (env.get("JAVA_TOOL_OPTIONS") or "") + " -Djava.util.Arrays.useLegacyMergeSort=true"
+            extra = ["-force", "-step", "PAGE"] if n > 1 else []
+            why = "legacy sort"
+        elif "this.sequences" in text and self._sheet_in_omr(n) and fill_empty_runs(self.omr, n):
+            src, extra, why = str(self.omr), [], "empty run-table"
+        else:
+            return
+        cmd = [find_audiveris_bin(), "-batch"] + ocr_data.apply(env, []) + extra + \
+            ["-sheets", str(n), "-save", "-export", "-output", str(self.dir), "--", src]
+        with open(log, "a", encoding="utf-8") as lf:
+            lf.write(f"\n[sprouty] retry: {why}\n")
+            lf.flush()
+            with outside_python():
+                subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
 
     def _sheet_in_omr(self, n: int) -> bool:
         if not self.omr.exists():
@@ -519,7 +570,8 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
         for e in m.elements:
             _shift_el(e, dy)
             if getattr(e, "half_arcs", None):                # [v10.02]
-                e.half_arcs = [dict(h, curve=tuple(v + dy if i % 2 else v for i, v in enumerate(h["curve"]))) for h in e.half_arcs]
+                e.half_arcs = [dict(h, curve=tuple(v + dy if i % 2 else v for i, v in enumerate(h["curve"])),
+                                    poly=[(px, py + dy) for px, py in h["poly"]] if h.get("poly") else None) for h in e.half_arcs]
         if getattr(m, "unexplained_heads", None) is None:
             m.unexplained_heads = {}
     for hp in getattr(sc, "hairpins", []):
@@ -540,8 +592,9 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
         if getattr(m_, "nav", None):
             m_.nav = [dict(nv, y=nv["y"] + dy) if nv.get("y") is not None else nv for nv in m_.nav]
     for a in getattr(sc, "arcs", []):                    # [v2.30] 원본 곡선
-        if getattr(a, "src_poly", None):
-            a.src_poly = [(px, py + dy) for px, py in a.src_poly]
+        for k in ("src_poly", "src_poly_a", "src_poly_b"):   # [v10.90] 줄을 넘는 반쪽도
+            if getattr(a, k, None):
+                setattr(a, k, [(px, py + dy) for px, py in getattr(a, k)])
         for k in ("src_curve", "src_curve_a", "src_curve_b"):
             cv = getattr(a, k, None)
             if cv:

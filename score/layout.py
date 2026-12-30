@@ -733,7 +733,7 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
     for g_ in layout.glyphs:                                 # [v10.02] 한쪽 끝에만 음이 있는 반쪽 이음줄(도돌이·볼타 앞뒤, 줄 끝)
         for h_ in getattr(g_.element, "half_arcs", None) or []:
             if _pristine(g_.element):
-                layout.arcs.append(_arc_from_curve(h_["curve"], sx, sy, "slur"))
+                layout.arcs.append(_arc_from_curve(h_["curve"], sx, sy, "slur", h_.get("poly")))
     for arc in getattr(score, "arcs", []):
         g1 = gmap.get(id(arc.start))
         g2 = gmap.get(id(arc.stop))
@@ -750,15 +750,15 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
             s2 = _find_sys_for_arc(g2.measure.system, getattr(arc.stop, "staff_no", 1))
             if s1 is None or s2 is None:
                 continue
-            for gg, sysx, x_a, x_b, cv in (
-                    (g1, s1, g1.x, s1.x_right - ss * 0.4, getattr(arc, "src_curve_a", None)),
-                    (g2, s2, max(s2.x_left + ss * 1.0, g2.x - ss * 3.0), g2.x, getattr(arc, "src_curve_b", None))):
+            for gg, sysx, x_a, x_b, cv, po in (
+                    (g1, s1, g1.x, s1.x_right - ss * 0.4, getattr(arc, "src_curve_a", None), getattr(arc, "src_poly_a", None)),
+                    (g2, s2, max(s2.x_left + ss * 1.0, g2.x - ss * 3.0), g2.x, getattr(arc, "src_curve_b", None), getattr(arc, "src_poly_b", None))):
                 if gg is g1 and getattr(arc, "no_half_a", False):
                     continue            # [v9.10] 원본에 앞 줄 끝 반쪽이 없다
                 if gg is g2 and getattr(arc, "no_half_b", False):
                     continue            # [v9.00] 원본에 다음 줄 머리 반쪽이 없다(줄 끝에서 끝나는 이음줄) — 그리지 않는다
                 if cv is not None and _pristine(gg.element):
-                    layout.arcs.append(_arc_from_curve(cv, sx, sy, arc.kind))   # [v2.30] 원본 반쪽 곡선
+                    layout.arcs.append(_arc_from_curve(cv, sx, sy, arc.kind, po))   # [v2.30] 원본 반쪽 곡선
                     continue
                 up = gg.y > sysx.staff_top + 2 * sysx.staff_space
                 above = not up
@@ -1187,13 +1187,6 @@ def _pristine(e) -> bool:
     return o is not None and o == (e.step, e.octave, e.duration_base, e.src_x)
 
 
-def _arc_from_curve(cv, sx, sy, kind):
-    x1, y1, c1x, c1y, c2x, c2y, x2, y2 = cv
-    mid = 0.125 * (y1 + y2) + 0.375 * (c1y + c2y)
-    return ArcShape(x1=x1 * sx, y1=y1 * sy, x2=x2 * sx, y2=y2 * sy, above=mid < (y1 + y2) / 2.0, kind=kind,
-                    c1x=c1x * sx, c1y=c1y * sy, c2x=c2x * sx, c2y=c2y * sy)
-
-
 def _poly_is_arc(pts, arc):
     """[v4.81] 원본에서 따낸 점 목록이 이음줄다운 '한쪽으로만 휜 활'인가. 붙임줄을 손으로 넣을 때 원본 잉크를
     따라가는데, 작은 음표의 꼬리가 붙임줄과 겹쳐 있으면 꼬리+붙임줄이 이어진 S자 선이 나온다(뭉게구름 2·4마디).
@@ -1278,9 +1271,12 @@ def _pristine(e) -> bool:
     return o is not None and o == (e.step, e.octave, e.duration_base, e.src_x)
 
 
-def _arc_from_curve(cv, sx, sy, kind):
+def _arc_from_curve(cv, sx, sy, kind, poly=None):
     x1, y1, c1x, c1y, c2x, c2y, x2, y2 = cv
     mid = 0.125 * (y1 + y2) + 0.375 * (c1y + c2y)
+    if poly:                                                 # [v10.90] 원본을 따라간 점이 있으면 그대로
+        pts = [(x * sx, y * sy) for x, y in poly]
+        return ArcShape(x1=pts[0][0], y1=pts[0][1], x2=pts[-1][0], y2=pts[-1][1], above=mid < (y1 + y2) / 2.0, kind=kind, poly=pts)
     return ArcShape(x1=x1 * sx, y1=y1 * sy, x2=x2 * sx, y2=y2 * sy, above=mid < (y1 + y2) / 2.0, kind=kind,
                     c1x=c1x * sx, c1y=c1y * sy, c2x=c2x * sx, c2y=c2y * sy)
 

@@ -13,7 +13,7 @@
 #   - set_beam_group_duration           : ★ 빔 그룹을 한 박자로 일괄 지정(가장 잦은 교정)
 # ---------------------------------------------------------------------------
 import dataclasses
-from .model import Element, Measure, Score, Arc, Hairpin, raw_quarter
+from .model import Element, Measure, Score, Arc, Hairpin, raw_quarter, voice_key
 
 STEPS = ["C", "D", "E", "F", "G", "A", "B"]
 DURATION_CHOICES = [1, 2, 4, 8, 16, 32]     # 온/2/4/8/16/32분
@@ -141,8 +141,20 @@ def _real_voice_pool(measure: Measure, by_voice: dict, capacity: float = None) -
     gap = {}
     for e in measure.elements:
         if not e.is_grace:
-            gap.setdefault((e.staff_no, e.voice_no), []).append(bool(getattr(e, "gap_voice", False)))
+            gap.setdefault(voice_key(e), []).append(bool(getattr(e, "gap_voice", False)))
     ok = set(ok) | {k for k, v in gap.items() if v and all(v)}
+    # [v10.90] 다른 손의 음이 건너와 있는 보표: 그동안의 쉼표를 적지 않는다(An die Tauben 30마디 왼손 4분음표 둘). 남은 음마다 같은 자리에
+    # 꽉 찬 성부의 음이 있고, 읽지 못한 머리가 없으면 생략된 쉼표로 본다
+    guest = {e.staff_no for e in measure.elements if getattr(e, "home", None) and e.home[0] != e.staff_no}
+    ink = getattr(measure, "unexplained_heads", None) or {}
+    for sn in guest:
+        own = [e for e in measure.elements if voice_key(e)[0] == sn and not e.is_grace]
+        if not own or ink.get(sn) or any(k[0] == sn and v > capacity - 0.01 for k, v in pool.items()):
+            continue
+        xs = [e.src_x for e in measure.elements if voice_key(e) in full and not e.is_grace]
+        w = max((e.src_bbox[2] for e in own if e.src_bbox), default=20) or 20
+        if all(any(abs(x - e.src_x) < 1.1 * w for x in xs) for e in own) and sum(pool.get(k, 0) for k in {voice_key(e) for e in own}) < capacity:
+            ok |= {voice_key(e) for e in own}
     return {k: (capacity if (v < capacity - 0.01 and k in ok) else v) for k, v in pool.items()}
 
 
@@ -151,7 +163,8 @@ def _omitted_rest_voices(measure, pool, by_voice, capacity, full_keys):
     cap = int(round(capacity * DIVISIONS))
     by_staff = {}
     for e in measure.elements:
-        by_staff.setdefault(e.staff_no, {}).setdefault(e.voice_no, []).append(e)
+        k_ = voice_key(e)
+        by_staff.setdefault(k_[0], {}).setdefault(k_[1], []).append(e)
     placed = {}                                    # (staff, voice) → 슬롯(시작 위치 포함)
     for sn, voices in by_staff.items():
         vs = {v: _slots(es) for v, es in voices.items()}
@@ -163,7 +176,7 @@ def _omitted_rest_voices(measure, pool, by_voice, capacity, full_keys):
     # 성부 1·2·3에 하나씩 흩어져 버려졌는데, 남은 2박짜리 성부를 '생략 쉼표'로 봐주던 문제)
     xs_of = {}
     for e in measure.elements:
-        xs_of.setdefault((e.staff_no, e.voice_no), []).append(e.src_x)
+        xs_of.setdefault(voice_key(e), []).append(e.src_x)
     merged_keys, dropped_staffs = set(), set()
     for kb in by_voice:
         if kb in pool:
@@ -176,6 +189,7 @@ def _omitted_rest_voices(measure, pool, by_voice, capacity, full_keys):
             merged_keys.add(kb)
         else:
             dropped_staffs.add(kb[0])
+    crossed = any(getattr(e, "knee", False) for e in measure.elements)
     anchor_keys = set(full_keys) | merged_keys
     anchors = [s for k in anchor_keys for s in placed.get(k, []) if not s["grace"]]
     ok = set()
@@ -222,6 +236,8 @@ def _omitted_rest_voices(measure, pool, by_voice, capacity, full_keys):
                 if a["on"] - pos > 1 and any(abs(r["on"] - pos) <= 1 and abs(r["on"] + r["dur"] - a["on"]) <= 1
                                              for q in full_keys if q[0] == k[0] for r in placed.get(q, []) if r["els"][0].kind == "rest"):
                     pos = a["on"]                       # [v9.73] 두 성부가 쉼표 하나를 함께 쓴다(사냥꾼의 합창 18마디)
+                if a["on"] - pos > 1 and crossed:
+                    pos = a["on"]                       # [v10.90] 다른 손의 음이 이 보표로 건너와 채운 동안의 쉼표는 적지 않는다(An die Tauben 30마디)
                 if abs(a["on"] - pos) > 1:
                     bad = True
                     break
@@ -260,7 +276,7 @@ def _real_voice_pool_core(measure: Measure, by_voice: dict, capacity: float = No
     """
     counts = {}
     for e in measure.elements:
-        key = (e.staff_no, e.voice_no)
+        key = voice_key(e)
         counts[key] = counts.get(key, 0) + 1
     # [성부 쪼개짐 보정 — 잇단음표 시험에서 발견] Audiveris가 한 줄 선율을 성부 둘
     # 이상으로 나누는 경우(예: 6잇단은 성부1, 뒤의 4분·2분은 성부2)에는 성부마다
@@ -278,7 +294,7 @@ def _real_voice_pool_core(measure: Measure, by_voice: dict, capacity: float = No
         # 다른 번호로 이은 경우 — "기도의 능력" 2마디 성부 1 + 성부 3).
         xs = {}
         for e in measure.elements:
-            xs.setdefault((e.staff_no, e.voice_no), []).append(e.src_x)
+            xs.setdefault(voice_key(e), []).append(e.src_x)
         for sn, items in by_staff.items():
             if any(abs(v - capacity) < 0.01 for _, v in items) or _ink.get(sn):
                 continue                       # (숨은 음 증거가 있는 보표는 이어 붙이지 않는다)
@@ -453,7 +469,7 @@ def _same_stem_lone_conflict(measure, cap_q) -> bool:
     by_key = {}
     for e in measure.elements:
         if not e.is_grace:
-            by_key.setdefault((e.staff_no, e.voice_no), []).append(e)
+            by_key.setdefault(voice_key(e), []).append(e)
     lone = [(k, es[0]) for k, es in by_key.items() if len(es) == 1 and es[0].kind == "note"
             and getattr(es[0], "stem_dir_img", None)]
     if not lone:

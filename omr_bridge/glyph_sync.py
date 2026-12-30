@@ -762,6 +762,20 @@ def volta_rows(score, gray, staff_groups):
             m.ending_ys = sorted(list(ys_) + add)
 
 
+def drop_inner_voltas(score, staff_groups):
+    """[v10.90] 볼타 꺾쇠는 줄의 맨 위 보표 위에 찍힌다. 맨 위 보표보다 아래(두 보표 사이)에만 있는 것은 셈여림 쐐기의 두 줄을 잘못 읽은 것이다
+    (An die Tauben 10마디). 보표마다 되풀이해 찍은 볼타는 맨 위에도 있으므로 남는다. 반환: 마디들."""
+    out = []
+    for m in score.measures:
+        ys = getattr(m, "ending_ys", None)
+        grp = (staff_groups or {}).get(m.system) or []
+        if getattr(m, "ending", None) and ys and len(grp) > 1 and min(ys) > grp[0][4]:
+            m.ending, m.ending_ys, m.ending_src = None, None, None
+            m.ending_cont = False
+            out.append(m.number)
+    return out
+
+
 def volta_labels(score, gray):
     """[v10.50] 보표마다 되풀이된 볼타의 번호: 첫 줄의 번호와 같은 모양이 아랫줄의 같은 자리에도 찍혀 있으면 그 자리에 그린다
     (예전에는 줄이 둘 이상이면 원본 자리를 버리고 늘 선 안쪽에 '1.'로 그렸다). ending_src["rows"] = [첫 줄에서의 차이 또는 None]."""
@@ -1649,6 +1663,68 @@ def beam_breaks(score, gray, staff_groups):
                 for e in a[4]:
                     e.beam_cut = ns[0]
                 out.add(a[5].number)
+    return sorted(out)
+
+
+def split_beams(score, gray, staff_groups):
+    """[v10.90] 빔이 오선 줄 위에 놓이면 이웃한 두 묶음 사이의 오선이 빔으로 이어진 것처럼 읽혀 한 묶음이 된다(Erstarrung 58·60·68마디).
+    두 기둥 사이 세 곳 모두에 빔 굵기의 획이 하나도 없으면(오선 줄만 있으면) 거기서 묶음을 나누고 빔을 다시 잰다. 반환: 마디들."""
+    from .rebuild import measure_beams
+    H, W = gray.shape[:2]
+    by, out = {}, set()
+    for m in score.measures:
+        for e in m.elements:
+            if e.kind == "note" and not e.is_grace and e.beam_group not in (-1, None) and e.duration_base >= 8:
+                by.setdefault((m.system, e.beam_group), []).append((m, e))
+    nxt = max([e.beam_group for m in score.measures for e in m.elements if e.beam_group is not None] + [0]) + 1
+    for (sid, _g), q in by.items():
+        grp = (staff_groups or {}).get(sid) or []
+        if any(not e.src_stem or not e.src_bbox or e.staff_no > len(grp) for _m, e in q) or len({e.staff_no for _m, e in q}) > 1:
+            continue
+        il = _il(grp[q[0][1].staff_no - 1])
+        stems = {}
+        for m, e in q:
+            stems.setdefault(round(e.src_stem[0]), []).append(e)
+        cols = []
+        for x in sorted(stems):
+            es = stems[x]
+            top, bot = min(e.src_stem[1] for e in es), max(e.src_stem[2] for e in es)
+            hy = sum(_cy(e) for e in es) / len(es)
+            up = abs(hy - bot) < abs(hy - top)
+            cols.append((es[0].src_stem, top if up else bot, up, hy, es))
+        if len(cols) < 4 or len({c[2] for c in cols}) > 1:
+            continue
+        cut = []
+        for i, (a, b) in enumerate(zip(cols, cols[1:])):
+            d = b[0][0] - a[0][0]
+            if d < 0.7 * il:
+                continue
+            free = 0
+            for f in (0.3, 0.5, 0.7):
+                x = int(round(a[0][0] + f * d))
+                y = a[1] + f * (b[1] - a[1])
+                c = gray[int(max(0, y - 0.8 * il)):int(min(H, y + 0.8 * il)), min(W - 1, max(0, x))] < 140
+                r = best = 0
+                for v in c:
+                    r = r + 1 if v else 0
+                    best = max(best, r)
+                free += best < 0.25 * il
+            if free == 3:
+                cut.append(i + 1)
+        if not cut:
+            continue
+        parts = [cols[i:j] for i, j in zip([0] + cut, cut + [len(cols)])]
+        if min(len(p) for p in parts) < 2:                   # 혼자 남는 음이 생기면 빔을 잘못 본 것이다
+            continue
+        for k, p in enumerate(parts):
+            bs = measure_beams(gray, [(c[0], c[3], c[2]) for c in p], il)
+            for i, c in enumerate(p):
+                for e in c[4]:
+                    if k:
+                        e.beam_group = nxt
+                    e.src_beams = bs[i] if bs else None
+            nxt += 1
+        out.update(m.number for m, _e in q)
     return sorted(out)
 
 

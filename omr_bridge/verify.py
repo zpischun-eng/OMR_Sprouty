@@ -646,6 +646,8 @@ def _text_bands(ink, staves, il):
     band = np.zeros((h, w), bool)
     if not cand:
         return band
+    flat = [j for j in range(1, n) if st[j][2] >= 0.25 * il and st[j][3] <= 0.3 * il and st[j][2] >= 1.8 * st[j][3]
+            and not any(top - 0.6 * il <= st[j][1] + st[j][3] / 2.0 <= bot + 0.6 * il for _l, top, bot in staves)]
     cand.sort()
     rows, cur = [], [cand[0]]
     for c in cand[1:]:
@@ -698,6 +700,17 @@ def _text_bands(ink, staves, il):
         for p_, c in zip(rs, rs[1:]):
             if 0 < c[1] - p_[2] < 5 * il:
                 band[y0:y1, max(0, int(p_[2])):min(w, int(c[1]))] = True
+        # [v10.90] 음절 사이가 5칸보다 넓을 때의 붙임표와, 길게 끄는 음절의 밑줄(가사 연장선): 글자 줄의 가운데(붙임표)나
+        # 글자 밑선(연장선) 높이에 놓인 납작한 조각만. 줄의 다른 곳에 있는 기호는 그대로 견준다
+        mid = sorted((c[3] + c[4]) / 2.0 for c in r)[len(r) // 2]
+        base = sorted(c[4] for c in r)[len(r) // 2]
+        for j in flat:
+            fx, fy, fw, fh = st[j][:4]
+            fc = fy + fh / 2.0
+            dash = fw <= 1.6 * il and abs(fc - mid) <= 0.45 * il and x0 - 40 * il < fx < x1 + 40 * il
+            hold = fw > 1.2 * il and abs(fc - base) <= 0.45 * il and any(-0.3 * il < fx - c[2] < 1.2 * il for c in rs)
+            if dash or hold:
+                band[max(0, fy - 3):fy + fh + 3, max(0, fx - 3):fx + fw + 3] = True
     return band
 
 
@@ -910,6 +923,15 @@ def diff_page(pd):
     _b8 = b.astype(np.uint8)
     b_nostaff = (_b8 - cv2.morphologyEx(_b8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (_kl, 1)))) > 0
     lab_u = lab * union                                     # 실제 차이 픽셀에만 덩어리 번호
+    k4_ = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(0.6 * il) + 1,) * 2)
+    near_a, near_b = cv2.dilate(a_nostaff.astype(np.uint8), k4_) > 0, cv2.dilate(b_nostaff.astype(np.uint8), k4_) > 0
+    head_x = 1e9                                            # 오선 왼쪽 끝
+    for _l, top, _bot in pd.staves:
+        r_ = a[max(0, int(round(top)) - 2):int(round(top)) + 3].any(axis=0)
+        c_ = np.convolve(r_.astype(int), np.ones(int(5 * il), int), "valid")
+        f_ = np.nonzero(c_ >= int(5 * il))[0]
+        if len(f_):
+            head_x = min(head_x, float(f_[0]))
     miss_cnt = np.bincount(lab_u[miss_m].ravel(), minlength=n)
     extra_cnt = np.bincount(lab_u[extra].ravel(), minlength=n)
     for j in range(1, n):
@@ -922,6 +944,14 @@ def diff_page(pd):
         # 전곡 검증 덩어리의 1/3(약 6,400개)이 8분음표 꼬리 곡선 차이였다
         if mp > 0 and ep > 0 and bw2 <= 1.3 * il and bh2 <= 1.7 * il and mp + ep < 0.45 * il * il:
             continue
+        # [v10.90] 줄 머리 음자리표: 같은 음자리표를 글꼴만 다르게 그린 것(꼬리 끝·머리 끝이 0.3칸쯤 다름)은 인식 오류가 아니다.
+        # 차이가 나는 잉크가 모두 상대편 잉크 바로 옆(0.6칸)에 있을 때만 — 다른 음자리표나 빠진 음자리표는 그대로 센다
+        if mp > 0 and ep > 0 and bw2 <= 2.4 * il and bh2 <= 2.6 * il and head_x + 0.2 * il < x + bw / 2.0 < head_x + 4.0 * il \
+                and any(top - 2.2 * il <= y + bh / 2.0 <= bot + 2.2 * il for _l, top, bot in pd.staves):
+            Y_, X_ = slice(y, y + bh), slice(x, x + bw)
+            me_ = lab_u[Y_, X_] == j
+            if near_b[Y_, X_][me_ & miss_m[Y_, X_]].mean() > 0.9 and near_a[Y_, X_][me_ & extra[Y_, X_]].mean() > 0.9:
+                continue
         # [v6.50] 선 기호의 길이 차이(쐐기·이음줄 끝이 원본보다 짧게 그려짐)는 빠진 기호가 아니다:
         # 원본에만 있는 납작한 조각인데, 바로 옆(1.5칸 안) 같은 높이에 편집 악보 잉크가 이어지면 건너뛴다
         if ep == 0 and bh2 <= 1.4 * il:

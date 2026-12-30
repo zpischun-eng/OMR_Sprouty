@@ -246,7 +246,7 @@ class Measure:
         sums: dict = {}
         seen_chords = set()
         for e in self.elements:
-            key = (e.staff_no, e.voice_no)
+            key = voice_key(e)
             if e.chord_group != -1:
                 if e.chord_group in seen_chords:
                     continue
@@ -848,6 +848,11 @@ def dot_factor(e) -> float:
     return 1.75 if getattr(e, "double_dot", False) else 1.5
 
 
+def voice_key(e):
+    """박자를 셀 때의 성부 (보표, 성부). [v10.90] 두 보표에 걸친 빔의 음은 찍힌 보표와 상관없이 한 성부(home)로 센다."""
+    return getattr(e, "home", None) or (e.staff_no, e.voice_no)
+
+
 def tuplet_groups(elements):
     """[잇단음표 일반화] 한 마디의 요소들에서 잇단음표 그룹을 찾는다.
     반환: [(구성 요소 리스트, 완전한 그룹인지), ...]
@@ -858,7 +863,7 @@ def tuplet_groups(elements):
     제각각 매기는 경우가 있어(실측) 구분하지 않는다."""
     by_staff = {}
     for e in elements:
-        by_staff.setdefault(getattr(e, "staff_no", 1), []).append(e)
+        by_staff.setdefault(voice_key(e)[0] if getattr(e, "home", None) else getattr(e, "staff_no", 1), []).append(e)
     groups = []
     for els in by_staff.values():
         slots, seen = [], set()

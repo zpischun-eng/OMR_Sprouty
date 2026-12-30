@@ -2447,6 +2447,15 @@ def tidy_groups(score, gray, staff_groups):
             d = _repeat_dots_at(gray, grp[0], il, x + 0.6 * il, x + 2.6 * il)
             if d is not None:
                 m.start_repeat_dot_x = float(d)
+        # [v10.90] 줄 가운데·줄 끝 반복표의 점도 원본 자리에(악보 프로그램마다 줄과 점 사이가 0.4칸쯤 다르다)
+        b = getattr(m, "_src_bounds", None)
+        m.rep_dot_x = None
+        if m.end_barline in ("repeat_end", "repeat_start") and b and grp and gray is not None:
+            il, x = _il(grp[0]), float(b[1])
+            d = _repeat_dots_at(gray, grp[0], il, x - 2.6 * il, x - 0.6 * il) if m.end_barline == "repeat_end" \
+                else _repeat_dots_at(gray, grp[0], il, x + 0.5 * il, x + 2.6 * il)
+            if d is not None:
+                m.rep_dot_x = float(d)
 
 
 def pair_beamed_quarter(score, gray, staff_groups):

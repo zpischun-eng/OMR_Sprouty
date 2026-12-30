@@ -286,6 +286,13 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         notes.append(f"원본에 박자표가 없습니다 — 마디 길이가 대부분 {imp:g}박이라 그 길이로 검사합니다" if imp else
                      "원본에 박자표가 없습니다 — 마디마다 길이가 달라 자유 리듬(그레고리오 성가 등)으로 보고 "
                      "박자 검사를 하지 않습니다")
+    else:
+        try:                                               # [v10.90] 인쇄된 박자에 맞는 성부가 있으면 바꿔 잡은 길이를 되돌린다
+            from omr_bridge import implicit as _imp0
+            _imp0.settle_capacity(score)
+        except Exception:
+            import traceback
+            traceback.print_exc()
     # [v3.90] 박자 있는 곡 안의 낭송 줄: 한 줄이 통째로 한 마디이고 온음표(낭송음)가 있으며 길이가 박자와 다르면
     # 그 마디만 자유 리듬(시편 응송 — 후렴은 6/8, 절은 낭송. 성가 492번 8~11마디)
     if getattr(score, "time_sig_known", True):
@@ -1228,6 +1235,11 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
                 pm.notes.append(msg + ": " + ", ".join(f"{v}마디" for v in _q))
         _gs.brackets(score, _gl, pm.staff_groups)
         pm.notes += _gs.run(score, _gl, score._glyphs, pm.staff_groups, ctx.get("staff_clefs") or {})
+        if not any(g["key"].startswith("clef") for g in score._glyphs or []):             # [v10.90] 그림뿐인 악보의 작은 음자리표
+            from omr_bridge import ink_clefs as _icl
+            _ic = _icl.run(score, _gl, pm.staff_groups, pm.staff_left, ctx.get("staff_clefs") or {})
+            if _ic:
+                pm.notes.append("마디 가운데의 음자리표를 원본 모양으로 찾아 넣었습니다: " + ", ".join(f"{v}마디" for v in _ic))
         _mk = _gs.move_tail_keys(score, pm.staff_groups)
         if _mk:
             pm.notes.append("줄 끝의 예고 조표를 다음 줄부터 바뀌는 것으로 바로잡았습니다: " + ", ".join(f"{v}마디" for v in _mk))
@@ -1235,10 +1247,24 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         _gf.ghost_fermatas(score, _gl, pm.staff_groups)
         if _gs.tuplets_from_digits(score, score._glyphs or [], pm.staff_groups):
             pm.notes.append("잇단음을 원본의 숫자로 찾았습니다")
+        _gs.drop_inner_voltas(score, pm.staff_groups)                                     # [v10.90]
+        from omr_bridge import implicit as _imp                                           # [v10.90]
+        _imp.settle_capacity(score)
+        _gs.split_beams(score, _gl, pm.staff_groups)
+        from omr_bridge import cross_beam as _xb
+        _xq = _xb.run(score, _gl, pm.staff_groups)
+        if _xq:
+            pm.notes.append("두 보표에 걸친 빔을 원본대로 이었습니다: " + ", ".join(f"{v}마디" for v in _xq))
+        _it = _imp.implicit_triplets(score)
+        if _it:
+            pm.notes.append("숫자를 생략한 셋잇단음표로 읽었습니다: " + ", ".join(f"{v}마디" for v in _it))
         if _gs.bar_rests(score, _gl, pm.staff_groups, pm.barlines):
             pm.notes.append("여러 마디 쉼표를 원본에서 찾아 넣었습니다")
         if _gs.ottava_lines(score, _gl, pm.staff_groups):
             pm.notes.append("옥타브 표시(8va)를 원본에서 찾아 넣었습니다")
+        from omr_bridge import arc_follow as _af                                          # [v10.90]
+        _af.run(score, _gl, pm.staff_groups)
+        _af.drop_accents_on_arcs(score, _gl, pm.staff_groups)
         seal_recognized(score)
         pm.notes += _sc.run(pm, doc.stacked_bgr, _gl)
         _ts = _gs.chord_tie_strands(score, _gl, pm.staff_groups)
@@ -1249,8 +1275,13 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             pm.notes.append("바짝 붙은 두 음 사이의 붙임줄을 원본에서 찾아 넣었습니다: " + ", ".join(f"{v}마디" for v in _st))
         _gs.arpeggios(score, _gl, [g for g in score._glyphs or [] if g["key"] == "wiggle"], pm.staff_groups)      # [v10.60] 다시 읽어 넣은 화음의 물결
         _gs.anchor_ottavas(score, pm.staff_groups)
+        _gs.split_beams(score, _gl, pm.staff_groups)
+        _xb.run(score, _gl, pm.staff_groups)
         _gs.beam_breaks(score, _gl, pm.staff_groups)
+        _af.run(score, _gl, pm.staff_groups)
+        _af.drop_accents_on_arcs(score, _gl, pm.staff_groups)
         _gs.volta_labels(score, _gl)
+        _imp.implicit_triplets(score)
         if getattr(score, "_glyphs", None):
             _gs.column_dots(score, _gl, score._glyphs, pm.staff_groups)
             _gs.tuplets_from_digits(score, score._glyphs, pm.staff_groups)

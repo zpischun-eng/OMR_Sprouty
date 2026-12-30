@@ -248,7 +248,8 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
         tint = TINT.get(mb.status)
         if tint and not one_line:
             x0, y0, x1, y1 = mb.bbox
-            d.rectangle([X(x0), Y(y0), X(x1), Y(y1)], fill=tint)
+            if x1 > x0 and y1 > y0:                       # [v10.90] 폭이 0이거나 뒤집힌 마디 하나 때문에 곡 전체가 멈추지 않게
+                d.rectangle([X(x0), Y(y0), X(x1), Y(y1)], fill=tint)
 
     # 시스템(오선 + 음자리표 + 조표 + 박자표)
     for sysL in layout.systems:
@@ -402,13 +403,15 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
                 _thin(bx - ss * 0.35, y0, y1)
                 _thin(bx, y0, y1)
             elif kind == "repeat_end":              # 점2 + 얇은 + 굵은
-                _dots(bx - ss * 1.0, grp_members)
+                _rd = getattr(mb.measure, "rep_dot_x", None)                # [v10.90] 원본에서 잰 점의 자리
+                _dots(X(_rd * getattr(layout, "src_sx", 1.0)) if _rd is not None else bx - ss * 1.0, grp_members)
                 _thin(bx - ss * 0.6, y0, y1)
                 _thick(bx, y0, y1)
             elif kind == "repeat_start":            # 굵은 + 얇은 + 점2
                 _thick(bx, y0, y1)
                 _thin(bx + ss * 0.6, y0, y1)
-                _dots(bx + ss * 1.0, grp_members)
+                _rd = getattr(mb.measure, "rep_dot_x", None)
+                _dots(X(_rd * getattr(layout, "src_sx", 1.0)) if _rd is not None else bx + ss * 1.0, grp_members)
             else:
                 _thin(bx, y0, y1)
 
@@ -2405,12 +2408,38 @@ def _chord_anchor(notes_c, stem_up, layout):
     return max(normal, key=lambda mg: mg.y) if stem_up else min(normal, key=lambda mg: mg.y)
 
 
+def _draw_knee(d, notes, layout, F, ss, xoff=0):
+    """[v10.90] 두 보표에 걸친 빔: 빔은 원본 자리에 그대로, 기둥은 음마다 제 방향으로 빔까지."""
+    kx, ky = F * getattr(layout, "src_sx", 1.0), F * getattr(layout, "src_sy", 1.0)
+    slots, seen = {}, set()
+    for g in notes:
+        cg = getattr(g.element, "chord_group", -1)
+        slots.setdefault(("c", cg) if cg != -1 else ("n", id(g)), []).append(g)
+    for mem in slots.values():
+        e = mem[0].element
+        up = getattr(e, "stem_dir_img", None) == "up"
+        anc = _chord_anchor(mem, up, layout) if len(mem) > 1 else mem[0]
+        st = e.src_stem
+        by = (st[1] if up else st[2]) * ky if st else None
+        for g in mem:
+            _draw_note(d, g, layout, F, ss, xoff, beam_y=by, stem_up=up, draw_flags=False, draw_stem=(g is anc))
+        for b in e.src_beams or []:
+            if tuple(b) in seen:
+                continue
+            seen.add(tuple(b))
+            x0, y0, x1, y1, t = b[0] * kx + xoff, b[1] * ky, b[2] * kx + xoff, b[3] * ky, b[4] * ky / 2.0
+            d.polygon([(x0, y0 - t), (x1, y1 - t), (x1, y1 + t), (x0, y0 + t)], fill=INK)
+
+
 def _draw_group(d, gs, layout, F, ss, xoff=0):
     notes = [g for g in gs if g.element.kind == "note"]
     for g in gs:
         if g.element.kind == "rest":
             _draw_rest(d, g, layout, F, ss, xoff)
     if not notes:
+        return
+    if any(getattr(g.element, "knee", False) and _lay_pristine(g.element) for g in notes):
+        _draw_knee(d, notes, layout, F, ss, xoff)
         return
     sysL = _sys_of(layout, notes[0])
     # (윗 _draw_note 와 동일 이유로 g.y 와 같은 공식 사용 — 실측 오선의

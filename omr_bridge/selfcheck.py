@@ -4,7 +4,7 @@
 import cv2
 import numpy as np
 
-_CURVES = ("src_curve", "src_curve_a", "src_curve_b", "src_poly", "src_above", "above", "no_half_a", "no_half_b")
+_CURVES = ("src_curve", "src_curve_a", "src_curve_b", "src_poly", "src_poly_a", "src_poly_b", "src_above", "above", "no_half_a", "no_half_b")
 
 
 class _Page:
@@ -80,6 +80,14 @@ def _trace(ink, lines, seed, il):
         while v < H - 1 and ink[v + 1, x]:
             v += 1
         return (u + v) / 2.0, v - u + 1
+
+    def wide(x, step, y):
+        """굵은 토막이 0.45칸 넘게 이어지면 음표 머리·빔이다(이음줄의 가파른 끝은 금세 끝난다)"""
+        k = 0
+        for d in range(int(0.7 * il)):
+            q = run(x + step * d, y)
+            k += q is not None and q[1] > 0.42 * il
+        return k > 0.45 * il
     px, py = [], []
     for x in range(int(sx.min()), int(sx.max()) + 1):
         c = sy[sx == x]
@@ -92,7 +100,7 @@ def _trace(ink, lines, seed, il):
     if len(px) < max(5, 0.35 * il):
         return None
     for step in (1, -1):
-        gap = thick = 0
+        gap = thick = steep = 0
         x = int(px[-1] if step > 0 else px[0])
         while 0 < x + step < W - 1:
             x += step
@@ -110,9 +118,25 @@ def _trace(ink, lines, seed, il):
                 if gap > (1.4 * il if near_line else 0.3 * il):
                     break
                 continue
+            if r[1] > 0.42 * il and r[1] <= 1.3 * il and n >= 4 and steep < 0.4 * il and not thick \
+                    and px[-1] - px[0] > 5.0 * il and not wide(x, step, r[0]) \
+                    and abs(qy[-1 if step > 0 else 0] - qy[-4 if step > 0 else 3]) > 1.5:
+                # [v10.90] 가파르게 떨어지는 끝: 한 세로칸에 선이 길게 걸린다. 가던 쪽으로 이어질 때만(기둥은 훨씬 길고 머리는 넓다)
+                last = qy[-1] if step > 0 else qy[0]
+                way = np.sign(last - (qy[-4] if step > 0 else qy[3]))
+                if way * (r[0] - last) > 0 and abs(r[0] - last) <= 0.5 * r[1] + 0.3 * il:
+                    steep += 1
+                    gap = 0
+                    if step > 0:
+                        px.append(float(x))
+                        py.append(r[0])
+                    else:
+                        px.insert(0, float(x))
+                        py.insert(0, r[0])
+                    continue
             if r[1] > 0.42 * il:                               # 기둥·빔·머리를 지나는 곳
                 thick += 1
-                if thick > 1.0 * il:
+                if thick > (1.6 if px[-1] - px[0] > 5.0 * il else 1.0) * il:                           # [v10.90] 음표 머리(폭 1.25칸) 뒤를 지나는 이음줄도 따라간다
                     break
                 continue
             if gap + thick and abs(r[0] - y) > 0.25 * il:
@@ -127,7 +151,29 @@ def _trace(ink, lines, seed, il):
             else:
                 px.insert(0, float(x))
                 py.insert(0, r[0])
-    return np.array(px), np.array(py)
+    return _cut_cusps(np.array(px), np.array(py), float(np.median(sx)), il)
+
+
+def _cut_cusps(px, py, x0, il):
+    """[v10.90] 한 음에서 끝나는 이음줄과 거기서 시작하는 이음줄은 뾰족하게 만난다. 이어 따라갔으면 그 꼭짓점에서 잘라 씨앗이 있는 쪽만 남긴다
+    (하얀 겨울 37마디). 활은 처음부터 끝까지 한쪽으로만 휘므로, 거꾸로 급히 꺾이는 곳이 만나는 자리다."""
+    if len(px) < 20 or px[-1] - px[0] < 4 * il:
+        return px, py
+    d = []
+    for x in np.arange(px[0] + 0.9 * il, px[-1] - 0.9 * il, max(1.0, 0.1 * il)):
+        a, b = (px > x - 0.9 * il) & (px < x - 0.1 * il), (px > x + 0.1 * il) & (px < x + 0.9 * il)
+        if a.sum() >= 5 and b.sum() >= 5:
+            d.append((x, np.polyfit(px[b], py[b], 1)[0] - np.polyfit(px[a], py[a], 1)[0]))
+    if len(d) < 6:
+        return px, py
+    sign = np.sign(np.median([v for _x, v in d]))
+    cuts = sorted((v * sign, x) for x, v in d if v * sign < -0.35)
+    for _v, x in cuts:
+        if px[0] < x < px[-1]:
+            k = px < x if x0 < x else px > x
+            if k.sum() >= 8:
+                px, py = px[k], py[k]
+    return px, py
 
 
 def _shape(px, py, il):
@@ -140,6 +186,8 @@ def _shape(px, py, il):
     f = lambda x: float(np.polyval(p, (x - mid) / sc))
     if np.mean(np.abs(np.polyval(p, (px - mid) / sc) - py)) > (0.25 if L > 20 * il else 0.12) * il:
         return None
+    if np.mean(np.abs(np.polyval(p, (px - mid) / sc) - py) > 0.45 * il) > 0.02:
+        return None                                          # [v10.90] 도중에 다른 획으로 옮겨 탔다 돌아온 것(뾰족한 혹)
     lo, hi = float(px[0]), float(px[-1])
     bulge = f(mid) - (f(lo) + f(hi)) / 2.0
     if abs(bulge) < max(0.10 * il, min(0.02 * L, 0.6 * il)) or abs(bulge) > 0.6 * L:
@@ -150,7 +198,7 @@ def _shape(px, py, il):
     pts = []
     for x in np.linspace(lo, hi, max(8, int(L / (0.35 * il)))):
         q = np.abs(px - x) <= 0.3 * il
-        pts.append((float(x), float(np.median(py[q])) if q.sum() >= 2 and lo < x < hi else f(x)))
+        pts.append((float(x), float(np.median(py[q])) if q.sum() >= 2 and lo < x < hi else float(py[0] if x <= lo else py[-1]) if abs(f(x) - (py[0] if x <= lo else py[-1])) < 0.8 * il else f(x)))
     yy = np.array([v for _x, v in pts])
     yy[1:-1] = (yy[:-2] + 2 * yy[1:-1] + yy[2:]) / 4.0
     return curve, [(x, float(v)) for (x, _v), v in zip(pts, yy)], bulge < 0
@@ -239,8 +287,7 @@ def _apply(score, sid, sn, il, shp, sx, sy, new_only=False, ink=None):
         _v, a, k, far, twin, none = min(cand, key=lambda t: t[0])
         if none or twin or far < 1.3 * il or (above == getattr(a, "src_above", above) and far < 3.5 * il):
             setattr(a, k, c)
-            if k == "src_curve":
-                a.src_poly = pts
+            setattr(a, k.replace("curve", "poly"), pts)      # [v10.90] 줄을 넘는 반쪽도 따라간 점을 그대로 지닌다
             a.src_above = a.above = above
             return (where.get(id(a.start)) or where.get(id(a.stop))).number
     # 새 이음줄: 양 끝 바로 옆 음(화음이면 선에 가까운 머리)
@@ -249,13 +296,21 @@ def _apply(score, sid, sn, il, shp, sx, sy, new_only=False, ink=None):
     def pick(x, y):
         q = [t for t in heads if abs(t[2] - x) < 2.0 * il and abs(t[3] - y) < 4.8 * il]
         if not q and x1 - x0 > 7 * il:                       # [v10.02] 여러 음을 덮는 긴 구절 이음줄은 음에서 멀리 떠 있다(내 맘의 강물 4마디)
-            q = [t for t in heads if abs(t[2] - x) < 2.4 * il and abs(t[3] - y) < 8.0 * il]
+            q = [t for t in heads if abs(t[2] - x) < 2.4 * il and abs(t[3] - y) < (8.0 if x1 - x0 < 8 * il else 13.0) * il]
         return min(q, key=lambda t: abs(t[2] - x) + 0.6 * abs(t[3] - y)) if q else None
     s, t = pick(x0, ya), pick(x1, yb)
+    if (s is None) != (t is None) and x1 - x0 > 5 * il:      # [v10.90] 한쪽 끝이 옆 보표의 음인 이음줄(두 손이 나눠 치는 음형)
+        x, y = (x0, ya) if s is None else (x1, yb)
+        q = [(m, e, e.src_bbox[0] + e.src_bbox[2] / 2.0, e.src_bbox[1] + e.src_bbox[3] / 2.0) for m in score.measures if m.system == sid
+             for e in m.elements if e.kind == "note" and e.src_bbox and abs(e.staff_no - sn) == 1]
+        q = [h for h in q if abs(h[2] - x) < 1.6 * il and abs(h[3] - y) < 5.0 * il]
+        if q:
+            h = min(q, key=lambda h: abs(h[2] - x) + 0.4 * abs(h[3] - y))
+            s, t = (h, t) if s is None else (s, h)
     if s is not None and t is not None and s[1] is t[1]:     # 짧은 반쪽: 두 끝이 한 음을 가리키면 가까운 끝만(Let It Be 2마디)
         s, t = (s, None) if abs(s[2] - x0) < abs(t[2] - x1) else (None, t)
     if (s is None) != (t is None):
-        return _half(score, sid, sn, il, c, above, s, t, heads)
+        return _half(score, sid, sn, il, c, above, s, t, heads, pts)
     if s is None or t is None or s[1] is t[1] or t[2] - s[2] < 0.6 * il:
         return None
     if any(a.start is s[1] and a.stop is t[1] for a in score.arcs):
@@ -278,7 +333,7 @@ def _apply(score, sid, sn, il, shp, sx, sy, new_only=False, ink=None):
     return s[0].number
 
 
-def _half(score, sid, sn, il, c, above, s, t, heads):
+def _half(score, sid, sn, il, c, above, s, t, heads, pts=None):
     """[v10.02] 한쪽 끝에만 음이 있는 선 — 줄 머리·줄 끝, 도돌이·겹세로줄 앞뒤에서 끊긴 반쪽(내 맘의 강물 4·5마디, Let It Be 2마디).
     그 음에 half_arcs로 적어 두고, 앞줄 끝 반쪽과 다음 줄 머리 반쪽이 짝이 되면 pair_halves가 한 이음줄로 묶는다."""
     ms = sorted((m for m in score.measures if m.system == sid), key=lambda m: m.number)
@@ -300,7 +355,7 @@ def _half(score, sid, sn, il, c, above, s, t, heads):
     old = list(getattr(n[1], "half_arcs", None) or [])
     if any(abs(q["curve"][0] - c[0]) < 0.6 * il and abs(q["curve"][6] - c[6]) < 0.6 * il and abs(q["curve"][3] - c[3]) < 0.5 * il for q in old):
         return None
-    n[1].half_arcs = old + [{"curve": c, "above": above, "side": "out" if t is None else "in"}]
+    n[1].half_arcs = old + [{"curve": c, "poly": pts, "above": above, "side": "out" if t is None else "in"}]
     return n[0].number
 
 
@@ -327,6 +382,7 @@ def pair_halves(score):
             continue
         arc = Arc(start=a, stop=b, kind="slur", above=k[2])
         arc.src_curve_a, arc.src_curve_b, arc.src_above, arc.auto_added = ha["curve"], hb["curve"], k[2], True
+        arc.src_poly_a, arc.src_poly_b = ha.get("poly"), hb.get("poly")
         score.arcs.append(arc)
         for e, h in ((a, ha), (b, hb)):
             e.half_arcs = [q for q in e.half_arcs if q is not h] or None
@@ -353,7 +409,11 @@ def fix_arcs(pm, bgr, rounds=2):
             cy = b["y"] + b["h"] / 2.0
             sid, sn, ys = min(staff_px, key=lambda s: max(s[2][0] - cy, cy - s[2][4], 0.0))
             ya, yb = int(max(0, ys[0] - 7 * il)), int(min(a.shape[0], ys[4] + 7 * il))
-            clean = _no_staff(a[ya:yb].astype(np.uint8), ys, ya, il) > 0
+            clean = _no_staff(a[ya:yb].astype(np.uint8), ys, ya, il)
+            for s_, _k, z in staff_px:                       # [v10.90] 두 보표 사이의 긴 이음줄이 옆 보표의 오선에서 끊기지 않게
+                if s_ == sid and z is not ys:
+                    clean = _no_staff(clean, z, ya, il)
+            clean = clean > 0
             sub = (miss[Y0:Y1, X0:X1]).astype(np.uint8)
             n, lab, st, _c = cv2.connectedComponentsWithStats(sub, connectivity=8)
             for j in sorted(range(1, n), key=lambda j: -st[j][2])[:3]:
@@ -429,7 +489,7 @@ def fix_arcs(pm, bgr, rounds=2):
         if len(jobs) > 1 and attempt(jobs, []):
             ok = True
         else:
-            for jb in jobs[:8]:
+            for jb in jobs[:16]:
                 ok = attempt([jb], []) or attempt([jb], [], True) or ok      # [v10.02] 옆 선에 입혀 나아지지 않으면 겹친 둘째 선으로
         for g in ghosts[:6]:
             ok = attempt([], [g]) or ok
