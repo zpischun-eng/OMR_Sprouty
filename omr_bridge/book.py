@@ -15,6 +15,7 @@
 #    같은 파트가 같은 번호가 되게 한다(예: "교회" 1장 = 합창 1보표 + 피아노, 2장 = 합창 2보표 + 피아노).
 # ---------------------------------------------------------------------------
 import hashlib
+from omr_bridge.watchdog import run_tree as _run_tree
 import json
 import os
 import re
@@ -324,7 +325,7 @@ class BookJob:
         with open(log, "w", encoding="utf-8") as lf:
             from omr_bridge.audiveris_runner import outside_python as _op
             with _op():
-                subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
+                _run_tree(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
         try:
             from omr_bridge.audiveris_runner import scan_log_events as _sle
             _sle(log, f"p{n}")                               # [v6.82] 단계 시간 초과 등 기록
@@ -345,7 +346,7 @@ class BookJob:
                     lf.write(f"\n[sprouty] beam retry {opt[-1]}\n")
                     lf.flush()
                     with _op():
-                        subprocess.run(cmd2, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
+                        _run_tree(cmd2, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
         out_mxl = self.dir / "book.mxl"
         if not out_mxl.exists() and list(self.dir.glob("book.mvt*.mxl")):
             # [v10.10] 들여쓴 줄(D.S. 뒤·코다 등)을 새 악장으로 보고 악보를 둘로 나눠 내보냈다 → 들여쓰기를 무시하고 이 장만 다시
@@ -360,7 +361,7 @@ class BookJob:
                 lf.write("\n[sprouty] movement retry (indentations=false)\n")
                 lf.flush()
                 with _op():
-                    subprocess.run(cmd3, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
+                    _run_tree(cmd3, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
         if not out_mxl.exists() or not self._sheet_in_omr(n):
             raise RuntimeError(f"{n}페이지 인식에 실패했습니다(로그: {log})\n--- 기록 끝 ---\n"
                                + log_tail(log, 30, 2500))
@@ -395,7 +396,7 @@ class BookJob:
             lf.write(f"\n[sprouty] retry: {why}\n")
             lf.flush()
             with outside_python():
-                subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
+                _run_tree(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
 
     def _sheet_in_omr(self, n: int) -> bool:
         if not self.omr.exists():

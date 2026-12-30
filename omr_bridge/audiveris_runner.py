@@ -257,6 +257,12 @@ class worker_turn:
         PY_LOCK.release()
 
 
+def turn_held():
+    """이 스레드가 지금 파이썬 처리 차례를 쥐고 있는지 다른 스레드에서 물어볼 함수를 돌려준다"""
+    box = _tl.__dict__
+    return lambda: bool(box.get("held", False))
+
+
 class outside_python:
     """with outside_python(): subprocess… — 바깥 프로그램을 기다리는 동안 차례를 내준다."""
     def __enter__(self):
@@ -363,8 +369,8 @@ def _run_audiveris_once(src: str, out_dir: Path, timeout_sec: int, tag: str = ""
     try:
         with open(log_path, "w", encoding="utf-8") as logf:
             with outside_python():
-                cp = subprocess.run(cmd, stdout=logf, stderr=subprocess.STDOUT,
-                                    timeout=timeout_sec, env=env)
+                from omr_bridge.watchdog import run_tree
+                cp = run_tree(cmd, stdout=logf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
         _log_note(log_path, f"[sprouty] exit code {cp.returncode} · JAVA_TOOL_OPTIONS={env.get('JAVA_TOOL_OPTIONS')} "
                             f"· RAM(total, free MB)={_total_ram_mb()}")
         scan_log_events(log_path, tag or ("small" if extra is SMALL_OPTS else ""))

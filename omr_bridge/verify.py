@@ -1384,6 +1384,14 @@ def count_resumable(folder, app_version, out_dir=None, limit=0):
     return n
 
 
+def _timeout_item(path, rel, w, secs, jobs):
+    """[v11.01] 우리 처리가 한도를 넘긴 곡: 어느 줄을 돌고 있었는지 남긴다"""
+    return {"id": file_id(path), "file": rel, "status": "fail", "verify_version": VERIFY_VERSION,
+            "error": f"SongTimeout: 이 곡의 처리가 {int(w.limit // 60)}분을 넘어 건너뛰었습니다.\n{w.where}"[:6000], "trace": w.where[-1500:],
+            "pages": 0, "measures": 0, "measures_ok": 0, "bad_measures": [], "suspect_measures": [], "ink_orig": 0, "ink_ren": 0,
+            "miss": 0, "extra": 0, "text": 0, "blobs": [], "notes": [], "seconds": round(secs, 1), "aud_events": ["song_timeout"], "jobs": jobs}
+
+
 def _fmt_secs(sec):
     sec = int(round(sec or 0))
     h, r = divmod(sec, 3600)
@@ -1451,9 +1459,17 @@ def run_batch(folder, out_dir=None, limit=0, progress=None, cancelled=None, crop
                 return
             if progress:
                 progress(done_n[0], len(files), rel, f"동시 {jobs}곡" if jobs > 1 else "")
-            item = verify_file(p, out_dir, rel, crops_per_file=crops_per_file,
-                               progress=(lambda s_, _r=rel: progress(done_n[0], len(files), _r, s_))
-                               if (progress and jobs == 1) else None)
+            from omr_bridge.watchdog import Watch, SongTimeout
+            t1 = time.time()
+            tick = (lambda sec, _r=rel: progress(done_n[0], len(files), _r, f"{int(sec // 60)}분째 처리 중")) if progress else None
+            w = Watch(on_tick=lambda sec: tick(sec) if tick and sec > 600 else None, held=_ar.turn_held())
+            try:
+                with w:
+                    item = verify_file(p, out_dir, rel, crops_per_file=crops_per_file,
+                                       progress=(lambda s_, _r=rel: progress(done_n[0], len(files), _r, s_))
+                                       if (progress and jobs == 1) else None)
+            except SongTimeout:                                # [v11.01] 이 곡만 실패로 적고 다음 곡으로
+                item = _timeout_item(p, rel, w, time.time() - t1, jobs)
             item["app_version"] = app_version
             with open(ip, "w", encoding="utf-8") as f:
                 json.dump(item, f, ensure_ascii=False)
