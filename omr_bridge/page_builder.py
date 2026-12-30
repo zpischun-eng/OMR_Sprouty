@@ -109,6 +109,7 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         traceback.print_exc()
     score._omr_sheet = sheet
     score.header_x = dict(ctx.get("header_x") or {})     # [v2.30] 줄 머리 기호 원본 x
+    score._glyphs, score._vectors = ctx.get("glyphs") or None, ctx.get("vectors") or None      # [v11.0]
     il = ctx["staves"][1] - ctx["staves"][0] if len(ctx.get("staves") or []) > 1 else 20.0
     rec_ = ctx.get("recognition") or {}
     # [v6.83] 그림으로만 찍힌 메트로놈 표시(♩ = 80)를 잉크에서 찾아 빠르기 글자로 더한다(PDF 글자 층·AI에 없는 것)
@@ -247,6 +248,9 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             and not (rec_.get("time_printed") or {}):
         score.beats, score.beat_type, score.time_sig_known = int(carry_time[0]), int(carry_time[1]), True
         score.ts_header_inferred = True
+    if score._vectors:
+        _page_meter(score, carry_time)
+        _exact(score, ctx.get("staff_groups") or {}, carry=carry_time)
     # [v7.92] 줄 머리마다 찍힌 박자표를 원본에서 읽어, Audiveris가 놓친 곡 머리·곡 가운데 박자표(12/8 등)를 넣는다
     try:
         from omr_bridge import ink_check as _ik
@@ -1226,6 +1230,11 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         if _ta:
             pm.notes.append("다른 기호에 닿아 있던 임시표를 넣었습니다: " + ", ".join(f"{q_}마디" for q_ in _ta))
         score._glyphs = ctx.get("glyphs") or None                                        # [v10.10]
+        score._vectors = ctx.get("vectors") or None                                      # [v11.0]
+        if score._vectors:
+            _page_meter(score, carry_time)
+            _exact(score, pm.staff_groups, fresh=True, notes=pm.notes, carry=carry_time)
+        from omr_bridge import pdf_vectors as _pvc
         from omr_bridge import glyph_sync as _gs
         from omr_bridge import glyph_fill as _gf                                          # [v10.60]
         for fn, msg in ((lambda: _gf.shared_flags(score, _gl, score._glyphs, pm.staff_groups), "한 머리를 두 성부가 함께 쓰는 자리의 빠진 음을 넣었습니다"),
@@ -1244,6 +1253,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         if _mk:
             pm.notes.append("줄 끝의 예고 조표를 다음 줄부터 바뀌는 것으로 바로잡았습니다: " + ", ".join(f"{v}마디" for v in _mk))
         _gf.key_positions(score, score._glyphs, pm.staff_groups)
+        from omr_bridge import glyph_symbols as _gsy                                      # [v11.0] 표준 번호가 붙은 글꼴의 셈여림·페달·주법
+        pm.notes += _gsy.run(score, score._glyphs, pm.staff_groups)
         _gf.ghost_fermatas(score, _gl, pm.staff_groups)
         if _gs.tuplets_from_digits(score, score._glyphs or [], pm.staff_groups):
             pm.notes.append("잇단음을 원본의 숫자로 찾았습니다")
@@ -1260,12 +1271,14 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             pm.notes.append("숫자를 생략한 셋잇단음표로 읽었습니다: " + ", ".join(f"{v}마디" for v in _it))
         if _gs.bar_rests(score, _gl, pm.staff_groups, pm.barlines):
             pm.notes.append("여러 마디 쉼표를 원본에서 찾아 넣었습니다")
-        if _gs.ottava_lines(score, _gl, pm.staff_groups):
+        if (_pvc.sync_ottavas(score, pm.staff_groups) if score._vectors else None) or _gs.ottava_lines(score, _gl, pm.staff_groups):
             pm.notes.append("옥타브 표시(8va)를 원본에서 찾아 넣었습니다")
         from omr_bridge import arc_follow as _af                                          # [v10.90]
         _af.run(score, _gl, pm.staff_groups)
         _af.drop_accents_on_arcs(score, _gl, pm.staff_groups)
         seal_recognized(score)
+        if _pvc.run(score, pm.staff_groups):
+            pm.notes.append("이음줄과 쐐기를 PDF의 도형에서 정확히 읽었습니다")
         pm.notes += _sc.run(pm, doc.stacked_bgr, _gl)
         _ts = _gs.chord_tie_strands(score, _gl, pm.staff_groups)
         if _ts:
@@ -1281,11 +1294,16 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         _af.run(score, _gl, pm.staff_groups)
         _af.drop_accents_on_arcs(score, _gl, pm.staff_groups)
         _gs.volta_labels(score, _gl)
+        _pvc.run(score, pm.staff_groups)
+        _gsy.run(score, score._glyphs, pm.staff_groups)                                  # 자기 점검이 옮기거나 지운 것을 다시 맞춘다
         _imp.implicit_triplets(score)
         if getattr(score, "_glyphs", None):
             _gs.column_dots(score, _gl, score._glyphs, pm.staff_groups)
             _gs.tuplets_from_digits(score, score._glyphs, pm.staff_groups)
             _gs.place_digits(score, _gl, score._glyphs, pm.staff_groups)
+        if score._vectors:
+            from omr_bridge import exact_reader as _xr
+            _xr.repitch(score)
         seal_recognized(score)
         _ft.flag_widths(pm.score, _gl, pm.staff_groups)                                  # [v10.04] 이음줄을 다 맞춘 뒤에(꼬리에 걸친 짧은 붙임줄 — 잠보 13마디)
     except Exception:
@@ -1301,6 +1319,36 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         traceback.print_exc()
     return pm
 
+
+
+def _page_meter(score, carry_time):
+    """[v11.0] 박자표가 한 글자도 찍히지 않은 쪽은 앞쪽 끝의 박자를 그대로 잇는다. Audiveris는 이런 쪽에서 음 길이를 보고 박자를
+    짐작해 넣는다(With still increasing blessings: 4/2인데 2쪽부터 2/2 → 마디를 넘는다고 음을 버렸다)."""
+    if not carry_time or not carry_time[0] or not carry_time[1]:
+        return
+    if any(g["key"].startswith("ts") or g.get("code") in range(0xE080, 0xE0A0) for g in score._glyphs or []):
+        return
+    score.beats, score.beat_type, score.time_sig_known, score.ts_header_inferred = int(carry_time[0]), int(carry_time[1]), True, True
+    for m in score.measures:
+        m.time_sig_change = m.ts_printed = None
+
+
+def _exact(score, groups, fresh=False, notes=None, carry=None):
+    """[v11.0] 음표를 PDF의 글꼴·도형에서 직접 읽어 넣는다. fresh면 다시 읽는다"""
+    try:
+        from omr_bridge import exact_reader as xr
+        if fresh or getattr(score, "_exact", None) is None:
+            xr.meters(score, groups, carry)
+            xr.read(score, groups)
+        xr.keys(score, groups)
+        got = xr.apply(score, groups)
+        if got and notes is not None:
+            notes.append(f"음표를 그림이 아니라 PDF에 든 글꼴과 도형에서 직접 읽었습니다: {len(got)}마디")
+        return got
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        return []
 
 
 def apply_pdf_time_signatures(score, sigs, staff_groups, barlines, il):

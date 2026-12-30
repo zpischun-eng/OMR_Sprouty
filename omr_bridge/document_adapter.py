@@ -263,6 +263,9 @@ def attach_pdf_text(ctx, pdf_meta, pdf_page_warnings):
         try:                                                  # [v10.10] 음악 글꼴을 모양으로 읽는다(어느 악보 프로그램이든)
             from omr_bridge import pdf_glyphs as _pg
             ctx["glyphs"] = _pg.from_pdf(pdf_meta, ctx["staves"])
+            if any(g.get("code") for g in ctx["glyphs"]):      # [v11.0] 번호를 믿을 수 있는 악보 프로그램의 PDF: 이음줄·쐐기도 도형에서 읽는다
+                from omr_bridge import pdf_vectors as _pv
+                ctx["vectors"] = _pv.read_page(pdf_meta["pdf"], pdf_meta["page"], pdf_meta["dpi"], pdf_meta["x0"], pdf_meta["y0"])
             if ctx["glyphs"]:
                 _st = [ctx["staves"][i:i + 5] for i in range(0, len(ctx["staves"]) - 4, 5)]
                 _old, _tsg = ctx["pdf_time_sigs"], [g for g in ctx["glyphs"] if g["key"].startswith("ts")]

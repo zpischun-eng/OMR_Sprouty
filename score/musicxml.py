@@ -23,7 +23,7 @@ import xml.etree.ElementTree as ET
 from fractions import Fraction
 from xml.dom import minidom
 
-from .model import tuplet_groups, dot_factor, voice_key
+from .model import bar_rest, clef8_shift, tuplet_groups, dot_factor, voice_key
 
 # 4분음표 = DIVISIONS. 8·3·5·7의 공배수(점 32분, 3·5·7잇단 모두 정수).
 DIVISIONS = 1680
@@ -256,7 +256,16 @@ def _place_voices(voices, cap, ext=None):
             total = sum(s["dur"] for s in slots)
             if total <= cap:
                 pos = min(pos, cap - total)
+        exact = [getattr(s["els"][0], "exact_on", None) for s in slots if not s["grace"]]
+        exact = [None if v is None else int(v * DIVISIONS) for v in exact]
+        # [v11.0] 원본의 도형에서 시각까지 읽은 성부: 뒤 음이 앞 음의 끝보다 먼저 시작하지 않으면(사람이 고치지 않았으면) 그대로 쓴다
+        real = [s for s in slots if not s["grace"]]
+        sure = bool(real) and all(v is not None for v in exact) and all(a + s["dur"] <= b for a, b, s in zip(exact, exact[1:] + [cap], real))
+        if sure:
+            pos = exact[0]
         for s in slots:
+            if sure and not s["grace"]:
+                pos = exact.pop(0)
             s["on"] = pos
             if not s["grace"]:
                 anchors.append((s["x"], pos, s["w"]))
@@ -338,7 +347,7 @@ def score_to_element(score, title="악보 인식 결과"):
     global _EXTRA_DIRS
     _EXTRA_DIRS = {}
     for ot in (getattr(score, "ottavas", None) or []):
-        size = "15" if ot["kind"] == "15ma" else "8"
+        size = "15" if ot["kind"] in ("15ma", "15mb") else "8"
         typ = "up" if ot["kind"] == "8vb" else "down"      # MusicXML: 8va(높게 연주) = 기보를 내려 적음 → down
         if ot.get("start") is not None:
             _EXTRA_DIRS.setdefault(id(ot["start"]), []).append(("octave-shift", {"type": typ, "size": size}))
@@ -347,6 +356,9 @@ def score_to_element(score, title="악보 인식 결과"):
     global _OTT                                                    # [v10.40] MusicXML의 음높이는 '울리는' 음이다 — 8va 구간은 한 옥타브 올려 적는다
     _OTT = {}
     at = {id(e): (m.number, e.src_x or 0) for m in score.measures for e in m.elements}
+    global _OTT8                                                   # [v11.0] 아래에 8이 붙은 음자리표
+    _OTT8 = clef8_shift(score)
+    _OTT.update(_OTT8)
     for ot in (getattr(score, "ottavas", None) or []):
         a, b = ot.get("start"), ot.get("stop")
         if a is None or b is None or id(a) not in at or id(b) not in at:
@@ -354,7 +366,7 @@ def score_to_element(score, title="악보 인식 결과"):
         for m in score.measures:
             for e in m.elements:
                 if e.staff_no == a.staff_no and at[id(a)] <= at[id(e)] <= at[id(b)]:
-                    _OTT[id(e)] = {"8va": 1, "8vb": -1, "15ma": 2}.get(ot["kind"], 0)
+                    _OTT[id(e)] = _OTT8.get(id(e), 0) + {"8va": 1, "8vb": -1, "15ma": 2, "15mb": -2}.get(ot["kind"], 0)
     for pd in (getattr(score, "pedals", None) or []):
         line_ = "yes" if pd.get("style") == "line" else "no"
         if pd.get("start") is not None:
@@ -411,6 +423,11 @@ def score_to_element(score, title="악보 인식 결과"):
             time_now = _time_at(score, measure)
             free_ = not getattr(score, "time_sig_known", True) and not any(
                 getattr(mm, "time_sig_change", None) for mm in score.measures if mm.number <= measure.number)
+            own_cap = None                                     # [v11.0] 악기마다 박자가 다른 마디
+            if getattr(measure, "staff_caps", None):
+                own_cap = next((v for (ln, sn), (pp, _k) in mapping.items() if ln == measure.system and pp == p for v in [measure.staff_caps.get(sn)] if v), None)
+                if own_cap and abs(own_cap - time_now[0] * 4.0 / time_now[1]) > 1e-6:
+                    time_now = (int(round(own_cap)), 4) if abs(own_cap - round(own_cap)) < 1e-6 else (int(round(own_cap * 2)), 8)
             if free_:
                 # [v3.63] 자유 리듬: 마디마다 실제 길이에 맞춘 '보이지 않는 박자표'(MuseScore 등이 마디 길이를
                 # 그대로 읽게). 8분음표 단위로, 안 되면 16분음표 단위로.
@@ -459,6 +476,8 @@ def score_to_element(score, title="악보 인식 결과"):
                     sign, line = _CLEF_XML.get(want, ("G", 2))
                     _sub(c, "sign", sign)
                     _sub(c, "line", line)
+                    if want == "G" and first is not None and _OTT8.get(id(first)):
+                        _sub(c, "clef-octave-change", -1)
                     cur_clef[k] = want
 
             if mi == 0 and p == parts[0] and meta.get("tempo"):
@@ -468,10 +487,12 @@ def score_to_element(score, title="악보 인식 결과"):
                 _nav_directions(m, measure, at_start=True)     # [v2.80] 세뇨·코다(마디 처음)
 
             # ---- 보표·성부별 음표
-            cap = _capacity_div(score, measure)
+            cap = int(round(own_cap * DIVISIONS)) if own_cap else _capacity_div(score, measure)
             beam_pos = _beam_positions(measure.elements)
             tup_mark = {}
             for g_els, _c in tuplet_groups(measure.elements):
+                if (g_els[0].tup_actual, g_els[0].tup_normal) == (2, 1):       # [v11.0] 트레몰로 짝
+                    continue
                 tup_mark.setdefault(id(g_els[0]), []).append("start-hidden" if getattr(g_els[0], "tup_hide", False) else "start")
                 tup_mark.setdefault(id(g_els[-1]), []).append("stop")
             pos = 0
@@ -588,6 +609,7 @@ def _add_perc_parts(root, part_list, score):
 
 _EXTRA_DIRS = {}
 _OTT = {}
+_OTT8 = {}
 _GLISS = {}
 _NAV_WORDS = {"dc": "D.C.", "ds": "D.S.", "fine": "Fine", "dc_al_fine": "D.C. al Fine", "dc_al_coda": "D.C. al Coda",
               "ds_al_fine": "D.S. al Fine", "ds_al_coda": "D.S. al Coda", "to_coda": "To Coda"}
@@ -701,7 +723,7 @@ def _emit_slot(m, s, vnum, staff, n_staves, cap, marks, hp_start, hp_stop, beam_
             _sub(note, "grace")
         if i > 0:
             _sub(note, "chord")
-        whole_rest = (e.kind == "rest" and e.duration_base == 1 and not e.dotted
+        whole_rest = (bar_rest(e)
                       and not getattr(e, "in_triplet", False))
         if e.kind == "rest":
             if whole_rest:
@@ -758,7 +780,7 @@ def _emit_slot(m, s, vnum, staff, n_staves, cap, marks, hp_start, hp_stop, beam_
         arts = [a for x in els for a in (getattr(x, "articulations", None) or [])] if i == 0 else []
         arp = any(a["kind"] == "arpeggio" for x in els for a in (getattr(x, "articulations", None) or []))
         gls = _GLISS.get(id(e), [])
-        if tie_mk or slur_mk or tmark or ferm or arts or arp or gls:
+        if tie_mk or slur_mk or tmark or ferm or arts or arp or gls or getattr(e, "trem2", None):
             nots = _sub(note, "notations")
             if ferm:
                 _sub(nots, "fermata", type="upright")
@@ -776,8 +798,11 @@ def _emit_slot(m, s, vnum, staff, n_staves, cap, marks, hp_start, hp_stop, beam_
                         _sub(ae, _tag[a["kind"]], placement="above" if a["above"] else "below")
             _orn = {"trill": "trill-mark", "mordent": "inverted-mordent", "imordent": "mordent", "turn": "turn", "tremolo": "tremolo",
                     "yoseong": "wavy-line", "orn_shape": "other-ornament"}
-            if any(a["kind"] in _orn for a in arts):  # [v2.80] 꾸밈
+            tr2 = getattr(e, "trem2", None)                # [v11.0] 두 음 사이의 트레몰로
+            if tr2 or any(a["kind"] in _orn for a in arts):  # [v2.80] 꾸밈
                 oe = _sub(nots, "ornaments")
+                if tr2:
+                    _sub(oe, "tremolo", str(tr2[1]), type=tr2[0])
                 for a in arts:
                     if a["kind"] == "tremolo":           # [v2.90] 빗금 수
                         _sub(oe, "tremolo", str(int(a.get("n", 1))), type="single")

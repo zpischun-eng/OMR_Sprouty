@@ -950,7 +950,8 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
             continue
         layout.marks.append({"kind": "pedal", "x1": pd["x1"] * sx, "y1": pd["y1"] * sy,
                              "x2": (pd["x2"] * sx) if pd.get("x2") is not None else None,
-                             "y2": (pd["y2"] * sy) if pd.get("y2") is not None else None})
+                             "y2": (pd["y2"] * sy) if pd.get("y2") is not None else None,
+                             "h1": pd["h1"] * sy if pd.get("h1") else None, "h2": pd["h2"] * sy if pd.get("h2") else None})
     for gl in (getattr(score, "glissandos", None) or []):     # [v2.90]
         layout.marks.append({"kind": "gliss", "x1": gl["x1"] * sx, "y1": gl["y1"] * sy,
                              "x2": gl["x2"] * sx, "y2": gl["y2"] * sy, "wavy": bool(gl.get("wavy"))})

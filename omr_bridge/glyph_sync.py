@@ -55,7 +55,7 @@ def sync_clefs(score, glyphs, staff_groups, staff_clefs):
         ms = sorted((m for m in score.measures if m.system == sid), key=lambda m: m.number)
         for sn in range(1, len(grp) + 1):
             il = _il(grp[sn - 1])
-            gs = sorted((g for g in _line_glyphs(glyphs, grp, sn, 3, 3) if g["key"] in _CLEF), key=lambda g: g["x0"])
+            gs = sorted((g for g in _line_glyphs(glyphs, grp, sn, 3, 3) if g["key"] in _CLEF and grp[sn - 1][0] - 0.8 * il < (g["y0"] + g["y1"]) / 2.0 < grp[sn - 1][4] + 0.8 * il), key=lambda g: g["x0"])      # [v11.0] 오선 밖에 따로 찍은 음자리표는 뺀다
             els = [(m, e) for m in ms for e in sorted((q for q in m.elements if q.staff_no == sn and q.src_bbox), key=_cx)]
             if not gs or not els or gs[0]["x0"] > _cx(els[0][1]):
                 continue                                     # 줄 머리 음자리표도 못 읽었으면 믿지 않는다

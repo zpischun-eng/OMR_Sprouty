@@ -471,7 +471,12 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
             _nacc = _ncan + abs(_nf)
             if _nacc and not (_tsx is not None and (_km.get("xs") or tx > X(_km["x"]) + (_nacc - 1) * ss * 0.8)):
                 tx = max(tx, X(_km["x"]) + (_nacc - 1) * ss * 1.0 + ss * 1.9)
+        own_ts = getattr(m, "staff_ts", None)                 # [v11.0] 악기마다 다른 박자표: 찍힌 보표에만, 제 값으로
         for sm in sys_members:
+            if own_ts is not None:
+                if sm.staff_no not in own_ts:
+                    continue
+                beats_val, beat_type_val = own_ts[sm.staff_no]
             sm_lines = _sysline(sm, F)
             sm_top = sm.staff_top * F
             _draw_time_sig_at(d, tx, sm_lines, sm_top, ss * _sk(layout, sm), beats_val, beat_type_val,
@@ -485,8 +490,15 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
     # [v1.10 조표 바뀜] 줄 중간에서 바뀐 조표 — 그 줄의 모든 보표에(각 보표의 음자리표 기준)
     for km in getattr(layout, "key_marks", []):
         for sm in systems_by_index.get(km["sid"], []):
+            now_ = getattr(sm, "clef", "G")                    # [v11.0] 그 자리에서 쓰는 음자리표(줄 가운데에서 바뀌었으면 바뀐 것)
+            for mb_ in layout.measure_boxes:
+                if mb_.measure.system == km["sid"] and km.get("measure") is not None and mb_.measure.number <= km["measure"]:
+                    for e_ in sorted(mb_.measure.elements, key=lambda q: q.src_x or 0):
+                        if e_.staff_no == sm.staff_no and getattr(e_, "clef_change", None) and (
+                                mb_.measure.number < km["measure"] or (getattr(e_, "clef_x", None) or 1e9) < (getattr(mb_.measure, "_src_bounds", None) or (0,))[0]):
+                            now_ = e_.clef_change
             _draw_key_sig(d, X(km["x"]), sm.staff_top * F, ss * _sk(layout, sm), km["fifths"],
-                          getattr(sm, "clef", "G"), prev=km["prev"],
+                          now_, prev=km["prev"],
                           xs=[X(q) if q is not None else None for q in km["xs"]] if km.get("xs") else None)
     # [v1.10 음자리표 변경] 줄 중간의 음자리표 — 바뀌는 음 바로 앞에 작게(표준 관례 약 75%)
     for cm in getattr(layout, "clef_marks", []):
@@ -1217,7 +1229,7 @@ _ARTIC_GLYPH = {
 _TREMOLO_GLYPH = {1: "\uE220", 2: "\uE221", 3: "\uE222"}
 
 # [v2.80] 이동·옥타브·페달 기호(글리프 또는 글자)
-_MARK_GLYPH = {"segno": "\uE047", "coda": "\uE048", "8va": "\uE511", "8vb": "\uE51C", "15ma": "\uE514",
+_MARK_GLYPH = {"segno": "\uE047", "coda": "\uE048", "8va": "\uE511", "8vb": "\uE51C", "15ma": "\uE514", "15mb": "\uE51D",
                "ped": "\uE650", "ped_up": "\uE655"}
 _MARK_TEXT = {"dc": "D.C.", "ds": "D.S.", "fine": "Fine", "dc_al_fine": "D.C. al Fine",
               "dc_al_coda": "D.C. al Coda", "ds_al_fine": "D.S. al Fine", "ds_al_coda": "D.S. al Coda",
@@ -1366,7 +1378,7 @@ def _draw_mark(d, mk, X, Y, ss, F):
                 s_ = ss * min(1.6, max(0.5, mk["h"] * F / (base_ * ss)))
         _smufl_center(d, _MARK_GLYPH[kind], X(mk["x"]), Y(mk["y"]), s_)   # [v7.96]
         return
-    if kind in ("8va", "8vb", "15ma"):
+    if kind in ("8va", "8vb", "15ma", "15mb"):
         x1, x2, y = X(mk["x1"]), X(mk["x2"]), Y(mk["y"])
         _smufl(d, _MARK_GLYPH[kind], x1 + ss * 0.9, y, ss)
         w = max(1, int(round(ss * 0.1)))
@@ -1378,9 +1390,15 @@ def _draw_mark(d, mk, X, Y, ss, F):
         d.line([(x2, y), (x2, y - hook)], fill=INK, width=w)   # 8va는 아래로, 8vb는 위로 갈고리
         return
     if kind == "pedal":
-        _smufl(d, _MARK_GLYPH["ped"], X(mk["x1"]), Y(mk["y1"]), ss)
-        if mk.get("x2") is not None:
-            _smufl(d, _MARK_GLYPH["ped_up"], X(mk["x2"]), Y(mk["y2"]), ss)
+        for k_, gk_ in (("1", "ped"), ("2", "ped_up")):
+            if mk.get("x" + k_) is None:
+                continue
+            f_ = smufl.get_font(smufl.size_for_staff_space(ss)) if mk.get("h" + k_) else None
+            if f_ is None:
+                _smufl(d, _MARK_GLYPH[gk_], X(mk["x" + k_]), Y(mk["y" + k_]), ss)
+            else:                                              # [v11.0] 원본 글자의 크기 그대로
+                b_ = f_.getbbox(_MARK_GLYPH[gk_])
+                _smufl_center(d, _MARK_GLYPH[gk_], X(mk["x" + k_]), Y(mk["y" + k_]), ss * mk["h" + k_] * F / max(1.0, b_[3] - b_[1]))
 
 
 
@@ -1990,7 +2008,7 @@ def _head_glyph(e):
     if getattr(e, "head", "") == "diamond":           # [v6.83] 마름모 머리
         return {1: "\uE0D8", 2: "\uE0D9"}.get(e.duration_base, "\uE0DB")   # noteheadDiamondWhole/Half/Black
     if e.duration_base == 1:
-        return smufl.GLYPHS["noteheadWhole"]
+        return "\uE0A0" if getattr(e, "breve", False) else smufl.GLYPHS["noteheadWhole"]
     if e.duration_base == 2:
         return smufl.GLYPHS["noteheadHalf"]
     return smufl.GLYPHS["noteheadBlack"]
@@ -2326,7 +2344,7 @@ def _draw_rest(d, g, layout, F, ss, xoff=0):
         # SMuFL 쉼표는 대부분 가운뎃줄(3번째 줄)에 기준선이 오도록 설계됨.
         # 단, 온쉼표(넷째 줄 아래 매달림)·2분쉼표(가운뎃줄 위)는 세로 위치가
         # 달라 기준 y를 글리프별로 지정한다.
-        glyph = smufl.GLYPHS[_REST_GLYPHS.get(base, "restQuarter")]
+        glyph = smufl.GLYPHS[_REST_GLYPHS.get(base, "restQuarter")] if not getattr(e, "breve", False) else "\uE4E2"
         if getattr(g, "rest_exact", False):
             # [v8.20] 원본 잉크 가운데 높이(L은 rest_dy만큼 옮겨져 L[2] = 원본 가운데)에 잉크 상자 가운데를 맞춘다
             _smufl_center(d, glyph, x, L[2], ss)

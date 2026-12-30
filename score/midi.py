@@ -223,19 +223,21 @@ def _apply_marks(score, events, measures, spq):
         for e in m.elements:
             pos[id(e)] = (mi_, e.src_x, m)
     # 옥타브
-    shift = {}
+    from .model import clef8_shift
+    low = {k: 12 * v for k, v in clef8_shift(score).items()}
+    shift = dict(low)     # [v11.0] 아래에 8이 붙은 음자리표(테너)
     for ot in (getattr(score, "ottavas", None) or []):
         a, b = ot.get("start"), ot.get("stop")
         if a is None or id(a) not in pos:
             continue
         pa = pos[id(a)][:2]
         pb = pos[id(b)][:2] if (b is not None and id(b) in pos) else (10 ** 9, 0)
-        d = {"8va": 12, "8vb": -12, "15ma": 24}.get(ot["kind"], 0)
+        d = {"8va": 12, "8vb": -12, "15ma": 24, "15mb": -24}.get(ot["kind"], 0)
         for m in measures:
             for e in m.elements:
                 p_ = pos[id(e)][:2]
                 if e.staff_no == a.staff_no and pa <= p_ <= pb:
-                    shift[id(e)] = d
+                    shift[id(e)] = low.get(id(e), 0) + d
     # 페달 구간(초)
     t_of = {id(ev[3]): ev[0] for ev in events if ev[3] is not None}
     ped = []

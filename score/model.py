@@ -161,6 +161,8 @@ class Element:
 
     @property
     def note_type(self) -> str:
+        if self.duration_base == 1 and getattr(self, "breve", False):
+            return "breve"
         return _TYPE.get(self.duration_base, "quarter")
 
     def quarter_length(self) -> float:
@@ -230,7 +232,7 @@ class Measure:
                 if e.chord_group in seen_chords:
                     continue  # 화음 구성음은 대표(첫 멤버)만 박자에 반영
                 seen_chords.add(e.chord_group)
-            if e.kind == "rest" and e.duration_base == 1 and not e.dotted:
+            if bar_rest(e):
                 total += capacity
             else:
                 total += e.quarter_length()
@@ -251,10 +253,17 @@ class Measure:
                 if e.chord_group in seen_chords:
                     continue
                 seen_chords.add(e.chord_group)
-            if e.kind == "rest" and e.duration_base == 1 and not e.dotted:
+            if bar_rest(e):
                 sums[key] = sums.get(key, 0.0) + capacity
             else:
                 sums[key] = sums.get(key, 0.0) + e.quarter_length()
+        sc = getattr(self, "staff_caps", None)                 # [v11.0] 악기마다 박자가 다른 마디: 제 박자에 견준 길이로 바꾸어 준다
+        if sc:
+            for key in sums:
+                own = sc.get(key[0])
+                if own and abs(own - capacity) > 1e-6:
+                    rest = sum(1 for e in self.elements if voice_key(e) == key and bar_rest(e))
+                    sums[key] = rest * capacity + (sums[key] - rest * capacity) * capacity / own
         return sums
 
 
@@ -841,8 +850,32 @@ def raw_quarter(e) -> float:
     return base * dot_factor(e)
 
 
+def bar_rest(e) -> bool:
+    """온마디 쉼표인가. 점 없는 온쉼표는 박자와 상관없이 한 마디를 쉬지만, 원본의 도형에서 시작 시각까지 읽어 4박만 쉬는 것으로
+    확인된 온쉼표(4/2박자)는 제 길이로 센다([v11.0] exact_rest)."""
+    return e.kind == "rest" and e.duration_base == 1 and not e.dotted and not getattr(e, "exact_rest", False)
+
+
+def clef8_shift(score) -> dict:
+    """[v11.0] 아래에 작은 8이 붙은 높은음자리표(테너)의 음은 적힌 것보다 한 옥타브 낮게 울린다 → {id(요소): -1}"""
+    hx, out = getattr(score, "header_x", None) or {}, {}
+    now = {}
+    for m in sorted(score.measures, key=lambda q: q.number):
+        for e in sorted(m.elements, key=lambda q: q.src_x or 0):
+            k = (m.system, e.staff_no)
+            if k not in now:
+                now[k] = bool(((hx.get(m.system) or {}).get(e.staff_no) or {}).get("clef8"))
+            if e.clef_change:
+                now[k] = False
+            if now[k]:
+                out[id(e)] = -1
+    return out
+
+
 def dot_factor(e) -> float:
     """[v1.10 겹점] 점 개수에 따른 길이 배수: 없음 1, 점 1.5, 겹점 1.75."""
+    if e.duration_base == 1 and getattr(e, "breve", False):      # [v11.0] 겹온음표(4/2박자)
+        return 2.0 if not e.dotted else 3.0
     if not e.dotted:
         return 1.0
     return 1.75 if getattr(e, "double_dot", False) else 1.5
@@ -861,10 +894,15 @@ def tuplet_groups(elements):
     붙어 있어도(3+3) 따로 묶이고, 4분+8분 같은 섞인 셋잇단도 한 그룹이 된다.
     화음 구성음은 대표 하나만 길이에 넣는다. 성부(voice) 번호는 Audiveris가 그룹 안에서도
     제각각 매기는 경우가 있어(실측) 구분하지 않는다."""
-    by_staff = {}
+    by_staff, known = {}, {}
     for e in elements:
+        if e.in_triplet and not e.is_grace and getattr(e, "tup_gid", None):      # [v11.0] 원본의 숫자·빔으로 어느 묶음인지 아는 음
+            q = known.setdefault(e.tup_gid, [])
+            if getattr(e, "chord_group", -1) == -1 or all(getattr(x, "chord_group", -1) != e.chord_group for x in q):
+                q.append(e)
+            continue
         by_staff.setdefault(voice_key(e)[0] if getattr(e, "home", None) else getattr(e, "staff_no", 1), []).append(e)
-    groups = []
+    groups = [(q, True) for q in known.values()]
     for els in by_staff.values():
         slots, seen = [], set()
         for e in els:

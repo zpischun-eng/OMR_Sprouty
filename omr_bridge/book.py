@@ -496,7 +496,14 @@ def carry_time(state):
     for m in sc.measures:
         if m.time_sig_change:
             t = tuple(m.time_sig_change)
+    t = _Meter(getattr(sc, "_tail_meter", None) or t)
+    t.staff = getattr(sc, "_staff_ts_end", None)
     return t
+
+
+class _Meter(tuple):
+    """(분자, 분모) + [v11.0] 보표마다 박자가 다르면 staff = {보표: (분자, 분모)}"""
+    staff = None
 
 
 def _shift_janggu(b, dy):
@@ -532,6 +539,9 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
     M = len(state.score.measures) if state.score is not None else 0
     sc = pm.score
     sc._page_header_x = dict(getattr(sc, "header_x", None) or {})
+    for k_ in ("_glyphs", "_vectors", "_exact", "_staff_meter"):                          # [v11.0] 쪽을 짓는 동안만 쓰는 자료: 남겨 두면 되돌리기·저장이 무거워진다
+        if getattr(sc, k_, None) is not None:
+            setattr(sc, k_, None)
     # ---- 파트: 시트 기준 번호 → 곡 전체 논리 번호
     names_local = list(getattr(sc, "part_names", None) or [])
     pmap = {}
@@ -584,6 +594,10 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
             gl["shape"] = [([(px, py + dy) for px, py in pts], hole) for pts, hole in gl["shape"]]
     for ot in (getattr(sc, "ottavas", None) or []):        # [v10.40] 옥타브 표시도 둘째 쪽부터 옮겨 잇는다
         ot["y"] += dy
+    for pd_ in (getattr(sc, "pedals", None) or []):        # [v11.0] 페달도(둘째 쪽부터 통째로 빠졌다)
+        for k_ in ("y1", "y2"):
+            if pd_.get(k_) is not None:
+                pd_[k_] += dy
     for m_ in sc.measures:                               # [v2.54] 볼타 원본 높이
         if getattr(m_, "ending_ys", None):
             m_.ending_ys = [y_ + dy for y_ in m_.ending_ys]
@@ -656,10 +670,13 @@ def append_page(state: BookState, pm, page_no: int, page_size, sys_logical=None)
         state.title_credits = pm.title_credits
     else:
         state.score.measures += sc.measures
+        state.score._staff_ts_end = getattr(sc, "_staff_ts_end", None)
+        state.score._tail_meter = getattr(sc, "_tail_meter", None)
         state.score.arcs += sc.arcs
         state.score.hairpins += getattr(sc, "hairpins", [])
         state.score.glissandos = list(getattr(state.score, "glissandos", None) or []) + \
             list(getattr(sc, "glissandos", None) or [])
+        state.score.pedals = list(getattr(state.score, "pedals", None) or []) + list(getattr(sc, "pedals", None) or [])
         state.score.ottavas = list(getattr(state.score, "ottavas", None) or []) + list(getattr(sc, "ottavas", None) or [])
         state.score.suggestions = list(getattr(state.score, "suggestions", None) or []) + \
             list(getattr(sc, "suggestions", None) or [])

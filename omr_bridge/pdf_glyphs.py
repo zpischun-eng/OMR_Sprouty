@@ -24,7 +24,13 @@ _TPL = {
     "trill": 0xE566, "mordent": 0xE56C, "imordent": 0xE56D, "turn": 0xE567,
     **{f"ts{d}": 0xE080 + d for d in range(10)}, **{f"tup{d}": 0xE880 + d for d in range(2, 10)},
 }
+# [v11.0] 표준 번호(SMuFL)로만 아는 기호: 모양이 비슷해 그림으로는 가리기 어렵거나 견줄 틀이 없던 것
+_CODE = {cp: k for k, cp in _TPL.items()}
+_CODE.update({0xE4A1: "accent", 0xE4A2: "staccato", 0xE4A3: "staccato", 0xE4A5: "tenuto", 0xE4A6: "staccatissimo", 0xE4A7: "staccatissimo",
+              0xE4A8: "staccatissimo", 0xE4A9: "staccatissimo", 0xE4AD: "marcato", 0xE4E4: "rest1", 0xE4F4: "rest1", 0xE4F5: "rest1", 0xEAAA: "wiggle",
+              0xE4CF: "breath", 0xE4D0: "breath"})
 _CORE = ("head", "half", "whole", "clefG", "clefF", "rest4", "rest8", "xhead")
+_ART_KEYS = ("accent", "tenuto", "staccato", "staccatissimo", "marcato")
 _LOCK = threading.Lock()
 _CACHE = {}
 UNKNOWN = []                          # 마지막 쪽에서 알아보지 못한 글자(점검용)
@@ -157,6 +163,41 @@ def read_page(pdf_path, page_index, dpi, x0, y0, il, gray=None):
         return _read_page(pdf_path, page_index, dpi, x0, y0, il, gray)
 
 
+def _dropped(pg, R, S, H, cx, cy, seen, sample):
+    """[v11.0] pdfium은 똑같은 글자가 바로 곁에 또 있으면 '두껍게 보이려고 겹쳐 찍은 글자'로 여겨 글자 목록에서 뺀다. 그래서 3도 화음의 아래 머리가
+    사라졌다(Demain fera un an 12마디). 목록에 없는 글자 덩어리를 쪽에서 직접 찾아, 글꼴·크기가 같은 이웃의 글자로 되살린다."""
+    def info(o):
+        f = R.FPDFTextObj_GetFont(o)
+        l, b, r, t = (ctypes.c_float() for _ in range(4))
+        if not f or not R.FPDFPageObj_GetBounds(o, ctypes.byref(l), ctypes.byref(b), ctypes.byref(r), ctypes.byref(t)):
+            return None
+        return ctypes.addressof(f.contents), l.value, b.value, r.value - l.value, t.value - b.value
+    lost, near = [], {}
+    for o in pg.get_objects(max_depth=1):
+        if o.type != R.FPDF_PAGEOBJ_TEXT:
+            continue
+        a = ctypes.addressof(o.raw.contents)
+        if a in seen and a not in sample:
+            continue
+        q = info(o.raw)
+        if q is None:
+            continue
+        if a in sample:
+            near.setdefault((q[0], round(q[3], 1), round(q[4], 1)), []).append((q, sample[a]))
+        else:
+            lost.append(q)
+    out = []
+    for q in lost:
+        c = [(abs(p[1] - q[1]) + abs(p[2] - q[2]), p, s) for dw in (0, -0.1, 0.1) for dh in (0, -0.1, 0.1)
+             for p, s in near.get((q[0], round(round(q[3], 1) + dw, 1), round(round(q[4], 1) + dh, 1)), ())]
+        if not c:
+            continue
+        d, p, s = min(c, key=lambda t: t[0])
+        if 0.05 < d < 3.0 * max(q[3], q[4]):                  # 바로 곁에 있어서 빠진 것만(제자리에 겹쳐 찍은 것은 정말 같은 글자다)
+            out += [(k, x + (q[1] - p[1]) * S, y - (q[2] - p[2]) * S) for k, x, y in s]
+    return out
+
+
 def _read_page(pdf_path, page_index, dpi, cx, cy, il, gray):
     import pypdfium2 as pdfium
     import pypdfium2.raw as R
@@ -168,8 +209,12 @@ def _read_page(pdf_path, page_index, dpi, cx, cy, il, gray):
     occ, uniq, first = [], {}, {}
     buf, fl = ctypes.create_string_buffer(256), ctypes.c_int()
     x_, y_, m_ = ctypes.c_double(), ctypes.c_double(), R.FS_MATRIX()
+    seen, sample = set(), {}
     for j in range(tp.count_chars()):
         u = R.FPDFText_GetUnicode(tp, j)
+        q_ = R.FPDFText_GetTextObject(tp, j)
+        if q_:
+            seen.add(ctypes.addressof(q_.contents))
         # [v10.30] 글자 번호를 1번부터 다시 매긴 글꼴(너에게 난·고해·클래식)은 음표 머리가 6번, 꼬리가 9번이다 — pdfium이 끼워 넣은 빈칸·줄바꿈만 거른다
         if u == 0 or u == 32 or (u < 32 and R.FPDFText_IsGenerated(tp, j) == 1) or 0xAC00 <= u <= 0xD7A3 or 0x4E00 <= u <= 0x9FFF:
             continue
@@ -185,10 +230,13 @@ def _read_page(pdf_path, page_index, dpi, cx, cy, il, gray):
             uniq[k] = (f, u, (m_.a, m_.b, m_.c, m_.d), fs, buf.value.decode("latin1", "replace"))
             first[k] = (x_.value * S - cx, (H - y_.value) * S - cy)
         occ.append((k, x_.value * S - cx, (H - y_.value) * S - cy))
+        sample.setdefault(ctypes.addressof(o.contents), []).append(occ[-1])
+    occ += _dropped(pg, R, S, H, cx, cy, seen, sample)
     pieces = _image_pieces(pg, S, H, cx, cy, il)
     if not (occ or pieces) or len(uniq) > 1500:
         return []
     shape, UNKNOWN[:] = {}, []
+    coded = {}
     known = {}
     for h_, a, x, y in pieces:                              # [v10.20] 기호 하나하나가 작은 그림으로 든 PDF(한남자)
         k = ("img", h_, a.shape)
@@ -214,6 +262,8 @@ def _read_page(pdf_path, page_index, dpi, cx, cy, il, gray):
         if a is None:
             continue
         c = classify(a[0], il)
+        if 0xE000 <= u <= 0xF3FF:                            # [v11.0] 표준 번호와 모양이 같은지 글꼴마다 세어 둔다
+            coded.setdefault(name, []).append((k, u, a, c))
         if c and c[0] == "fret" and u < 32:                 # 제목의 한글 한 글자('를')가 격자로 보인다
             c = None
         if not c and 0.8 <= a[0].shape[0] / il <= 1.8 and 0.35 <= a[0].shape[1] / il <= 1.3:      # [v10.50] 보통 기울임 글꼴로 찍은 잇단 숫자(정말 사랑했을까의 6)
@@ -224,12 +274,31 @@ def _read_page(pdf_path, page_index, dpi, cx, cy, il, gray):
             UNKNOWN.append((name, u, a[0], sum(1 for q in occ if q[0] == k)))
         else:
             shape[k] = (c, a, _family(name))
+    sm = set()
+    for name, q in coded.items():
+        same = sum(1 for _k, u, _a2, c in q if c and _CODE.get(u, "")[:4] == c[0][:4])
+        diff = sum(1 for _k, u, _a2, c in q if c and c[1] >= 0.86 and u in _CODE and _CODE[u] not in ("staccato", "rest1") and _CODE[u][:4] != c[0][:4])
+        if same >= 3 and diff <= 0.25 * same:
+            sm.add(name)
+    if sm:                                                   # 번호를 믿을 수 있는 글꼴이 있으면, 같은 PDF의 글자 수가 적은 짝 글꼴(MScoreText 등)도 번호를 따른다
+        sm |= {n_ for n_, q in coded.items() if not any(c and c[1] >= 0.86 and u in _CODE and _CODE[u] not in ("staccato", "rest1") and _CODE[u][:4] != c[0][:4]
+                                                        for _k, u, _a2, c in q)}
+    code_of = {}
+    for name in sm:
+        for k, u, a, _c in coded[name]:
+            key = _CODE.get(u, f"sym:{u:X}")
+            t = _templates().get(key)
+            size = (a[0].shape[0] / il / t[2]) if t else 1.0
+            shape[k] = ((key, 1.0, size), a, "smufl")
+            code_of[k] = u
     ck = {}
     for (c, _a, fam) in shape.values():
         if c[0] in _CORE and c[1] >= 0.86:
             ck.setdefault(fam, set()).add(c[0])
     # 머리·음자리표·쉼표가 두 가지는 있어야 음악 글꼴이다('o'가 온음표로 보이는 보통 글꼴을 거른다)
     core = {fam for fam, v in ck.items() if len(v) >= 2 and "head" in v or len(v) >= 3}
+    if sm:
+        core.add("smufl")
     ok = {}
     out = []
     for k, x, y in occ:
@@ -248,13 +317,13 @@ def _read_page(pdf_path, page_index, dpi, cx, cy, il, gray):
                 if v is not None:
                     q = ok.get(k) or (0.0, 0)
                     ok[k] = (max(q[0], v), q[1] + 1)
-        out.append((k, {"k": k if key in ("clefF", "segno", "clefG8", "coda", "fret") or (key == "clefG" and size < 0.95) or key.startswith("flag") else None, "key": key, "x0": X, "y0": Y, "x1": X + w, "y1": Y + h, "ox": x, "oy": y, "size": size, "score": sc}))
+        out.append((k, {"k": k if key in ("clefF", "segno", "clefG8", "coda", "fret", "natural") or (key == "clefG" and size < 0.95) or key.startswith(("flag", "sym:")) or key in _ART_KEYS else None, "code": code_of.get(k), "key": key, "x0": X, "y0": Y, "x1": X + w, "y1": Y + h, "ox": x, "oy": y, "size": size, "score": sc}))
     if gray is not None:
         out = [(k, g) for k, g in out if k in ok and ok[k][0] >= 0.88]
     for k, g in out:                                        # 낮은음자리표와 음표 꼬리는 글꼴마다 달라 윤곽째 옮긴다
         if g.pop("k", None) is not None:
             a = cv2.copyMakeBorder((shape[k][1][0] > 127).astype(np.uint8), 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
-            if g["key"] in ("coda", "fret", "clefG"):
+            if g["key"] in ("coda", "fret", "clefG") or g["key"].startswith("sym:"):
                 cs, hi = cv2.findContours(a, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
                 g["holes"] = [[(float(p[0][0] - 1), float(p[0][1] - 1)) for p in cv2.approxPolyDP(c, 0.5, True)]
                               for c, q in zip(cs, hi[0]) if q[3] >= 0 and cv2.contourArea(c) > 4]

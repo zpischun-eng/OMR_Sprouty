@@ -62,7 +62,7 @@ from sprouty_loading import BusyOverlay     # [v9.98] 대기 화면(콩나물 �
 # 오류 수정 = 소수 둘째 자리 (예: 1.00 → 1.10 → 1.11 → 2.00)
 APP_NAME = "콩나물지기"
 APP_ID = "OMR_Sprouty"
-APP_VERSION = "10.90"
+APP_VERSION = "11.00"
 _USER_MSG = "\x00USER\x00"     # [v1.21] 안내 문구만 보여줄 오류 표시(코드 추적 대신)
 
 # [화면 정리 — 실사용 요청] 편집 악보의 음표별 박수·마디 합계 숫자는 가사와 겹치기도 하고,
@@ -4943,6 +4943,8 @@ class ScoreEditorWindow(QMainWindow):
                if res.get("files_carried") else "")
             + f"원본에만 있는 잉크 평균 {res['avg_miss_pct']}% · 편집 악보에만 평균 {res['avg_extra_pct']}%\n"
             f"마디 검산 통과 평균 {res['avg_measures_ok_pct']}%\n"
+            + (f"정답과 견준 점수({res['truth']['songs']}곡): 음높이 {res['truth']['pitch']}% · 시각 {res['truth']['onset']}% · "
+               f"길이 {res['truth']['full']}%\n" if res.get("truth") else "")
             + (f"원본 박 오류 의심 {res['measures_source_beat']}마디 — 원본과 똑같이 읽어 오인식에서 뺌(summary.csv source_beat)\n"
                if res.get("measures_source_beat") else "")
             + self._fallback_line(res.get("fallback") or {})                      # [v10.04]

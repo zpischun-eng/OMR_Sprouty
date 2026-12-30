@@ -13,7 +13,7 @@
 #   - set_beam_group_duration           : ★ 빔 그룹을 한 박자로 일괄 지정(가장 잦은 교정)
 # ---------------------------------------------------------------------------
 import dataclasses
-from .model import Element, Measure, Score, Arc, Hairpin, raw_quarter, voice_key
+from .model import Element, Measure, Score, Arc, Hairpin, bar_rest, raw_quarter, voice_key
 
 STEPS = ["C", "D", "E", "F", "G", "A", "B"]
 DURATION_CHOICES = [1, 2, 4, 8, 16, 32]     # 온/2/4/8/16/32분
@@ -1794,7 +1794,7 @@ def merge_split_voices(score, measure, staff_no) -> bool:
     for g in groups:
         if len({x.voice_no for x in g}) > 1 or len({x.quarter_length() for x in g}) > 1:
             return False                     # 같은 자리에 성부가 둘 — 진짜 다성부
-        if g[0].kind == "rest" and g[0].duration_base == 1 and not g[0].dotted:
+        if bar_rest(g[0]):
             return False
         total += g[0].quarter_length()
     if abs(total - cap) > 0.01:

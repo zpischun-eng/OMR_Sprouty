@@ -5,7 +5,7 @@
 2. implicit_triplets — 숫자 3 없이 이어지는 셋잇단음표: 8분·16분음표 셋(여섯·아홉)씩 묶인 빔을 모두 셋잇단으로 보면 마디가 꼭 찰 때만."""
 from itertools import combinations
 
-from score.model import voice_key
+from score.model import bar_rest, voice_key
 
 
 def _nominal(score):
@@ -87,7 +87,7 @@ def implicit_triplets(score):
         if m.free_meter or (t in (8, 16) and b % 3 == 0):
             continue                                         # 3/8·6/8·9/8·12/8은 셋씩 묶는 것이 본래 박자다
         V = _voices(m)
-        size = lambda es: sum(cap if e.kind == "rest" and e.duration_base == 1 and not e.dotted else e.quarter_length() for e in es)
+        size = lambda es: sum(cap if bar_rest(e) else e.quarter_length() for e in es)
         staffs = {k[0] for k in V}
         full = {s for s in staffs if any(k[0] == s and abs(size(es) - cap) < 0.01 for k, es in V.items())}
         ink = getattr(m, "unexplained_heads", None) or {}

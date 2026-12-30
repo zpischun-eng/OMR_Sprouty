@@ -1202,6 +1202,14 @@ def verify_file(path, out_dir, rel_name, progress=None, crops_per_file=10, timeo
             item["song_codes"] = _mr.song_level_codes(det, len(v))
         except Exception:
             item["bad_detail"] = []
+        try:                                               # [v11.0] 같은 이름의 정답 MusicXML이 있으면 음높이·시각·길이를 채점한다
+            from omr_bridge import truth as _tr
+            tf_ = _tr.find_truth(path)
+            if tf_ is not None:
+                from score.musicxml import score_to_element
+                item["truth"] = _tr.grade(tf_, score_to_element(score))
+        except Exception:
+            traceback.print_exc()
         item["omr_file"] = getattr(score, "_omr_file", "") or ""      # [v9.61] 보내기용 zip에 담을 Audiveris 인식 파일
         item["pages"] = len(pages)
         (out_dir / "pages").mkdir(parents=True, exist_ok=True)
@@ -1497,6 +1505,16 @@ def is_ghost(b):
     return int(b.get("miss") or 0) < 0.1 * int(b.get("extra") or 0)
 
 
+def _truth_summary(items):
+    """정답이 있는 곡들의 점수(음 수로 무게를 준 평균). 없으면 None"""
+    ts = [it["truth"] for it in items if it.get("truth")]
+    if not ts:
+        return None
+    n = sum(t["notes"] for t in ts) or 1
+    return {"songs": len(ts), "notes": n, "measures": sum(t["measures"] for t in ts), "perfect": sum(t["perfect"] for t in ts),
+            **{k: round(sum(t[k] * t["notes"] for t in ts) / n, 2) for k in ("pitch", "onset", "full")}}
+
+
 def write_reports(out_dir, items, folder="", app_version="", total=None, timing=None):
     out_dir = Path(out_dir)
     rows = []
@@ -1518,6 +1536,8 @@ def write_reports(out_dir, items, folder="", app_version="", total=None, timing=
                                             if r.get("result") == "changed"),                  # [v7.80]
                      "n_fallback": len((it.get("fallback") or {}).get("list") or []) if it.get("fallback") else "",   # [v10.04]
                      "n_ghost": sum(1 for b in it["blobs"] if is_ghost(b)),                      # [v10.41] 원본에 없는 것을 그린 곳
+                     **{f"truth_{k}": (it.get("truth") or {}).get(k, "") for k in ("pitch", "onset", "full", "notes", "measures", "perfect")},   # [v11.0]
+                     "truth_bad": " ".join(str(a) for a, _b in ((it.get("truth") or {}).get("bad") or [])[:60]),
                      "seconds": it.get("seconds"),
                      "carried_from": it.get("carried_from") or "",
                      "aud_events": " ".join(it.get("aud_events") or []),
@@ -1587,6 +1607,7 @@ def write_reports(out_dir, items, folder="", app_version="", total=None, timing=
                "cause_counts": dict(sorted(cause_counts.items(), key=lambda kv: -kv[1])),
                "seconds_total": round(sum((it.get("seconds") or 0) for it in items), 1),
                "ghosts": sum(r["n_ghost"] for r in rows),               # [v10.41]
+               "truth": _truth_summary(items),                          # [v11.0] 정답 파일과 견준 점수
                "measures_source": sum(len(it.get("source_marks") or []) for it in items),     # [v7.40] 원본 그대로
                "measures_suspect": sum(len(it.get("suspect_measures") or []) for it in items),  # [v7.70] 숨은 오류 후보
                "measures_source_beat": sum(len(it.get("source_beat") or []) for it in items),  # [v7.81] 원본 박 오류 의심
@@ -1672,6 +1693,9 @@ def _write_html(out_dir, rows, items, summary):
              f"마디 검산 통과 평균 {s['avg_measures_ok_pct']}%</p>",
              (f"<p><b>원본에 없는 것을 그린 곳 {s['ghosts']}군데</b>" + (" — 많은 곡: " + " · ".join(
                  f"{_h.escape(r['file'])} {r['n_ghost']}" for r in sorted(rows, key=lambda r: -r["n_ghost"])[:5] if r["n_ghost"]) if s["ghosts"] else "") + "</p>"),
+             (f"<p><b>정답과 견준 점수</b>({s['truth']['songs']}곡, {s['truth']['notes']:,}음) — 음높이 <b>{s['truth']['pitch']}%</b> · "
+              f"시작 시각까지 <b>{s['truth']['onset']}%</b> · 길이까지 <b>{s['truth']['full']}%</b> · 모든 음이 맞은 마디 "
+              f"{s['truth']['perfect']}/{s['truth']['measures']}</p>" if s.get("truth") else ""),
              (f"<p><b>걸린 시간 {_h.escape(s['wall_text'])}</b> ({_h.escape(s.get('started', ''))} ~ "
               f"{_h.escape(s.get('finished', '')[11:])}, 동시 {s.get('jobs')}곡) · 새로 검증 {s.get('files_run')}곡"
               + (f" · 같은 버전으로 이미 끝나 건너뜀 {s['files_resumed']}곡" if s.get("files_resumed") else "")
