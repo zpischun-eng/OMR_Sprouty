@@ -301,6 +301,7 @@ class BookJob:
                 pass
         meta = self._meta()
         meta["done"] = []
+        meta.pop("staves_checked", None), meta.pop("restaff", None)
         for q in meta.pop("solo", None) or []:
             shutil.rmtree(self.dir / f"solo{q}", ignore_errors=True)
         self._save_meta(meta) if hasattr(self, "_save_meta") else None
@@ -331,10 +332,50 @@ class BookJob:
             return self._solo(n), 1
         return self, n
 
-    def _process_solo(self, n: int, timeout_sec: int):
+    def _reread_staves(self, n: int, ctx, img, timeout_sec: int = 600) -> bool:
+        """[v11.20] Audiveris가 덧줄을 오선으로 잡은 쪽이면 덧줄을 지운 그림으로 그 쪽만 다시 읽는다. 다시 읽었으면 True"""
+        from omr_bridge import true_staves as ts
+        meta, vec = self._meta(), ctx.get("vectors")
+        if self._alone or not vec or n in (meta.get("staves_checked") or []):
+            return False
+        bad = ts.wrong(ctx.get("staff_groups"), vec)
+        meta["staves_checked"] = sorted(set(meta.get("staves_checked") or []) | {n})
+        self._save_meta(meta)
+        if not bad or n in (meta.get("solo") or []):
+            return False
+        import cv2
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+        keep = self.dir / f"sheet{n}.first.mxl"
+        shutil.copyfile(self.mxl(n), keep)
+        try:
+            self._process_solo(n, timeout_sec, frame=ts.erase_ledgers(gray, vec, ctx.get("glyphs")))
+            from omr_bridge.merge import build_ctx
+            h, w = gray.shape[:2]
+            now = ts.wrong(build_ctx(str(self._solo(n).omr), self.mxl(n), w, h, 1.0, sheet=1).ctx.get("staff_groups"), vec)
+        except Exception:
+            now = bad
+        if now < bad:
+            meta = self._meta()
+            meta["restaff"] = sorted(set(meta.get("restaff") or []) | {n})
+            self._save_meta(meta)
+            keep.unlink()
+            return True
+        os.replace(keep, self.mxl(n))                         # 나아지지 않았으면 처음 결과로
+        meta = self._meta()
+        meta["solo"] = [q for q in meta.get("solo") or [] if q != n]
+        self._save_meta(meta)
+        return False
+
+    def _process_solo(self, n: int, timeout_sec: int, frame=None):
         import cv2
         self.prepare()
         job = self._solo(n)
+        if frame is not None:                                 # [v11.20] 고친 그림으로
+            shutil.rmtree(job.dir, ignore_errors=True)
+            job.dir.mkdir(parents=True, exist_ok=True)
+            if not cv2.imwritemulti(str(job.tif), [frame], [cv2.IMWRITE_TIFF_COMPRESSION, 5]):
+                raise RuntimeError(f"{n}페이지 그림을 저장하지 못했습니다")
+            job._save_meta({"done": [], "crops": [[0, 0]]})
         job.dir.mkdir(parents=True, exist_ok=True)
         if not job.tif.exists():
             ok, im = cv2.imreadmulti(str(self.tif), start=n - 1, count=1, flags=cv2.IMREAD_GRAYSCALE)
@@ -353,7 +394,7 @@ class BookJob:
         if self.is_done(n):
             return
         if not self._alone and self.n_pages > 1:
-            if n > 1 and self._meta().get("solo"):           # 앞에서 이미 책이 깨졌다 — 바로 따로 읽는다
+            if n > 1 and set(self._meta().get("solo") or []) - set(self._meta().get("restaff") or []):           # 앞에서 이미 책이 깨졌다 — 바로 따로 읽는다
                 return self._process_solo(n, timeout_sec)
             try:
                 return self._process_in_book(n, timeout_sec)
@@ -424,6 +465,8 @@ class BookJob:
             raise RuntimeError(f"{n}페이지 인식에 실패했습니다(로그: {log})\n--- 기록 끝 ---\n"
                                + log_tail(log, 30, 2500))
         shutil.copyfile(out_mxl, self.mxl(n))
+        from omr_bridge import lost_measures
+        lost_measures.restore(self.omr, self.mxl(n), log, n)      # [v11.20] 마디가 빠진 채면 verify()가 책이 어긋났다고 보아 매번 다시 인식했다
         meta = self._meta()
         meta.setdefault("done", [])
         if n not in meta["done"]:
@@ -489,6 +532,8 @@ class BookJob:
         img = self.page_image(n)
         h, w = img.shape[:2]
         jb_, sn_ = self._where(n)
+        from omr_bridge import lost_measures
+        lost_measures.restore(jb_.omr, self.mxl(n), jb_.dir / f"sheet{sn_}.log", sn_)      # [v11.20]
         mr = build_ctx(str(jb_.omr), self.mxl(n), w, h, 1.0, sheet=sn_)
         ctx = mr.ctx
         ctx["_omr_path"] = str(jb_.omr)
@@ -497,6 +542,8 @@ class BookJob:
         if ctx.get("staves"):
             x0, y0 = self.crop_of(n)
             attach_pdf_text(ctx, {"pdf": str(self.pdf), "page": n - 1, "dpi": self.dpi(), "x0": x0, "y0": y0}, warns)
+            if self._reread_staves(n, ctx, img):
+                return self.page_doc(n)
         info = PageInfo(index=n - 1, n_systems=len(ctx.get("staves", [])) // 5, dy_norm=0.0,
                         dy_orig=0, h_orig=h, key=ctx["recognition"]["key"],
                         time_signature=ctx["recognition"]["time_signature"])

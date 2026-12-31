@@ -426,6 +426,8 @@ def run_single(source_path: str, output_dir: str, timeout_sec: int = 180) -> Aud
                 _log_note(log_b, f"[sprouty] beam retry {opt[-1]}")
                 mxl_path, omr_path, log_path = mxl_b, omr_b, log_b
     if ok:
+        from omr_bridge import lost_measures
+        lost_measures.restore(omr_path, mxl_path, log_path)          # [v11.20]
         return AudiverisResult(
             status="ok", mxl_path=mxl_path, omr_path=omr_path,
             upscale_factor=1.0, log_path=log_path,
@@ -446,6 +448,8 @@ def run_single(source_path: str, output_dir: str, timeout_sec: int = 180) -> Aud
         ok2, mxl_path2, omr_path2, log_path2 = _run_audiveris_once(
             up_src, out_dir, timeout_sec, tag="_retry")
         if ok2:
+            from omr_bridge import lost_measures
+            lost_measures.restore(omr_path2, mxl_path2, log_path2)
             return AudiverisResult(
                 status="ok", mxl_path=mxl_path2, omr_path=omr_path2,
                 upscale_factor=upscale, log_path=log_path2,

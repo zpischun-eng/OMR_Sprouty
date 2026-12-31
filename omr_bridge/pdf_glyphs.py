@@ -317,7 +317,7 @@ def _read_page(pdf_path, page_index, dpi, cx, cy, il, gray):
                 if v is not None:
                     q = ok.get(k) or (0.0, 0)
                     ok[k] = (max(q[0], v), q[1] + 1)
-        out.append((k, {"k": k if key in ("clefF", "segno", "clefG8", "coda", "fret", "natural") or (key == "clefG" and size < 0.95) or key.startswith(("flag", "sym:")) or key in _ART_KEYS else None, "code": code_of.get(k), "key": key, "x0": X, "y0": Y, "x1": X + w, "y1": Y + h, "ox": x, "oy": y, "size": size, "score": sc}))
+        out.append((k, {"k": k if key in ("clefF", "segno", "clefG8", "coda", "fret", "natural", "common", "cut") or (key == "clefG" and size < 0.95) or key.startswith(("flag", "sym:")) or key in _ART_KEYS else None, "code": code_of.get(k), "key": key, "x0": X, "y0": Y, "x1": X + w, "y1": Y + h, "ox": x, "oy": y, "size": size, "score": sc}))
     if gray is not None:
         out = [(k, g) for k, g in out if k in ok and ok[k][0] >= 0.88]
     for k, g in out:                                        # 낮은음자리표와 음표 꼬리는 글꼴마다 달라 윤곽째 옮긴다

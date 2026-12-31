@@ -158,6 +158,7 @@ def read_system(glyphs, vec, grp, others=()):
                 yb = b[1] + (b[3] - b[1]) * (x - b[0]) / max(1.0, b[2] - b[0])
                 if y0 - 0.6 * il <= yb <= y1 + 0.6 * il and abs(yb - tip) < 3.6 * il:
                     c.beams.append(b)
+        c.beams = _own_beams(c.beams, x, tip, bool(c.up), il)
         n = len(c.beams)
         if n and c.base == 2 and all(any(o is not c for o in h["stems"]) for h in c.heads):
             c.base = F(1)                                    # 2분음표 머리를 짧은 음이 함께 쓴다(반대쪽 기둥의 빔이 제 길이다)
@@ -184,6 +185,7 @@ def read_system(glyphs, vec, grp, others=()):
                     todo.append(o)
     # 점
     ds = [g for g in inside if g.get("code") == 0xE1E7]
+    dotted = set()
     for c in chords:
         cols = set()
         for h in c.heads:
@@ -191,11 +193,20 @@ def read_system(glyphs, vec, grp, others=()):
                 x, y = _mid(g)
                 if 0.05 * il < g["x0"] - h["g"]["x1"] < 2.6 * il and abs(y - h["y"]) < 0.62 * il:
                     cols.add(g["x0"])
+                    dotted.add(id(g))
         xs = []
         for v in sorted(cols):                               # 세로로 나란한 점은 하나, 옆으로 나란한 점은 겹점
             if not xs or v - xs[-1] > 0.3 * il:
                 xs.append(v)
         c.dots = min(3, len(xs))
+    for g in ds:                                             # 다른 성부의 점과 겹치지 않으려고 한 칸 비켜 찍힌 점(Le Rêve 10마디)
+        if id(g) not in dotted:
+            x, y = _mid(g)
+            near = [(abs(y - h["y"]), c) for c in chords for h in c.heads if not c.dots and 0.05 * il < g["x0"] - h["g"]["x1"] < 1.2 * il and abs(y - h["y"]) < 1.2 * il
+                    and (c.up is None or (y < h["y"]) == bool(c.up))
+                    and any(q is not g and abs(q["x0"] - g["x0"]) < 0.3 * il and abs(_mid(q)[1] - y) < 3.2 * il for q in ds)]
+            if near:
+                min(near, key=lambda t: t[0])[1].dots = 1
     for c in chords:                                         # 두 성부가 함께 쓰는 머리의 점은 긴 쪽의 것이다(점4분음표와 16분음표)
         if c.dots and c.heads and c.stem is not None:
             mates = [o for h in c.heads for o in h["stems"] if o is not c]
@@ -222,6 +233,25 @@ def read_system(glyphs, vec, grp, others=()):
         n = sorted(_mid(q)[0] for q in ds if 0.0 < q["x0"] - g["x1"] < 1.8 * il and abs(_mid(q)[1] - y) < 1.4 * il)
         chords.append(Chord(rest=g, heads=[], sn=sn, x=x, base=d, dots=min(3, len(n)), beams=[], grace=(g["size"] < 0.8 and d <= F(1, 2)), size=1.0))
     return chords
+
+
+def _own_beams(bs, x, tip, up, il):
+    """[v11.20] 기둥에 걸친 빔 가운데 제 것만: 기둥 끝은 맨 바깥 빔에 꼭 닿고, 겹빔은 그 빔과 나란히 고른 간격으로 안쪽에 선다. 두 성부의 빔이
+    보표 사이에서 스치듯 지나가면(Im wunderschönen Monat Mai 7마디) 남의 빔까지 세어 16분음표를 64분음표로 읽었다"""
+    if len(bs) < 2:
+        return bs
+    at = lambda b: b[1] + (b[3] - b[1]) * (x - b[0]) / max(1.0, b[2] - b[0])
+    slope = lambda b: (b[3] - b[1]) / max(1.0, b[2] - b[0])
+    d = sorted(((at(b) - tip) * (1 if up else -1) / il, i, b) for i, b in enumerate(bs))
+    first = min(d, key=lambda t: abs(t[0]))
+    if abs(first[0]) > 0.3:
+        return bs
+    out, last = [first[2]], first[0]
+    for v, _i, b in d:
+        if b is not first[2] and 0.45 < v - last < 1.15 and abs(slope(b) - slope(first[2])) < 0.04:
+            out.append(b)
+            last = v
+    return out
 
 
 def digits(glyphs, grp, il):
@@ -366,6 +396,140 @@ def _hidden(chords, il):
     return out
 
 
+def _implied(chords, cap, il):
+    """숫자도 빔도 없이 이어지는 셋잇단(♩♩♩가 둘 든 2/2 — So stehn wir, 세 음씩 묶고 점4분음표로 끝나는 4/4 — For Ever Mine).
+    한 성부의 길이 합이 적힌 대로면 마디와 다르고, 셋씩 묶어 2/3로 줄이면 꼭 맞을 때만 후보로 낸다. 반환: [묶음 목록]"""
+    real = [c for c in chords if not c.grace and c.base < 4]
+    sns = sorted({c.sn for c in real})
+    out, seen, per, opts, lanes, full_ok = [], set(), {}, {}, [], set()
+    for sel in [((sn,), u) for sn in sns for u in (None, True, False)] + [((a, b), None) for a, b in zip(sns, sns[1:]) if b == a + 1]:
+        mine = sorted((c for c in real if c.sn in sel[0] and (sel[1] is None or c.rest is not None or c.up is None or bool(c.up) == sel[1])), key=lambda c: c.x)
+        cols = []
+        for c in mine:
+            if cols and c.x - cols[-1][0].x < (0.6 if c.rest or cols[-1][0].rest or c.up == cols[-1][0].up else 1.95) * il:
+                cols[-1].append(c)
+            else:
+                cols.append([c])
+        if len(cols) < 2 or any(len({(c.dur, bool(c.tup)) for c in q}) > 1 for q in cols):
+            continue                                          # 한 줄로 이어지는 성부가 아니다
+        d = [q[0].dur for q in cols]
+        tot = sum(d, F(0))
+        if tot == cap and sel[1] is None and len(sel[0]) == 1:
+            full_ok.add(sel[0][0])
+        if tot <= cap:
+            continue
+        if len(sel[0]) == 1:
+            lanes.append(cols)
+        for i in range(len(cols)):
+            gs, j, left, bad = [], i, tot, False
+            while j < len(cols) and left > cap:
+                if cols[j][0].tup:                            # 이미 숫자가 있는 잇단음은 건너뛴다
+                    j += 1
+                    continue
+                k, v = j, F(0)
+                while k < len(cols) and not cols[k][0].tup and v < 6:
+                    v += d[k]
+                    k += 1
+                    if v in (F(3, 4), F(3, 2), F(3), F(6)) and (cols[k - 1][0].group is None or k == len(cols) or cols[k][0].group != cols[k - 1][0].group or k - j >= 3):
+                        break
+                if v not in (F(3, 4), F(3, 2), F(3), F(6)):
+                    bad = True
+                    break
+                gs.append([c for q in cols[j:k] for c in q])
+                left -= v / 3
+                j = k
+            if bad or left != cap:
+                continue
+            key = frozenset(id(c) for g in gs for c in g)
+            if key not in seen:
+                seen.add(key)
+                out.append(gs)
+                per.setdefault(sel, gs)
+                opts.setdefault(sel, []).append(gs)
+    whole = _merge([gs for sel, gs in per.items() if not (len(sel[0]) == 2 and any((sn,) == q[0] for sn in sel[0] for q in per))])
+    more = [whole] if len(per) > 1 else []
+    # 한 성부가 온통 그런 보표에서는 쉼표를 생략한 다른 성부도 같은 셈이다
+    side = []
+    for sel, gs in per.items():
+        if len(sel[0]) == 1 and sel[1] is not None:
+            used = {id(c) for g in whole for c in g}
+            rest = sorted((c for c in real if c.sn == sel[0][0] and c.rest is None and not c.tup and id(c) not in used), key=lambda c: c.x)
+            v, g = F(0), []
+            for c in rest:
+                g, v = g + [c], v + c.dur
+                if v in (F(3, 4), F(3, 2), F(3), F(6)):
+                    side.append(g)
+                    g, v = [], F(0)
+    if side:
+        more.append(_merge([whole, side]))
+    # 보표가 통째로 셋잇단인 마디(앞 쉼표를 생략한 성부가 섞여 길이로는 가릴 수 없다 — For Ever Mine 18마디). 길이가 이미 맞는 성부는 그대로 둔다
+    def whole_staff(sn, use):
+        per = {k: v[min(use, len(v)) - 1] for k, v in opts.items()} if use else {}
+        if (sn, None) in {(sel[0][0], sel[1]) for sel in per if len(sel[0]) == 1}:
+            return list(per[((sn,), None)])
+        if sn in full_ok:                                     # 적힌 길이가 그대로 맞는 보표
+            return []
+        q = [c for c in real if c.sn == sn and not c.tup]
+        gs, rest, turn = [], [c for c in q if c.rest is not None], False
+        tots = [sum((c.dur for c in q if c.rest is None and bool(c.up) == u), F(0)) for u in (True, False)]
+        x0 = min((c.x for c in real), default=0)
+        seq = any(k[0] == (sn,) for k in opts)                # 쉼표까지 치면 마디를 넘는 한 줄 성부
+        if not seq and cap in tots and max(tots) <= cap and min((c.x for c in q if c.rest is None and bool(c.up) == (tots[0] == cap)), default=1e9) < x0 + 1.6 * il:
+            return []
+        for u in (True, False):
+            lane = [c for c in q if c.rest is None and bool(c.up) == u]
+            if not lane:
+                continue
+            if ((sn,), u) in per:
+                gs = _merge([gs, per[((sn,), u)]])
+                turn = True
+            elif not seq and (sum((c.dur for c in lane), F(0)) == cap or not turn and sum((c.dur for c in lane + rest), F(0)) == cap):
+                continue
+            else:
+                gs = _merge([gs, [lane]])
+                turn = True
+        used = {id(c) for g in gs for c in g}
+        left = [c for c in rest if id(c) not in used]
+        return gs + ([left] if turn and left else [])
+    full = []
+    for use, g in [(use, g) for use in (1, 0, 2, 3, 4, 5) if use < 2 or any(len(v) >= use for v in opts.values()) for g in [sns] + [[sn] for sn in sns] + ([[a, b] for a, b in zip(sns, sns[1:])] if len(sns) > 2 else [])]:
+        w = [q for sn in g for q in whole_staff(sn, use)]
+        if w and not any(len(w) == len(o) and {id(c) for q in w for c in q} == {id(c) for q in o for c in q} for o in out + more + full):
+            full.append(w)
+
+    def fits(gs):
+        """마디를 넘던 성부가 모두 줄어 꼭 맞는가"""
+        on = {id(c) for g in gs for c in g}
+        return all(sum((q[0].dur * (F(2, 3) if id(q[0]) in on else 1) for q in cols), F(0)) == cap for cols in lanes)
+    return sorted(out + more + full, key=lambda gs: not fits(gs))[:24]
+
+
+def _regroup(chords):
+    """보표 하나를 통째로 줄인 것은 풀고 나서 박마다 나눈다"""
+    gs = {}
+    for c in chords:
+        if c.tup and c.tup[2] is None and c.on is not None and c.tup[:2] == (3, 2):
+            gs.setdefault(c.tup[3], []).append(c)
+    for g in gs.values():
+        if sum((c.dur for c in g), F(0)) > 2 and len(g) > 3:
+            for c in g:
+                w = F(2) if min(q.base for q in g) >= 1 else F(1)
+                k = int(c.on // w)
+                c.tup = (3, 2, None, hash((c.sn, k, id(g[0]))))
+
+
+def _merge(sets):
+    """음을 함께 쓰는 묶음은 하나로"""
+    out = []
+    for gs in sets:
+        for g in gs:
+            hit = [w for w in out if any(c is q for q in w for c in g)]
+            new = {id(c): c for w in hit for c in w}
+            new.update({id(c): c for c in g})
+            out = [w for w in out if not any(w is h for h in hit)] + [sorted(new.values(), key=lambda c: c.x)]
+    return out
+
+
 _FUEL = [0]       # 한 마디를 푸는 데 쓸 수 있는 걸음 수(복잡한 마디 하나가 몇 분씩 붙들지 않게)
 BAD = 50          # 이 이상이면 풀지 못한 것
 
@@ -374,12 +538,12 @@ def solve(chords, cap, il):
     """시작 시각을 푼다. 어긋나면 숫자를 생략한 셋잇단(앞에서 쓰던 셋잇단이 이어지는 관습)으로 보아 다시 푼다. 반환: (벌점, 끝 시각) 또는 None"""
     base = {id(c): c.base for c in chords}
 
-    def once(gs):
+    def once(gs, rich=True):
         for g in gs:
             for c in g:
                 c.tup = (3, 2, None, id(g[0]))
         r = _solve(chords, cap, il)
-        if r[0] >= 1:                                         # 부딪힘을 피해 보표끼리도 어긋난 자리(Demain fera un an 106마디)
+        if r[0] >= 1 and rich:                                # 부딪힘을 피해 보표끼리도 어긋난 자리(Demain fera un an 106마디)
             on = [(c.on, c.base) for c in chords]
             for tol in (1.1, 1.7):
                 for c in chords:
@@ -401,7 +565,18 @@ def solve(chords, cap, il):
                             break
             for c, (o, b) in zip(chords, on):
                 c.on, c.base = o, b
-        out = (r[0] + 0.1 * len(gs), r[1], [(c.on, c.base, c.tup) for c in chords])
+        if gs and r[0] < BAD:                                 # 한 성부의 음이 다음 음에 못 미쳐 끝나면(사이에 쉼표도 없이) 덜 그럴듯하다
+            for sn, u in {(c.sn, c.up) for g in gs for c in g if c.rest is None}:
+                L = sorted((c for c in chords if c.sn == sn and not c.grace and c.on is not None and (c.rest is not None or c.up == u)), key=lambda c: c.on)
+                for p, q in zip(L, L[1:]):
+                    if p.on < q.on and p.on + p.dur != q.on and not (p.rest is not None or q.rest is not None):
+                        r = (r[0] + 0.2, r[1])
+            # 셋씩 이은 빔을 두고 다른 음만 셋잇단으로 보거나, 한 빔의 일부만 셋잇단으로 보는 것은 어색하다
+            on = {id(c) for g in gs for c in g}
+            for g in beam3:
+                k = sum(id(c) in on for c in g)
+                r = (r[0] + (0.0 if k == len(g) else 0.3 if k == 0 else 1.0), r[1])
+        out = (r[0] + (0.1 if gs else 0), r[1], [(c.on, c.base, c.tup) for c in chords])
         for g in gs:
             for c in g:
                 c.tup = None
@@ -409,23 +584,33 @@ def solve(chords, cap, il):
             c.base = base[id(c)]
         return out
     now = []
+    beam3 = {}
+    for c in chords:
+        if c.group is not None and not c.grace and not c.tup:
+            beam3.setdefault(c.group, []).append(c)
+    beam3 = [g for g in beam3.values() if len(g) % 3 == 0 and len({c.base for c in g}) == 1 and not any(c.dots for c in g)]
     best = once(now)
     if best[0] >= 0.5:
         hid = _hidden(chords, il)
         sets = [[g for g in hid if g[0].sn == sn] for sn in sorted({g[0].sn for g in hid})]
         sets += [hid] + [[g for g in hid if (g[0].sn, g[0].up) == u] for u in sorted({(g[0].sn, g[0].up) for g in hid}, key=str)] + [[g] for g in hid[:16]]
+        imp = _implied(chords, cap, il)
         for _round in range(4):
             top = None
-            for t in sets:
+            for t in sets if _round else [hid] + imp + sets:
                 w = now + [g for g in t if not any(c in q for q in now for c in g)]
                 if len(w) > len(now):
-                    r = once(w)
-                    if r[0] + 0.5 < (top or (best,))[0][0]:
-                        top = (r, w)
+                    r = once(w, t in sets)
+                    if r[0] + 0.5 < best[0]:
+                        cost = r[0] + 0.005 * sum(len(g) for g in w)      # 같은 값이면 적게 고친 쪽
+                        if top is None or cost < top[2]:
+                            top = (r, w, cost)
+                        if t is hid and r[0] < 0.65:
+                            break
             if top is None:
                 break
-            best, now = top
-            if best[0] < 0.5 + 0.1 * len(now):
+            best, now = top[:2]
+            if best[0] < 0.6:
                 break
     if best[0] >= BAD:
         for c in chords:
@@ -433,6 +618,7 @@ def solve(chords, cap, il):
         return None
     for c, (on, b, t) in zip(chords, best[2]):
         c.on, c.base, c.tup = on, b, t
+    _regroup(chords)
     return best[0], best[1]
 
 
@@ -456,12 +642,13 @@ def _solve(chords, cap, il, tol=0.55, glue=None):
             return False
         a, b = sorted(h["y"] for h in p.heads), sorted(h["y"] for h in c.heads)
         return min(abs(v - w) for v in a for w in b) < 1.2 * il or (a[0] < b[-1] and b[0] < a[-1])
+    over = lambda p, c: p.sn == c.sn and p.rest is None and c.rest is None and c.x - p.x < 1.05 * il * min(p.size or 1, c.size or 1)      # 잇따르는 두 음의 머리는 가로로 겹치지 않는다
     cols = []
     for c in ev:
         if cols and glue is not None and c is glue:
             cols[-1].append(c)
-        elif cols and (c.x - cols[-1][-1].x < tol * il or any(clash(p, c) for p in cols[-1])) and not any(
-                p.sn == c.sn and p.rest is None and c.rest is None and p.up == c.up and p.up is not None and abs(p.x - c.x) > 0.9 * il for p in cols[-1]):
+        elif cols and (c.x - cols[-1][-1].x < tol * il or any(clash(p, c) or over(p, c) for p in cols[-1])) and not any(
+                p.sn == c.sn and p.rest is None and c.rest is None and p.up == c.up and p.up is not None and abs(p.x - c.x) > 0.9 * il and not over(p, c) for p in cols[-1]):
             cols[-1].append(c)
         else:
             cols.append([c])
@@ -502,7 +689,7 @@ def _solve(chords, cap, il, tol=0.55, glue=None):
                 mine = [z[0] for z in open_ if z[1].sn == c.sn and (z[1].up is None or c.up is None or z[1].up == c.up)]
                 if mine and t not in mine:
                     u = min(mine, key=lambda v: abs(v - t))
-                    if 0 < abs(u - t) < F(1, 4) and len(cols[i]) > 1:
+                    if len(cols[i]) > 1 and 0 < abs(u - t) < (F(1, 2) if min(abs(c.x - q.x) for q in cols[i] if q is not c) > 0.9 * il else F(1, 4)):
                         c.on = u
         now = [z for z in open_ if not any(c.on != t and z[0] == c.on and z[1].sn == c.sn for c in cols[i])] + [(c.on + c.dur, c) for c in cols[i]]
         # 이 자리에서 시작한 음들은, 끝이 정확히 t인 앞 음들을 잇는다
@@ -570,8 +757,11 @@ def barlines(vec, grp, heads_x=()):
     """한 줄의 마디선 x: 모든 보표의 첫 줄부터 끝 줄까지 꼭 맞게 그은 세로선(기둥은 보표마다 끝이 다르다). 겹줄은 가장 오른쪽 하나"""
     il = (grp[0][4] - grp[0][0]) / 4.0
     xs = []
-    for x, y0, y1, w in vec["vlines"]:
-        if all(any(abs(v[0] - x) < 0.3 * il and v[1] < ys[0] + 0.25 * il and v[2] > ys[4] - 0.25 * il for v in vec["vlines"]) for ys in grp) \
+    edge = [y for ys in grp for y in (ys[0], ys[4])]
+    fit = lambda y: any(abs(y - e) < 0.3 * il for e in edge)
+    tight = [v for v in vec["vlines"] if fit(v[1]) and fit(v[2])]      # [v11.20] 보표마다 세로로 긴 화음 기둥이 우연히 한 줄로 선 자리(Wehmut 13마디)는 끝이 오선에 맞지 않는다
+    for x, y0, y1, w in tight:
+        if all(any(abs(v[0] - x) < 0.3 * il and v[1] < ys[0] + 0.25 * il and v[2] > ys[4] - 0.25 * il for v in tight) for ys in grp) \
                 and any(y0 < ys[0] + 0.25 * il and y0 > ys[0] - 0.25 * il for ys in grp):
             xs.append(x)
     out = []
@@ -651,7 +841,7 @@ def read(score, staff_groups):
         m, cs, il = r["m"], r["chords"], r["il"]
         r["cap"], r["caps"] = _nominal(score, m), None
         r["nom"] = r["cap"]
-        _FUEL[0] = 40000
+        _FUEL[0] = 60000
         r["b0"] = {id(c): (c.base, c.tup) for c in cs}
         want = (getattr(score, "_staff_meter", None) or {}).get(n)
         if want and r["sure"] and any(c.rest is None for c in cs) and _by_meter(score, r, want):
@@ -661,7 +851,7 @@ def read(score, staff_groups):
             r["state"] = [(c.on, c.base, c.tup) for c in cs]
         if r["res"] is None or r["res"][0] >= 1 or r["res"][1] != r["cap"]:
             free[n] = _free(cs, il, r["cap"]) if r["sure"] else None
-            _FUEL[0] = 40000
+            _FUEL[0] = 60000
             if r["sure"] and (r["res"] is None or r["res"][0] >= 1):
                 _by_part(score, r)
                 if r["caps"]:
@@ -792,7 +982,7 @@ def meters(score, staff_groups, carry=None):
     score._staff_meter, score._staff_ts_end = {}, None
     if not usable(gl, getattr(score, "_vectors", None)) or not ms:
         return
-    at, tail = {}, {}
+    at, tail, both = {}, {}, {}
     score._tail_meter = None
     for sid, grp in (staff_groups or {}).items():
         il = (grp[0][4] - grp[0][0]) / 4.0
@@ -801,6 +991,14 @@ def meters(score, staff_groups, carry=None):
             sg = time_signatures(gl, [ys])
             sg += [{"beats": 4 if g["code"] == 0xE08A else 2, "beat_type": 4 if g["code"] == 0xE08A else 2, "symbol": "common" if g["code"] == 0xE08A else "cut", "x0": g["x0"], "x1": g["x1"]}
                    for g in gl if g.get("code") in (0xE08A, 0xE08B) and abs(_mid(g)[1] - ys[2]) < 0.6 * il and not any(abs(g["x0"] - q["x0"]) < 2 * il for q in sg)]
+            # [v11.20] C(4/4)와 12/8을 나란히 찍은 악보(For Ever Mine): 음은 C로 적고 셋잇단으로 읽는다. 둘 다 그대로 그린다
+            for s in sg:
+                if not s.get("symbol") and s["beats"] % 3 == 0 and s["beat_type"] == 8:
+                    c = [g for g in gl if g.get("code") in (0xE08A, 0xE08B) and abs(_mid(g)[1] - ys[2]) < 2.6 * il and abs(_mid(g)[0] - (s["x0"] + s["x1"]) / 2.0) < 4.5 * il]
+                    n = {0xE08A: (4, 4), 0xE08B: (2, 2)}[c[0]["code"]] if c else None
+                    if n and F(s["beats"], 8) == F(3, 2) * F(*n):
+                        s["both"], s["beats"], s["beat_type"] = ((s["beats"], 8, None), c[0]), *n
+            sg = [s for s in sg if not (s.get("symbol") and any(q.get("both") for q in sg))]
             for s in sg:
                 x = (s["x0"] + s["x1"]) / 2.0
                 m = next((m for i, m in enumerate(line) if (i == 0 or m._src_bounds[0] - 0.3 * il < x) and x < m._src_bounds[1]), None)
@@ -809,6 +1007,10 @@ def meters(score, staff_groups, carry=None):
                         tail.setdefault(line[-1].number, {})[sn] = (s["beats"], s["beat_type"])
                     continue
                 at.setdefault(m.number, {}).setdefault(sn, (s["beats"], s["beat_type"], s.get("symbol")))
+                if s.get("both"):
+                    both[m.number] = s["both"][0]
+                    from .glyph_symbols import _figure
+                    _figure(score, s["both"][1], staff_groups)
     start = getattr(carry, "staff", None)
     cur = tuple(carry[:2]) if carry and carry[0] and carry[1] else (score.beats, score.beat_type)
     state = dict(start) if start else None                    # {보표: (분자, 분모)} — 보표마다 다를 때만
@@ -829,7 +1031,7 @@ def meters(score, staff_groups, carry=None):
                 if len(set(state.values())) == 1:
                     state = None
             sym = got[min(got)][2]
-            m.ts_printed = (*new, sym) if m.number not in hidden else None
+            m.ts_printed = (both.get(m.number) or (*new, sym)) if m.number not in hidden else None
             if m.number in hidden:
                 m.staff_ts = {}                                # 값만 바뀌고 찍히지는 않는다
             if i == 0:
@@ -993,6 +1195,46 @@ def apply(score, staff_groups):
     return done
 
 
+_KEEP = ("kind", "duration_base", "dotted", "double_dot", "in_triplet", "tup_actual", "tup_normal", "tup_gid", "tup_src", "tup_hide", "voice_no", "staff_no", "home", "chord_group", "beam_group",
+         "is_grace", "breve", "exact_rest", "exact_on", "trem2", "src_stem", "src_beams", "stem_dir_img", "knee", "head", "src_bbox", "src_x")
+
+
+def lock(score):
+    """[v11.20] 정확히 읽은 마디의 음과 길이를 적어 둔다. 그림을 보고 짐작하는 뒤 단계(두 보표 빔·빔 끊기·자기 점검)가 이미 맞는 길이를 고쳐
+    틀리게 만든 곡이 있었다(Ich will meine Seele tauchen: 8분음표 베이스를 32분음표로)"""
+    ex = getattr(score, "_exact", None) or {}
+    out = {}
+    for r in ex.values():
+        m = r["m"]
+        es = [e for e in m.elements]
+        if es and all(getattr(e, "exact_on", None) is not None or e.is_grace for e in es) and any(q is m for q in score.measures):
+            out[id(m)] = (m, es, [{k: getattr(e, k, None) for k in _KEEP} for e in es], m.target_capacity, getattr(m, "staff_caps", None))
+    score._locked = out
+
+
+def restore(score):
+    """적어 둔 대로 되돌린다 → 되돌린 마디 번호들"""
+    done = set()
+    for m, es, vals, cap, caps in (getattr(score, "_locked", None) or {}).values():
+        if not any(q is m for q in score.measures):
+            continue
+        same = {id(e) for e in es}
+        if {id(e) for e in m.elements} != same:
+            gone = [e for e in m.elements if id(e) not in same]
+            for a in list(score.arcs):
+                if any(a.start is g or a.stop is g for g in gone):
+                    score.arcs.remove(a)
+            m.elements[:] = sorted(es, key=lambda e: e.src_x or 0)
+            done.add(m.number)
+        for e, v in zip(es, vals):
+            for k, x in v.items():
+                if getattr(e, k, None) != x:
+                    setattr(e, k, x)
+                    done.add(m.number)
+        m.target_capacity, m.staff_caps = cap, caps
+    return sorted(done)
+
+
 def _put(score, m, r, bg, cg, full, ks):
     from score.model import Element
     grp, il, cap = r["grp"], r["il"], r["cap"]
@@ -1080,6 +1322,15 @@ def _put(score, m, r, bg, cg, full, ks):
                 e.beam_group = gmap[c.group] if c.group is not None else -1
             new.append(e)
             first.setdefault(c.sn, []).append((x, e))
+    gs = {}
+    for e in new:                                             # 두 보표에 걸친 빔
+        e.knee, e.beam_cut = False, None
+        if e.kind == "note" and not e.is_grace and e.beam_group is not None and e.beam_group >= 0:
+            gs.setdefault(e.beam_group, []).append(e)
+    for q in gs.values():
+        if len({e.staff_no for e in q}) > 1 and len({e.stem_dir_img for e in q}) > 1:
+            for e in q:
+                e.knee = True
     a, b = m._src_bounds[0], m._src_bounds[1]
     keep = set(map(id, new))
     gone = [e for e in m.elements if id(e) not in keep]

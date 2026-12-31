@@ -1647,7 +1647,8 @@ def _draw_system_header(d, sysL, header, F, ss, xoff, lines):
         if sh_.get("time") is not None:
             # [v2.30] 원본 박자표 가운데 — [v3.20] 조바꿈으로 조표가 길어져 닿으면 조표 뒤로
             tx = max(X(sh_["time"]), (last_acc + ss * 1.7) if n_acc else 0)
-        if sys_ts and sysL.index != 0:
+        both = sys_ts and sys_ts[1] == 8 and sys_ts[0] * header["beat_type"] * 2 == 3 * header["beats"] * 8      # [v11.20] C와 12/8을 함께 찍은 악보: 세기는 4/4, 그리기는 12/8
+        if sys_ts and (sysL.index != 0 or both):
             _draw_time_sig_at(d, tx, lines, top, ss, sys_ts[0], sys_ts[1], sys_ts[2])
         else:
             _draw_time_sig_at(d, tx, lines, top, ss, header["beats"], header["beat_type"],

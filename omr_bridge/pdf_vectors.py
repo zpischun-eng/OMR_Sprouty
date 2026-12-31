@@ -162,7 +162,7 @@ def sync_slurs(score, vec, groups):
             if e.kind == "note" and e.src_bbox:
                 by.setdefault(m.system, []).append((m, e))
     old = list(score.arcs)
-    new, halves = [], []
+    new, halves, floats = [], [], []
     for v in vec["slurs"]:
         c = v["curve"]
         sid = _system(groups, (c[1] + c[7]) / 2.0)
@@ -206,6 +206,9 @@ def sync_slurs(score, vec, groups):
                 # 가운데에서 한쪽 음을 찾지 못했다 — 곡선은 그대로 그리되 한쪽 음에만 단다
                 pass
             halves.append((sid, h.staff_no, side, v, h))
+        else:                                                 # [v11.20] 음에서 멀리 떨어져 떠 있는 이음줄(Ich will meine Seele tauchen 18마디): 모양만 그대로 그린다
+            h = min((e for _m, e in ns), key=lambda e: abs(_cx(e) - c[0]) + 0.3 * abs(_cy(e) - c[1]))
+            floats.append((h, v))
     done = set()
     sids = sorted(groups)
     for i, sid in enumerate(sids[:-1]):                      # 줄 끝에서 나간 것과 다음 줄 머리로 들어온 것: 보표·방향이 같고 수가 같으면 위에서부터 짝짓는다
@@ -230,6 +233,8 @@ def sync_slurs(score, vec, groups):
         if id(h) not in done:
             e = h[4]
             e.half_arcs = list(e.half_arcs or []) + [{"curve": h[3]["curve"], "poly": h[3]["poly"], "above": h[3]["above"], "side": h[2]}]
+    for e, v in floats:
+        e.half_arcs = list(e.half_arcs or []) + [{"curve": v["curve"], "poly": v["poly"], "above": v["above"], "side": "out"}]
     score.arcs[:] = new
     for m in score.measures:
         for e in m.elements:
@@ -239,7 +244,7 @@ def sync_slurs(score, vec, groups):
             a.start.tie_start = a.stop.tie_stop = True
         else:
             a.start.slur_start = a.stop.slur_stop = True
-    return len(new) + len(halves)
+    return len(new) + len(halves) + len(floats)
 
 
 def sync_hairpins(score, vec, groups):
@@ -352,8 +357,31 @@ def sync_lines(score, vec, groups):
     return n
 
 
+def sync_lyric_lines(score, vec, groups):
+    """[v11.20] 길게 끄는 음절의 밑줄: 가사가 달린 보표 아래에 따로 그은 가로선"""
+    from .glyph_symbols import _figure
+    n = 0
+    sung = {(m.system, e.staff_no) for m in score.measures for e in m.elements if e.lyrics}
+    for sid, grp in (groups or {}).items():
+        for sn, ys in enumerate(grp, 1):
+            if (sid, sn) not in sung:
+                continue
+            il = (ys[4] - ys[0]) / 4.0
+            nx = grp[sn][0] if sn < len(grp) else ys[4] + 9 * il
+            for x0, x1, y, w in vec["hlines"]:
+                if x1 - x0 < 1.0 * il or not ys[4] + 2.2 * il < y < min(nx - 1.0 * il, ys[4] + 9 * il):
+                    continue
+                near = [g for g in score._glyphs or [] if 0xE0A0 <= (g.get("code") or 0) <= 0xE0FF and x0 - 0.3 * il < (g["x0"] + g["x1"]) / 2.0 < x1 + 0.3 * il
+                        and abs((g["y0"] + g["y1"]) / 2.0 - y) < 6 * il and x1 - x0 < 3.5 * il]
+                if near:                                      # 덧줄
+                    continue
+                h = max(1.0, w) / 2.0
+                n += _figure(score, {"x0": x0, "x1": x1, "y0": y - h, "y1": y + h, "poly": [[(0.0, 0.0), (x1 - x0, 0.0), (x1 - x0, 2 * h), (0.0, 2 * h)]]}, groups)
+    return n
+
+
 def run(score, groups):
     vec = getattr(score, "_vectors", None)
-    if not vec or not any(vec.get(k) for k in ("slurs", "hairpins", "dashed", "lines")):
+    if not vec or not any(vec.get(k) for k in ("slurs", "hairpins", "dashed", "lines", "hlines")):
         return 0
-    return sync_slurs(score, vec, groups) + sync_hairpins(score, vec, groups) + sync_lines(score, vec, groups)
+    return sync_slurs(score, vec, groups) + sync_hairpins(score, vec, groups) + sync_lines(score, vec, groups) + sync_lyric_lines(score, vec, groups)

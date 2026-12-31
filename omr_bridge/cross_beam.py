@@ -71,7 +71,8 @@ def run(score, gray, staff_groups):
     out = set()
     nxt = max([e.beam_group for m in score.measures for e in m.elements if e.beam_group is not None] + [0]) + 1
     for sid, grp in (staff_groups or {}).items():
-        ms = [m for m in score.measures if m.system == sid and getattr(m, "_src_bounds", None)]
+        ms = [m for m in score.measures if m.system == sid and getattr(m, "_src_bounds", None)
+              and not any(getattr(e, "exact_on", None) is not None for e in m.elements)]      # [v11.20] PDF의 도형에서 정확히 읽은 마디는 빔도 이미 안다
         for k in range(len(grp) - 1):
             up_ys, lo_ys = grp[k], grp[k + 1]
             il = _il(up_ys)

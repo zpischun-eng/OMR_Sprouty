@@ -1234,6 +1234,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         if score._vectors:
             _page_meter(score, carry_time)
             _exact(score, pm.staff_groups, fresh=True, notes=pm.notes, carry=carry_time)
+        from omr_bridge import exact_reader as _xr
+        _xr.lock(score)                                                                  # [v11.20]
         from omr_bridge import pdf_vectors as _pvc
         from omr_bridge import glyph_sync as _gs
         from omr_bridge import glyph_fill as _gf                                          # [v10.60]
@@ -1279,7 +1281,9 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
         seal_recognized(score)
         if _pvc.run(score, pm.staff_groups):
             pm.notes.append("이음줄과 쐐기를 PDF의 도형에서 정확히 읽었습니다")
+        _xr.restore(score)
         pm.notes += _sc.run(pm, doc.stacked_bgr, _gl)
+        _xr.restore(score)
         _ts = _gs.chord_tie_strands(score, _gl, pm.staff_groups)
         if _ts:
             pm.notes.append("화음 붙임줄의 빠진 가닥을 원본에서 찾아 넣었습니다: " + ", ".join(f"{v}마디" for v in _ts))
@@ -1301,8 +1305,8 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             _gs.column_dots(score, _gl, score._glyphs, pm.staff_groups)
             _gs.tuplets_from_digits(score, score._glyphs, pm.staff_groups)
             _gs.place_digits(score, _gl, score._glyphs, pm.staff_groups)
+        _xr.restore(score)
         if score._vectors:
-            from omr_bridge import exact_reader as _xr
             _xr.repitch(score)
         seal_recognized(score)
         _ft.flag_widths(pm.score, _gl, pm.staff_groups)                                  # [v10.04] 이음줄을 다 맞춘 뒤에(꼬리에 걸친 짧은 붙임줄 — 잠보 13마디)
@@ -1450,10 +1454,13 @@ def drop_tail_measures(score, ctx):
             continue
         m, b, il = ms[-1], getattr(ms[-1], "_src_bounds", None), (grp[0][4] - grp[0][0]) / 4.0
         nx = next((q for q in score.measures if q.number == m.number + 1), None)
-        if nx is None or not b or not any(q.time_sig_change or getattr(q, "key_change", None) is not None for q in (m, nx)) or not m.elements:
+        gl = ctx.get("glyphs") or []
+        # [v11.20] 박자가 바뀐 것을 아직 모르는 때도 있다(Le Rêve 13마디 뒤 12/8): 줄 끝에 박자표 글자가 있으면 예고다
+        cue = b and any((g["key"].startswith("ts") or 0xE080 <= (g.get("code") or 0) <= 0xE08B) and g["x0"] > b[0] - 0.3 * il
+                        and grp[0][0] - il < (g["y0"] + g["y1"]) / 2.0 < grp[-1][4] + il for g in gl)
+        if nx is None or not b or not (cue or any(q.time_sig_change or getattr(q, "key_change", None) is not None for q in (m, nx))) or not m.elements:
             continue
         # [v10.50] 예고 조표의 ♮·♯을 2분음표로 읽은 것도(귀로 5마디): 글꼴로 읽은 쪽인데 그 자리에 머리는 없고 조표 글자가 있다
-        gl = ctx.get("glyphs") or []
         at = lambda e, ks: any(g["key"] in ks and g["x0"] - 0.6 * il < e.src_bbox[0] + e.src_bbox[2] / 2.0 < g["x1"] + 0.6 * il
                                and g["y0"] - 0.6 * il < e.src_bbox[1] + e.src_bbox[3] / 2.0 < g["y1"] + 0.6 * il for g in gl)
         fake = lambda e: bool(gl and e.src_bbox and e.kind == "note" and at(e, ("sharp", "flat", "natural")) and not at(e, ("head", "half", "whole", "xhead")))

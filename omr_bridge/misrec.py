@@ -437,6 +437,14 @@ CATALOG = dict([
     _e("X06", "영문 가사 글자가 커서 서로 겹침",
        "(그리기)", "아직 고치지 않음", "—", "—", "Sorry Sorry", "open"),
 
+    # ───────────────────────────── v11.20 — 시작 시각이 어긋난 가곡
+    _e("X73", "정확히 읽은 음 길이를 뒤 단계가 고쳐 틀리게 만듦", "해당 없음(우리 처리 순서의 문제)", "정확히 읽은 마디는 길이·성부·시각을 적어 두었다가(lock) 그림을 보고 짐작하는 단계 뒤에 되돌린다(restore)", "exact_reader.lock/restore, cross_beam.run", "11.20", "Ich will meine Seele tauchen 2~20마디"),
+    _e("X74", "숫자를 생략한 셋잇단음표(빔 없는 음·4분음표)를 보통 음표로 읽어 마디가 길어짐", "보통 음표로 읽음", "적힌 길이로는 마디를 넘고 셋씩 묶어 줄이면 꼭 맞는 성부를 찾아 셋잇단으로 푼다", "exact_reader._implied", "11.20", "So stehn wir 3~51마디, For Ever Mine"),
+    _e("X75", "다른 성부의 빔까지 세어 16분음표를 64분음표로 읽음", "읽음(우리가 빔 임자를 잘못 정함)", "기둥 끝에 닿은 빔과 나란히 고른 간격으로 선 빔만 그 음의 것으로 센다", "exact_reader._own_beams", "11.20", "Im wunderschönen Monat Mai 7마디"),
+    _e("X76", "마디가 통째로 빠지고 뒤의 마디가 다른 줄에 놓임", "읽었으나 내보내다 오류가 나 버림(Error visiting Measure)", "쐐기와 음의 연결을 뗀 사본에서 다시 내보내 빠진 마디만 가져온다", "lost_measures.restore", "11.20", "Le Rêve 34·35마디 등"),
+    _e("X77", "빽빽한 덧줄을 오선으로 잡아 보표가 한두 줄 어긋남", "덧줄을 오선으로 읽음", "PDF의 선에서 참 오선을 알아 견주고, 다르면 덧줄을 지운 그림으로 그 쪽만 다시 읽는다", "true_staves, BookJob._reread_staves", "11.20", "Wehmut 16~23마디"),
+    _e("X78", "C와 12/8을 함께 찍은 악보의 박자", "12/8로 읽음", "세기는 C(4/4)로, 그리기는 둘 다 원본 그대로", "exact_reader.meters", "11.20", "For Ever Mine"),
+    _e("X79", "길게 끄는 가사의 밑줄·음에서 멀리 떨어진 이음줄이 빠짐", "못 읽음", "PDF의 선과 곡선을 그대로 그린다", "pdf_vectors.sync_lyric_lines, sync_slurs", "11.20", "For Ever Mine, Ich will meine Seele tauchen 18마디"),
     # ───────────────────────────── v11.10 — 두 보표 빔의 쪽 위치, 실패한 쪽만 따로 읽기
     _e("X71", "둘째 쪽부터 두 보표에 걸친 빔의 기둥이 쪽 전체를 가로지름", "읽음(우리가 그릴 때 쪽 위치를 빼지 않음)", "그릴 때 쪽의 자리를 뺀다. 같은 쪽을 1쪽과 2쪽으로 그려 견주는 검사(tools/check_page_shift.py)를 둔다", "render._draw_knee", "11.10", "Love went a-riding 4~6쪽 등 24곡"),
     _e("X72", "한 쪽이 실패하면 그 곡 전체가 실패함", "폭이 0인 글자 모양을 저장하고 제 파일을 다시 못 읽음, 또는 한 쪽을 악장 둘로 나눔", "빈 글자 모양을 채워 넣고, 그래도 안 되면 그 쪽만 새 책으로 따로 읽는다", "book.fill_empty_runs, BookJob._process_solo", "11.10", "Tarentelle 7쪽, Gestillte Sehnsucht 5쪽"),

@@ -81,7 +81,7 @@ def _align(a, b):
         n = max(sum(x.values()), sum(y.values()))
         return 1.0 if n == 0 else sum((x & y).values()) / n
     n, m = len(A), len(B)
-    if n == m:
+    if n == m and sum(sim(x, y) for x, y in zip(A, B)) >= 0.8 * n:      # [v11.20] 수가 같아도 하나 빠지고 하나 더 셌으면 짝을 찾는다
         return [(i, i) for i in range(n)]
     S = [[0.0] * (m + 1) for _ in range(n + 1)]
     for i in range(n - 1, -1, -1):
