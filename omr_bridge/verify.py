@@ -1561,6 +1561,13 @@ def write_reports(out_dir, items, folder="", app_version="", total=None, timing=
                      "error": (it.get("error", "") or "").split("\n")[0][:200], "id": it["id"]})
     rows.sort(key=lambda r: (r["status"] == "ok", -(r["diff_score"] or 0)))
     cols = list(rows[0].keys()) if rows else ["file"]
+    if any((it.get("truth") or {}).get("diff") for it in items):      # [v11.10] 정답과 다른 마디: 빠진 음·더한 음(시작:음/길이, 4분음표 = 1)
+        with open(out_dir / "truth_diff.csv", "w", encoding="utf-8-sig", newline="") as f:
+            w_ = csv.writer(f)
+            w_.writerow(["file", "measure", "our_measure", "missing", "extra"])
+            for it in items:
+                for a_, b_, x_, y_ in (it.get("truth") or {}).get("diff") or []:
+                    w_.writerow([it["file"], a_, b_ or "", x_, y_])
     with open(out_dir / "summary.csv", "w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, fieldnames=cols)
         w.writeheader()
@@ -1806,7 +1813,7 @@ def make_send_zip(out_dir, items, summary, per_type=70, per_file=2, max_mb=14):
     budget = max_mb * 1024 * 1024
     with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
         for name in ("summary.csv", "blobs.csv", "summary.json", "causes.csv", "runs.csv", "ai_log.csv",
-                     "unrecognized.csv", "fallback.csv"):
+                     "unrecognized.csv", "fallback.csv", "truth_diff.csv"):
             if (out_dir / name).exists():
                 z.write(out_dir / name, name)
         fails = [{"file": it["file"], "error": it.get("error"), "trace": it.get("trace")}

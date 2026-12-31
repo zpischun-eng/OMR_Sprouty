@@ -66,6 +66,13 @@ def notes(src):
     return out
 
 
+def _say(c, most=40):
+    """음 묶음을 짧은 글로: 시작:음이름옥타브/길이"""
+    acc = {1: "#", -1: "b", 2: "##", -2: "bb"}
+    v = [f"{t[0]}:{t[1]}{acc.get(t[3], '')}{t[2]}/{t[4]}" + (f"x{n}" if n > 1 else "") for t, n in sorted(c.items())]
+    return " ".join(v[:most]) + (f" …({len(v)})" if len(v) > most else "")
+
+
 def _align(a, b):
     """마디 수가 달라도(마디를 나누거나 합쳐 읽음) 내용이 비슷한 마디끼리 짝짓는다 → [(정답 i 또는 None, 우리 j 또는 None)]"""
     A, B = [Counter(k[1:3] for k in q.elements()) for q in a], [Counter(k[1:3] for k in q.elements()) for q in b]
@@ -101,7 +108,7 @@ def grade(truth, ours):
     a, b = notes(truth), notes(ours)
     hit = {"pitch": 0, "onset": 0, "full": 0}
     na, nb = sum(sum(q.values()) for q in a), sum(sum(q.values()) for q in b)
-    perfect, bad = 0, []
+    perfect, bad, diff = 0, [], []
     for i, j in _align(a, b):
         x, y = a[i] if i is not None else Counter(), b[j] if j is not None else Counter()
         for k, f in (("pitch", lambda t: t[1:4]), ("onset", lambda t: t[:4]), ("full", lambda t: t)):
@@ -116,5 +123,6 @@ def grade(truth, ours):
                 perfect += 1
             else:
                 bad.append((i + 1, None if j is None else j + 1))
+                diff.append((i + 1, None if j is None else j + 1, _say(x - y), _say(y - x)))
     f1 = {k: round(200.0 * v / max(1, na + nb), 2) for k, v in hit.items()}
-    return {**f1, "notes": na, "ours": nb, "measures": len(a), "perfect": perfect, "bad": bad}
+    return {**f1, "notes": na, "ours": nb, "measures": len(a), "perfect": perfect, "bad": bad, "diff": diff}

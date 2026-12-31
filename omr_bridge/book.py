@@ -135,7 +135,9 @@ def fill_empty_runs(omr, n: int) -> int:
     def fill(m):
         size = {k: int(v) for k, v in re.findall(r'(width|height)="(\d+)"', m[1])}
         done[0] += 1
-        return m[1] + ">" + "<runs></runs>" * size["width" if "VERTICAL" in m[1] else "height"] + "</run-table>"
+        k = "width" if "VERTICAL" in m[1] else "height"
+        head = m[1] if size[k] else m[1].replace(f'{k}="0"', f'{k}="1"')      # [v11.10] 폭이 0이면 채울 줄도 0개라 그대로 비어 있었다
+        return head + ">" + "<runs></runs>" * max(1, size[k]) + "</run-table>"
     with zipfile.ZipFile(omr) as zi, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zo:
         for i in zi.infolist():
             d = zi.read(i)
@@ -255,7 +257,11 @@ class BookJob:
         검사: ① .omr에 그 장이 있다 ② 마디 수(.omr stack = .mxl 첫 파트 measure) ③ 머리 수 ≥ 음 수."""
         import re
         import zipfile
-        done = [n for n in self._meta().get("done", []) if (self.dir / f"sheet{n}.mxl").exists()]
+        solo = set(self._meta().get("solo") or [])           # 따로 읽은 쪽은 제 책 하나에 둘 다 있어 어긋날 일이 없다
+        lost = [n for n in solo if not self._solo(n).omr.exists()]
+        if lost:
+            return lost
+        done = [n for n in self._meta().get("done", []) if (self.dir / f"sheet{n}.mxl").exists() and n not in solo]
         if not done:
             return []
         bad = []
@@ -295,6 +301,8 @@ class BookJob:
                 pass
         meta = self._meta()
         meta["done"] = []
+        for q in meta.pop("solo", None) or []:
+            shutil.rmtree(self.dir / f"solo{q}", ignore_errors=True)
         self._save_meta(meta) if hasattr(self, "_save_meta") else None
 
     def is_done(self, n: int) -> bool:
@@ -304,10 +312,59 @@ class BookJob:
         return str(self.dir / f"sheet{n}.mxl")
 
     # ------------------------------------------------------------ 인식
+    # ---- [v11.10] 책으로 잇는 인식이 실패한 쪽은 그 쪽만 따로
+    _alone = False
+
+    def _solo(self, n: int):
+        """n쪽만 담은 한 쪽짜리 책. 책으로 이어 읽으면 저장 파일에 든 앞 장의 흠 때문에 그 쪽부터 끝까지 실패한다
+        ("sheet is null" · 악장 둘로 나뉨 — 가곡 164곡 중 4곡). 그 쪽만 새 책으로 읽으면 앞 장과 얽히지 않는다."""
+        import copy
+        job = copy.copy(self)
+        job._alone, job.n_pages = True, 1
+        job.dir = self.dir / f"solo{n}"
+        job.omr, job.tif = job.dir / "book.omr", job.dir / "book.tif"
+        return job
+
+    def _where(self, n: int):
+        """n쪽의 인식 결과가 있는 곳: (책, 그 책에서의 장 번호)"""
+        if not self._alone and n in (self._meta().get("solo") or []):
+            return self._solo(n), 1
+        return self, n
+
+    def _process_solo(self, n: int, timeout_sec: int):
+        import cv2
+        self.prepare()
+        job = self._solo(n)
+        job.dir.mkdir(parents=True, exist_ok=True)
+        if not job.tif.exists():
+            ok, im = cv2.imreadmulti(str(self.tif), start=n - 1, count=1, flags=cv2.IMREAD_GRAYSCALE)
+            if not ok or not im or not cv2.imwritemulti(str(job.tif), [im[0]], [cv2.IMWRITE_TIFF_COMPRESSION, 5]):
+                raise RuntimeError(f"{n}페이지 그림을 따로 떼어 내지 못했습니다")
+            job._save_meta({"done": [], "crops": [[0, 0]]})
+        job.process_sheet(1, timeout_sec=timeout_sec)
+        shutil.copyfile(job.mxl(1), self.mxl(n))
+        meta = self._meta()
+        meta["solo"] = sorted(set(meta.get("solo") or []) | {n})
+        meta["done"] = sorted(set(meta.get("done") or []) | {n})
+        self._save_meta(meta)
+
     def process_sheet(self, n: int, timeout_sec: int = 600):
         """n번째 장을 인식한다(앞 장들이 끝나 있어야 한다). 실패하면 RuntimeError."""
         if self.is_done(n):
             return
+        if not self._alone and self.n_pages > 1:
+            if n > 1 and self._meta().get("solo"):           # 앞에서 이미 책이 깨졌다 — 바로 따로 읽는다
+                return self._process_solo(n, timeout_sec)
+            try:
+                return self._process_in_book(n, timeout_sec)
+            except RuntimeError as ex:
+                try:
+                    return self._process_solo(n, timeout_sec)
+                except RuntimeError as ex2:
+                    raise RuntimeError(f"{ex}\n--- 이 쪽만 따로 읽은 결과 ---\n{ex2}") from ex
+        return self._process_in_book(n, timeout_sec)
+
+    def _process_in_book(self, n: int, timeout_sec: int = 600):
         from omr_bridge.audiveris_runner import find_audiveris_bin
         env = os.environ.copy()
         env["LANG"] = env["LC_ALL"] = "C.utf8"
@@ -348,7 +405,8 @@ class BookJob:
                     with _op():
                         _run_tree(cmd2, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
         out_mxl = self.dir / "book.mxl"
-        if not out_mxl.exists() and list(self.dir.glob("book.mvt*.mxl")):
+        two = not out_mxl.exists() and self._sheet_in_omr(n) and "{Score 2}" in log.read_text(encoding="utf-8", errors="replace")
+        if not out_mxl.exists() and (two or list(self.dir.glob("book.mvt*.mxl"))):      # [v11.10] 둘로 나누다 내보내기까지 실패한 것도(Gestillte Sehnsucht 5쪽)
             # [v10.10] 들여쓴 줄(D.S. 뒤·코다 등)을 새 악장으로 보고 악보를 둘로 나눠 내보냈다 → 들여쓰기를 무시하고 이 장만 다시
             for q in self.dir.glob("book.mvt*.mxl"):
                 q.unlink()
@@ -406,7 +464,8 @@ class BookJob:
 
     # ------------------------------------------------------------ 페이지 그림·문서
     def picture_size(self, n: int):
-        with zipfile.ZipFile(self.omr) as z:
+        jb_, n = self._where(n)
+        with zipfile.ZipFile(jb_.omr) as z:
             root = ET.fromstring(z.read(f"sheet#{n}/sheet#{n}.xml"))
         pic = root.find(".//picture")
         return int(pic.get("width")), int(pic.get("height"))
@@ -429,9 +488,10 @@ class BookJob:
         from omr_bridge.document_adapter import DocumentResult, PageInfo, attach_pdf_text
         img = self.page_image(n)
         h, w = img.shape[:2]
-        mr = build_ctx(str(self.omr), self.mxl(n), w, h, 1.0, sheet=n)
+        jb_, sn_ = self._where(n)
+        mr = build_ctx(str(jb_.omr), self.mxl(n), w, h, 1.0, sheet=sn_)
         ctx = mr.ctx
-        ctx["_omr_path"] = str(self.omr)
+        ctx["_omr_path"] = str(jb_.omr)
         ctx["image_clean"] = np.zeros((h, w), dtype=np.uint8)
         warns = []
         if ctx.get("staves"):
@@ -447,8 +507,9 @@ class BookJob:
 
     def logical_parts(self, n: int):
         """n번째 장의 줄(시스템)마다 보표별 논리 파트 번호(0부터) 목록. 없으면 None."""
+        jb_, n = self._where(n)
         try:
-            with zipfile.ZipFile(self.omr) as z:
+            with zipfile.ZipFile(jb_.omr) as z:
                 root = ET.fromstring(z.read("book.xml"))
         except Exception:
             return None

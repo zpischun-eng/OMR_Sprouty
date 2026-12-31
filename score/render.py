@@ -2429,6 +2429,7 @@ def _chord_anchor(notes_c, stem_up, layout):
 def _draw_knee(d, notes, layout, F, ss, xoff=0):
     """[v10.90] 두 보표에 걸친 빔: 빔은 원본 자리에 그대로, 기둥은 음마다 제 방향으로 빔까지."""
     kx, ky = F * getattr(layout, "src_sx", 1.0), F * getattr(layout, "src_sy", 1.0)
+    at = lambda y: _src_y(layout, F, y)                      # [v11.10] 둘째 쪽부터는 쪽의 자리를 빼야 한다(빠뜨려 기둥이 쪽 전체를 가로질렀다)
     slots, seen = {}, set()
     for g in notes:
         cg = getattr(g.element, "chord_group", -1)
@@ -2438,14 +2439,14 @@ def _draw_knee(d, notes, layout, F, ss, xoff=0):
         up = getattr(e, "stem_dir_img", None) == "up"
         anc = _chord_anchor(mem, up, layout) if len(mem) > 1 else mem[0]
         st = e.src_stem
-        by = (st[1] if up else st[2]) * ky if st else None
+        by = at(st[1] if up else st[2]) if st else None
         for g in mem:
             _draw_note(d, g, layout, F, ss, xoff, beam_y=by, stem_up=up, draw_flags=False, draw_stem=(g is anc))
         for b in e.src_beams or []:
             if tuple(b) in seen:
                 continue
             seen.add(tuple(b))
-            x0, y0, x1, y1, t = b[0] * kx + xoff, b[1] * ky, b[2] * kx + xoff, b[3] * ky, b[4] * ky / 2.0
+            x0, y0, x1, y1, t = b[0] * kx + xoff, at(b[1]), b[2] * kx + xoff, at(b[3]), b[4] * ky / 2.0
             d.polygon([(x0, y0 - t), (x1, y1 - t), (x1, y1 + t), (x0, y0 + t)], fill=INK)
 
 

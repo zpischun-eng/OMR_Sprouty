@@ -76,11 +76,13 @@ def _find_x_heads(gray):
     best.sort(reverse=True)
     out = []
     H, W = bw.shape
-    seen = []                                                # 이미 판정한 자리(받든 버리든) — 한 자리는 가장 닮은 후보로 한 번만
+    seen = {}                                                # [v11.10] 칸으로 나눠 이웃만 견준다. 빗금이 많은 그림에서 후보 수십만 개를 모두와 견주다 30분 넘게 걸렸다
+    cell = max(1.0, il * 0.7)                                # 이미 판정한 자리(받든 버리든) — 한 자리는 가장 닮은 후보로 한 번만
     for _sc, cx, cy, w in best:
-        if any(abs(cx - o[0]) < il * 0.7 and abs(cy - o[1]) < il * 0.7 for o in seen):
+        kx, ky = int(cx // cell), int(cy // cell)
+        if any(abs(cx - o[0]) < il * 0.7 and abs(cy - o[1]) < il * 0.7 for i in (kx - 1, kx, kx + 1) for j in (ky - 1, ky, ky + 1) for o in seen.get((i, j), ())):
             continue
-        seen.append((cx, cy))
+        seen.setdefault((kx, ky), []).append((cx, cy))
         x0, y0 = int(cx - w / 2), int(cy - w / 2)
         if x0 < 0 or y0 < 0 or x0 + w > W or y0 + w > H:
             continue
