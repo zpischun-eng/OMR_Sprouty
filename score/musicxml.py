@@ -205,6 +205,10 @@ def element_onsets(measure, cap):
 def _place_voices(voices, cap, ext=None):
     """voices: {voice_no: [slot...]} → 각 슬롯에 'on'(마디 안 시작 위치, divisions)을 매긴다.
     가장 긴 성부를 마디 처음부터 놓고, 나머지는 같은 자리(x)의 음에 맞춰 시작점을 정한다."""
+    for ss in voices.values():                    # [v11.21] 온마디 쉼표는 박자표가 정한 만큼 쉰다. 적힌 대로 4박으로 세면 4/4가 아닌 박자에서
+        for s in ss:                              # <backup>이 어긋나 그 뒤에 적는 성부(피아노 왼손)가 통째로 밀렸다(Bizet Pastorale 1마디)
+            if bar_rest(s["els"][0]) and not getattr(s["els"][0], "in_triplet", False):
+                s["dur"] = cap
     # 마디 처음(가장 왼쪽)에서 시작하는 성부들을 먼저 0에 놓고, 나머지는 왼쪽부터 차례로 놓는다
     firsts = {v: voices[v][0] for v in voices if voices[v]}
     x_min = min((f["x"] for f in firsts.values()), default=0)
