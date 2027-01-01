@@ -324,7 +324,7 @@ def load_sheet_geometry(omr_path: str, sheet_index: int = 1) -> SheetGeometry:
 
     # ── 2) 시스템 → 파트 → 보표 → 마디 구조 ──
     # [음자리표] 보표 머리의 <clef>는 inter id만 적혀 있어, 먼저 id → 종류를 모아 둔다
-    _ck = {"TREBLE": "G", "BASS": "F", "ALTO": "C", "TENOR": "C"}
+    _ck = {"TREBLE": "G", "BASS": "F", "ALTO": "C", "TENOR": "C4"}
     clef_kind_by_id = {}
     for c_el in root.iter("clef"):
         if c_el.get("id") and c_el.get("kind"):

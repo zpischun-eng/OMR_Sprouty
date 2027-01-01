@@ -857,18 +857,19 @@ def bar_rest(e) -> bool:
 
 
 def clef8_shift(score) -> dict:
-    """[v11.0] 아래에 작은 8이 붙은 높은음자리표(테너)의 음은 적힌 것보다 한 옥타브 낮게 울린다 → {id(요소): -1}"""
+    """[v11.0] 작은 8이 붙은 높은음자리표의 음은 적힌 것과 한 옥타브 다르게 울린다(아래의 8 = -1, [v11.30] 위의 8 = +1) → {id(요소): ±1}"""
     hx, out = getattr(score, "header_x", None) or {}, {}
     now = {}
     for m in sorted(score.measures, key=lambda q: q.number):
         for e in sorted(m.elements, key=lambda q: q.src_x or 0):
             k = (m.system, e.staff_no)
             if k not in now:
-                now[k] = bool(((hx.get(m.system) or {}).get(e.staff_no) or {}).get("clef8"))
+                c8 = ((hx.get(m.system) or {}).get(e.staff_no) or {}).get("clef8")
+                now[k] = (1 if c8[1] < 0 else -1) if c8 else 0      # 8의 높이: 맨 위 줄보다 위면 음자리표 위의 8
             if e.clef_change:
-                now[k] = False
+                now[k] = 0
             if now[k]:
-                out[id(e)] = -1
+                out[id(e)] = now[k]
     return out
 
 

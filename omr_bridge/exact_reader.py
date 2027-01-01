@@ -7,9 +7,10 @@ Audiveris는 그림을 보고 짐작하고, 박자를 넘는다고 여긴 음은
 를 정확히 알 수 있다. 시작 시각은 '같은 자리에 선 음은 같은 때에 울린다'는 조판 규칙으로 푼다: 마디를 왼쪽부터 훑으며 아직 이어지지 않은 음의
 끝 시각을 다음 자리의 시각으로 삼고, 막히면 되돌아간다. 마디의 마지막까지 어긋남 없이 풀린 마디만 바꾸고, 아니면 예전 결과를 둔다."""
 from fractions import Fraction as F
+from score.layout import C_KEY_DIA, c_clef_name
 
 _STEP = "CDEFGAB"
-_TOP = {"G": 38, "F": 26, "C": 32}
+_TOP = {"G": 38, "F": 26, "C": 32, "C1": 36, "C2": 34, "C4": 30}
 _HEADS = ("head", "half", "whole", "xhead", "breve", "dia_half", "dia_head")
 _REST = {0xE4E2: F(8), 0xE4F3: F(8), 0xE4E3: F(4), 0xE4F4: F(4), 0xE4E4: F(2), 0xE4F5: F(2), 0xE4E5: F(1), 0xE4E6: F(1, 2), 0xE4E7: F(1, 4), 0xE4E8: F(1, 8),
          0xE4E9: F(1, 16)}
@@ -169,6 +170,17 @@ def read_system(glyphs, vec, grp, others=()):
                  and (g["code"] % 2 == 0) == c.up]
             if f:
                 c.base = F(4, _FLAG[min(f, key=lambda g: abs(g["x0"] - x))["code"]])
+    # [v11.30] 2분음표 화음 가운데 일부 머리만 두 기둥에 걸리게 그려진 경우: 2분음표 성부(빔 없는 기둥)에 나머지 머리를 주고,
+    # 빔이 걸린 쪽은 빔의 길이로 읽는다(그대로 두면 빔 첫 음이 2분음표가 되어 마디 전체를 셋잇단으로 풀었다 — Franz Fichtenbaum 31마디)
+    for c in chords:
+        if c.base == 2 and c.beams and not c.grace and c.heads[0]["k"] == "half":
+            o = next((o for h in c.heads for o in h["stems"] if o is not c and o.base == 2 and not o.beams), None)
+            if o is not None:
+                for h in c.heads:
+                    if h not in o.heads:
+                        o.heads.append(h)
+                        h["stems"].append(o)
+                c.base = F(1, 2 ** len(c.beams))
     _tremolos(chords, beams, il)
     # 빔 묶음: 같은 빔에 닿은 화음들
     gid = 0
@@ -627,6 +639,27 @@ def _solve(chords, cap, il, tol=0.55, glue=None):
     ev = sorted((c for c in chords if not c.grace), key=lambda c: c.x)
     if not ev:
         return 0, cap
+    # [v11.30] 트레몰로의 뒤 음은 화면에서 마디 가운데 놓여 다른 보표의 쉼표와 세로로 맞아 보여도 그 시각이 아니다.
+    # 앞 음이 두 음 길이를 다 갖는 것으로 풀고, 뒤 음의 시각은 푼 뒤에 정한다
+    pairs = []
+    for a in ev:
+        if a.trem and a.trem[0] == "start":
+            b = next((o for o in ev if o.trem and o.trem[0] == "stop" and o.tup and a.tup and o.tup[3] == a.tup[3]), None)
+            if b is not None:
+                pairs.append((a, b, a.tup))
+    for a, b, _t in pairs:
+        a.tup = None
+    ev = [c for c in ev if not any(c is b for _a, b, _t in pairs)]
+    try:
+        return _columns(chords, ev, cap, il, tol, glue)
+    finally:
+        for a, b, t in pairs:
+            a.tup = t
+            if a.on is not None:
+                b.on = a.on + a.dur
+
+
+def _columns(chords, ev, cap, il, tol, glue):
     x0 = min((c.x for c in ev if not (c.rest is not None and c.base >= 4)), default=None)
     full = [c for c in ev if c.rest is not None and c.base >= 4 and not c.dots and (sum(1 for o in ev if o.sn == c.sn) == 1 or c.base >= cap or (
         x0 is not None and c.x - x0 > 1.5 * il and all(abs(o.x - c.x) > 0.55 * il for o in ev if o.rest is None)))]
@@ -735,7 +768,8 @@ def voices(chords):
         L = lanes.setdefault(sn, [])
         q = None
         if c.group is not None:
-            q = next((l for l in L if l[3] == c.group), None)
+            # [v11.30] 같은 빔이라도 아직 울리는 줄에는 잇지 않는다(2분음표 머리와 8분 빔이 한 자리에 겹친 두 성부)
+            q = next((l for l in L if l[3] == c.group and l[0] <= c.on), None)
         if q is None:
             free = [l for l in L if l[0] <= c.on]
             if free:
@@ -795,6 +829,8 @@ def _clefs(glyphs, grp, own, il):
             sn = min(range(1, len(grp) + 1), key=lambda j: abs(y - (grp[j - 1][0] + grp[j - 1][4]) / 2.0))
             ys = grp[sn - 1]
             if ys[0] - 0.8 * il < y < ys[4] + 0.8 * il:       # 오선 밖에 따로 찍은 음자리표(덧줄 음 하나만을 위한 것)는 보표를 바꾸지 않는다
+                if k == "C":                                  # [v11.30] 걸린 줄이 이름을 정한다
+                    k = c_clef_name(y, ys)
                 out.setdefault(sn, []).append((x, k, g))
     for v in out.values():
         v.sort(key=lambda t: t[0])
@@ -899,6 +935,7 @@ def _key_run(acc, ys, il, clef, x0, first_gap, x_end):
     if not run:
         return None
     off = {"G": 0, "F": 2, "C": 1}.get(clef, 0)
+    rows = {k: tuple(_TOP[clef] - d for d in v) for k, v in C_KEY_DIA[clef].items()} if clef in C_KEY_DIA else _KEY_ROWS
 
     def row(g):
         y = _mid(g)[1] if g["code"] != 0xE260 else g["y1"] - 0.55 * il
@@ -909,9 +946,9 @@ def _key_run(acc, ys, il, clef, x0, first_gap, x_end):
         return None
     if rest and nat and run == rest + nat:                    # 남는 것을 먼저, 없어지는 것을 뒤에 적는 방식(♯ ♮♮♮)
         kind = "sharp" if rest[0]["code"] == 0xE262 else "flat"
-        if not all(any(abs(row(g) - v) < 0.75 for v in _KEY_ROWS[kind][len(rest):]) for g in nat):
+        if not all(any(abs(row(g) - v) < 0.75 for v in rows[kind][len(rest):]) for g in nat):
             return None
-    ok = lambda gs, kind: all(i < 7 and abs(row(g) - _KEY_ROWS[kind][i]) < 0.75 for i, g in enumerate(gs))
+    ok = lambda gs, kind: all(i < 7 and abs(row(g) - rows[kind][i]) < 0.75 for i, g in enumerate(gs))
     if rest and not ok(rest, "sharp" if rest[0]["code"] == 0xE262 else "flat"):
         return None
     if not rest and not (ok(nat, "sharp") or ok(nat, "flat")):

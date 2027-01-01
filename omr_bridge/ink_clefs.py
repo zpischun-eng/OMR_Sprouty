@@ -85,7 +85,7 @@ def run(score, gray, staff_groups, staff_left, staff_clefs):
             fake.append({"key": "clef" + cur, "x0": -9.0, "x1": -8.0, "y0": cy - il, "y1": cy + il, "size": 1.0, "sys": sid, "sn": sn})
             for m in score.measures:
                 for e in m.elements:
-                    if m.system == sid and e.staff_no == sn and e.clef_change in ("G", "F", "C") and e.src_bbox:
+                    if m.system == sid and e.staff_no == sn and e.clef_change in ("G", "F", "C", "C1", "C2", "C4") and e.src_bbox:
                         x = getattr(e, "clef_x", None) or _cx(e) - 2 * il
                         if not any(abs((g["x0"] + g["x1"]) / 2.0 - x) < 2.0 * il for g in here):
                             fake.append({"key": "clef" + e.clef_change, "x0": x - il, "x1": x + il, "y0": cy - il, "y1": cy + il, "size": 0.8, "sys": sid, "sn": sn})

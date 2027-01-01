@@ -217,6 +217,8 @@ def load_score_music(mxl_path: str) -> ScoreMusic:
                     # 첫 선언·같은 값의 재선언(새 줄 머리)은 변경이 아니다.
                     for c_el in ch_el.findall("clef"):
                         sign = _CLEF_SIGN.get((c_el.findtext("sign") or "").strip())
+                        if sign == "C":                  # [v11.30] 걸린 줄(1=소프라노, 2=메조, 3=알토, 4=테너)
+                            sign = {"1": "C1", "2": "C2", "4": "C4"}.get((c_el.findtext("line") or "").strip(), "C")
                         if sign is None:
                             continue
                         cn = int(c_el.get("number", "1") or 1)

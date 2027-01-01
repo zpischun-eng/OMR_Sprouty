@@ -28,7 +28,7 @@ _TPL = {
 _CODE = {cp: k for k, cp in _TPL.items()}
 _CODE.update({0xE4A1: "accent", 0xE4A2: "staccato", 0xE4A3: "staccato", 0xE4A5: "tenuto", 0xE4A6: "staccatissimo", 0xE4A7: "staccatissimo",
               0xE4A8: "staccatissimo", 0xE4A9: "staccatissimo", 0xE4AD: "marcato", 0xE4E4: "rest1", 0xE4F4: "rest1", 0xE4F5: "rest1", 0xEAAA: "wiggle",
-              0xE4CF: "breath", 0xE4D0: "breath"})
+              0xE4CF: "breath", 0xE4D0: "breath", 0xE053: "clefG8a"})          # [v11.30] 위에 8이 붙은 높은음자리표
 _CORE = ("head", "half", "whole", "clefG", "clefF", "rest4", "rest8", "xhead")
 _ART_KEYS = ("accent", "tenuto", "staccato", "staccatissimo", "marcato")
 _LOCK = threading.Lock()
@@ -187,14 +187,23 @@ def _dropped(pg, R, S, H, cx, cy, seen, sample):
         else:
             lost.append(q)
     out = []
-    for q in lost:
-        c = [(abs(p[1] - q[1]) + abs(p[2] - q[2]), p, s) for dw in (0, -0.1, 0.1) for dh in (0, -0.1, 0.1)
-             for p, s in near.get((q[0], round(round(q[3], 1) + dw, 1), round(round(q[4], 1) + dh, 1)), ())]
-        if not c:
-            continue
-        d, p, s = min(c, key=lambda t: t[0])
-        if 0.05 < d < 3.0 * max(q[3], q[4]):                  # 바로 곁에 있어서 빠진 것만(제자리에 겹쳐 찍은 것은 정말 같은 글자다)
-            out += [(k, x + (q[1] - p[1]) * S, y - (q[2] - p[2]) * S) for k, x, y in s]
+    while lost:                                               # [v11.30] 되살린 글자를 다시 이웃으로 삼는다 — 긴 물결선은 남은 토막에서 멀리까지 이어진다
+        found, left = [], []
+        for q in lost:
+            c = [(abs(p[1] - q[1]) + abs(p[2] - q[2]), p, s) for dw in (0, -0.1, 0.1) for dh in (0, -0.1, 0.1)
+                 for p, s in near.get((q[0], round(round(q[3], 1) + dw, 1), round(round(q[4], 1) + dh, 1)), ())]
+            d, p, s = min(c, key=lambda t: t[0]) if c else (None, None, None)
+            if c and 0.05 < d < 3.0 * max(q[3], q[4]):        # 바로 곁에 있어서 빠진 것만(제자리에 겹쳐 찍은 것은 정말 같은 글자다)
+                got = [(k, x + (q[1] - p[1]) * S, y - (q[2] - p[2]) * S) for k, x, y in s]
+                out += got
+                found.append((q, got))
+            else:
+                left.append(q)
+        if not found:
+            break
+        for q, got in found:
+            near.setdefault((q[0], round(q[3], 1), round(q[4], 1)), []).append((q, got))
+        lost = left
     return out
 
 
@@ -317,7 +326,7 @@ def _read_page(pdf_path, page_index, dpi, cx, cy, il, gray):
                 if v is not None:
                     q = ok.get(k) or (0.0, 0)
                     ok[k] = (max(q[0], v), q[1] + 1)
-        out.append((k, {"k": k if key in ("clefF", "segno", "clefG8", "coda", "fret", "natural", "common", "cut") or (key == "clefG" and size < 0.95) or key.startswith(("flag", "sym:")) or key in _ART_KEYS else None, "code": code_of.get(k), "key": key, "x0": X, "y0": Y, "x1": X + w, "y1": Y + h, "ox": x, "oy": y, "size": size, "score": sc}))
+        out.append((k, {"k": k if key in ("clefF", "segno", "clefG8", "clefG8a", "coda", "fret", "natural", "common", "cut") or (key == "clefG" and size < 0.95) or key.startswith(("flag", "sym:")) or key in _ART_KEYS else None, "code": code_of.get(k), "key": key, "x0": X, "y0": Y, "x1": X + w, "y1": Y + h, "ox": x, "oy": y, "size": size, "score": sc}))
     if gray is not None:
         out = [(k, g) for k, g in out if k in ok and ok[k][0] >= 0.88]
     for k, g in out:                                        # 낮은음자리표와 음표 꼬리는 글꼴마다 달라 윤곽째 옮긴다

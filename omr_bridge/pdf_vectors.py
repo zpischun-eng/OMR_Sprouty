@@ -20,7 +20,7 @@ def read_page(pdf_path, page_index, dpi, x0, y0):
     import pypdfium2.raw as R
     from .pdf_glyphs import _LOCK
     S = dpi / 72.0
-    out = {"slurs": [], "hairpins": [], "vlines": [], "hlines": [], "beams": [], "tupb": [], "dashed": [], "lines": []}
+    out = {"slurs": [], "hairpins": [], "vlines": [], "hlines": [], "beams": [], "tupb": [], "tupw": [], "dashed": [], "vdash": [], "lines": []}
     lines = []
     with _LOCK:
         pg = pdfium.PdfDocument(pdf_path)[page_index]
@@ -71,6 +71,11 @@ def read_page(pdf_path, page_index, dpi, x0, y0):
                         out["hairpins"].append({"kind": "cresc", "x1": t[0], "x2": p[0], "top": (t[1], hi), "bot": (t[1], lo)})
                     else:
                         out["hairpins"].append({"kind": "decresc", "x1": p[0], "x2": t[0], "top": (hi, t[1]), "bot": (lo, t[1])})
+            elif kinds == "MLLL" and _stroked(R, o.raw) and abs(pts[0][0] - pts[1][0]) < 0.8 and abs(pts[2][0] - pts[3][0]) < 0.8 and abs(pts[2][0] - pts[1][0]) > 20 \
+                    and abs(abs(pts[0][1] - pts[1][1]) - abs(pts[3][1] - pts[2][1])) < 2 and 2 < abs(pts[0][1] - pts[1][1]) < 40:
+                w = ctypes.c_float()                          # [v11.30] 한 획으로 그은 잇단음 괄호(갈고리-가로획-갈고리). 빔이 아니다
+                R.FPDFPageObj_GetStrokeWidth(o.raw, ctypes.byref(w))
+                out["tupw"].append((tuple((float(a), float(b)) for a, b in pts), float(w.value * (abs(mt.a * mt.d - mt.b * mt.c) ** 0.5) * S)))
             elif kinds in ("MLLL", "MLLLL"):                 # 빔: 양 끝이 세로로 선 평행사변형
                 q = sorted(pts[:4])
                 (xa, ya), (xb, yb), (xc, yc), (xd, yd) = q
@@ -84,6 +89,12 @@ def read_page(pdf_path, page_index, dpi, x0, y0):
                 lw = float(w.value * (abs(mt.a * mt.d - mt.b * mt.c) ** 0.5) * S)
                 if abs(pts[0][0] - pts[1][0]) < 0.6 and abs(pts[0][1] - pts[1][1]) > 6:
                     out["vlines"].append((pts[0][0], min(pts[0][1], pts[1][1]), max(pts[0][1], pts[1][1]), lw))
+                    k = R.FPDFPageObj_GetDashCount(o.raw)
+                    if k >= 2:                                # [v11.30] 점선·파선 세로줄(마디선)
+                        da = (ctypes.c_float * k)()
+                        R.FPDFPageObj_GetDashArray(o.raw, da, k)
+                        sc = abs(mt.a * mt.d - mt.b * mt.c) ** 0.5 * S
+                        out["vdash"].append((pts[0][0], min(pts[0][1], pts[1][1]), max(pts[0][1], pts[1][1]), lw, float(da[0] * sc), float(da[1] * sc)))
                 elif abs(pts[0][1] - pts[1][1]) < 0.6 and R.FPDFPageObj_GetDashCount(o.raw) >= 2:
                     k = R.FPDFPageObj_GetDashCount(o.raw)
                     da = (ctypes.c_float * k)()
@@ -355,6 +366,85 @@ def sync_lines(score, vec, groups):
         at = lambda v, k_: (v * (x1 - x0) + k_ * dx, y0 - t + v * (y1 - y0) + k_ * dy)
         n += _figure(score, {"x0": x0, "x1": x1, "y0": t, "y1": max(y0, y1), "poly": [[at(a, 1), at(b, 1), at(b, -1), at(a, -1)] for a, b in cut]}, groups)
     return n
+
+
+def _stroked(R, obj) -> bool:
+    """칠하지 않고 선만 그은 도형인가"""
+    fill, stroke = ctypes.c_int(), ctypes.c_int()
+    return bool(R.FPDFPath_GetDrawMode(obj, ctypes.byref(fill), ctypes.byref(stroke))) and fill.value == 0 and bool(stroke.value)
+
+
+def bare_brackets(score, glyphs, staff_groups):
+    """[v11.30] 숫자 없이 괄호만 찍은 잇단음표: 원본 괄호를 그 모양 그대로 얹는다(길이는 정확 판독이 따로 안다). 반환: 개수"""
+    from .exact_reader import digits
+    vec = getattr(score, "_vectors", None) or {}
+    n = 0
+    for pts, lw in vec.get("tupw") or []:
+        x0, x1 = min(p[0] for p in pts), max(p[0] for p in pts)
+        cx, cy = (x0 + x1) / 2.0, (pts[1][1] + pts[2][1]) / 2.0
+        near = [(min(abs(cy - (g[0] + g[4]) / 2.0) for g in grp), sid, grp) for sid, grp in (staff_groups or {}).items()]
+        if not near:
+            continue
+        _d, sid, grp = min(near, key=lambda t: t[0])
+        il = (grp[0][4] - grp[0][0]) / 4.0
+        if any(x0 < d[1] < x1 and abs(d[2] - cy) < 2 * il for d in digits(glyphs or [], grp, il)):
+            continue                                          # 숫자가 있으면 잇단음표가 제 괄호를 그린다
+        ms = [m for m in score.measures if m.system == sid and getattr(m, "_src_bounds", None)]
+        if not ms:
+            continue
+        m = min(ms, key=lambda q: 0 if q._src_bounds[0] <= cx < q._src_bounds[1] else min(abs(q._src_bounds[0] - cx), abs(q._src_bounds[1] - cx)))
+        if any(k.get("kind") == "figure" and abs(k["x"] - cx) < 3 and abs(k["y"] - cy) < 3 for k in getattr(m, "nav", None) or []):
+            continue
+        polys, h = [], max(lw, 1.0) / 2.0
+        for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+            dx, dy = bx - ax, by - ay
+            ln = max((dx * dx + dy * dy) ** 0.5, 1e-6)
+            ux, uy = -dy / ln * h, dx / ln * h
+            polys.append([(ax + ux - cx, ay + uy - cy), (bx + ux - cx, by + uy - cy), (bx - ux - cx, by - uy - cy), (ax - ux - cx, ay - uy - cy)])
+        ys = [p[1] for p in pts]
+        m.nav = list(getattr(m, "nav", None) or []) + [{"kind": "figure", "x": cx, "y": cy, "h": max(ys) - min(ys), "symbol_only": True, "poly": polys, "holes": []}]
+        n += 1
+    return n
+
+
+def solid_dashed_bars(gray, pdf_path, page_index, dpi, x0, y0):
+    """[v11.30] 인식기는 점선 마디선을 마디선으로 보지 않아 두 마디가 합쳐진다 → 인식용 그림에서만 이어 긋는다. 반환: (그림, 개수)"""
+    try:
+        v = read_page(pdf_path, page_index, dpi, x0, y0)["vdash"]
+    except Exception:
+        return gray, 0
+    if not v:
+        return gray, 0
+    gray = gray.copy()
+    for x, ya, yb, lw, _on, _off in v:
+        w = max(lw, 2.0) / 2.0
+        gray[int(max(0, ya)):int(yb) + 1, int(max(0, round(x - w))):int(round(x + w)) + 1] = 0
+    return gray, len(v)
+
+
+def bar_styles(score, staff_groups, staff_parts):
+    """[v11.30] 원본의 마디선 모양: 점선 마디선, 그리고 파트가 달라도 이어 그은 마디선(header_x[줄][위 보표]["bar_join"])"""
+    vec = getattr(score, "_vectors", None) or {}
+    if not vec:
+        return
+    if getattr(score, "header_x", None) is None:
+        score.header_x = {}
+    for sid, grp in (staff_groups or {}).items():
+        il = (grp[0][4] - grp[0][0]) / 4.0
+        ms = [m for m in score.measures if m.system == sid and getattr(m, "_src_bounds", None)]
+        for m in ms:
+            b = m._src_bounds[1]
+            d = next((q for q in vec.get("vdash") or [] if abs(q[0] - b) < 1.0 * il and q[1] < grp[-1][4] and q[2] > grp[0][0]), None)
+            if d and getattr(m, "end_barline", "normal") == "normal":
+                m.end_barline, m.bar_dash = "dotted", (d[4], d[5], d[3])
+        pp = (staff_parts or {}).get(sid) or []
+        for a in range(len(grp) - 1):
+            if len(pp) <= a + 1 or pp[a] == pp[a + 1]:
+                continue
+            g0, g1 = grp[a][4] + 0.3 * il, grp[a + 1][0] - 0.3 * il
+            hit = [any(abs(q[0] - m._src_bounds[1]) < 1.0 * il and q[1] <= g0 and q[2] >= g1 for q in vec.get("vlines") or []) for m in ms]
+            if hit and sum(hit) >= 0.7 * len(hit):
+                score.header_x.setdefault(sid, {}).setdefault(a + 1, {})["bar_join"] = 1.0
 
 
 def sync_lyric_lines(score, vec, groups):

@@ -360,7 +360,7 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
             mem_ = sorted(systems_by_index[m_.system], key=lambda s: s.staff_top)
             pg_ = []
             for sm_ in mem_:
-                if pg_ and getattr(pg_[-1][-1], "part", 0) == getattr(sm_, "part", 0):
+                if pg_ and _bar_linked(pg_[-1][-1], sm_):
                     pg_[-1].append(sm_)
                 else:
                     pg_.append([sm_])
@@ -389,7 +389,7 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
         # 일반 악보 표기). 같은 파트의 보표끼리는 위아래로 이어진다(그랜드 스태프).
         part_groups = []
         for sm_ in sys_members:
-            if part_groups and getattr(part_groups[-1][-1], "part", 0) == getattr(sm_, "part", 0):
+            if part_groups and _bar_linked(part_groups[-1][-1], sm_):
                 part_groups[-1].append(sm_)
             else:
                 part_groups.append([sm_])
@@ -402,6 +402,12 @@ def _render(layout, orig_w, orig_h, F=3, selected=None, header_strips=None,
             elif kind == "double":                  # [신규] 겹세로줄(얇은 + 얇은)
                 _thin(bx - ss * 0.35, y0, y1)
                 _thin(bx, y0, y1)
+            elif kind == "dotted":                  # [v11.30] 점선 마디선 — 원본의 점 길이·간격대로
+                _on, _off, _lw = getattr(mb.measure, "bar_dash", None) or (3.0, 6.0, 2.0)
+                _yy, _w = y0, max(1.0, _lw * F)
+                while _yy < y1:
+                    d.rectangle([bx - _w / 2.0, _yy, bx + _w / 2.0, min(y1, _yy + max(1.0, _on * F))], fill=INK)
+                    _yy += max(2.0, (_on + _off) * F)
             elif kind == "repeat_end":              # 점2 + 얇은 + 굵은
                 _rd = getattr(mb.measure, "rep_dot_x", None)                # [v10.90] 원본에서 잰 점의 자리
                 _dots(X(_rd * getattr(layout, "src_sx", 1.0)) if _rd is not None else bx - ss * 1.0, grp_members)
@@ -1655,21 +1661,29 @@ def _draw_system_header(d, sysL, header, F, ss, xoff, lines):
                               header.get("ts_symbol"), [X(sh_[k_]) if sh_.get(k_) is not None else None for k_ in ("g_head", "g_dot", "g_num")])
 
 
+def _bar_linked(a, b) -> bool:
+    """위 보표 a와 아래 보표 b의 마디선을 이어 긋는가: 같은 파트이거나 원본이 이어 그었다"""
+    return getattr(a, "part", 0) == getattr(b, "part", 0) or bool((getattr(a, "src_head", None) or {}).get("bar_join"))
+
+
 def _draw_clef_glyph(d, clef_k, cx, lines, ss):
     """[v1.10] 음자리표 글리프 하나(G=둘째 줄, F=넷째 줄, C=가운데 줄 기준). lines는 렌더 좌표 5줄."""
     if clef_k == "F":
         _smufl(d, smufl.GLYPHS["fClef"], cx, lines[1], ss)
-    elif clef_k == "C":
-        _smufl(d, smufl.GLYPHS["cClef"], cx, lines[2], ss)
+    elif clef_k in sl.C_CLEF_LINE:                       # [v11.30] 가온음자리표는 걸린 줄에 맞춘다
+        _smufl(d, smufl.GLYPHS["cClef"], cx, lines[sl.C_CLEF_LINE[clef_k]], ss)
     else:
         _smufl(d, smufl.GLYPHS["gClef"], cx, lines[3], ss)
 
 
-_KEY_SHIFT = {"G": 0, "F": 14, "C": 7}   # 높은음자리 기준 조표 위치에서 내릴 diatonic 칸
+_KEY_SHIFT = {"G": 0, "F": 14, "C": 7, "C1": 0, "C2": 0, "C4": 0}   # 높은음자리 기준 조표 위치에서 내릴 diatonic 칸
 
 
 def _key_positions(fifths, clef_k):
     """조표 기호 [(내부 키, 높은음자리 기준 dia)] — 플랫/샵 순서대로."""
+    if clef_k in sl.C_KEY_DIA and fifths:                 # [v11.30] 자리가 높은음자리와 다르게 짜인 음자리표
+        kind = "sharp" if fifths > 0 else "flat"
+        return [("accidental" + kind.title(), v) for v in sl.C_KEY_DIA[clef_k][kind][:abs(fifths)]]
     if fifths < 0:
         return [("accidentalFlat", _FLAT_DIA[n]) for n in _FLAT_SEQ[:(-fifths)]]
     if fifths > 0:

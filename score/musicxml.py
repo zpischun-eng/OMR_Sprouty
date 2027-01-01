@@ -28,7 +28,7 @@ from .model import bar_rest, clef8_shift, tuplet_groups, dot_factor, voice_key
 # 4분음표 = DIVISIONS. 8·3·5·7의 공배수(점 32분, 3·5·7잇단 모두 정수).
 DIVISIONS = 1680
 _DUR = {1: 6720, 2: 3360, 4: 1680, 8: 840, 16: 420, 32: 210}
-_CLEF_XML = {"G": ("G", 2), "F": ("F", 4), "C": ("C", 3)}
+_CLEF_XML = {"G": ("G", 2), "F": ("F", 4), "C": ("C", 3), "C1": ("C", 1), "C2": ("C", 2), "C4": ("C", 4)}
 _LYRIC_EXTEND = {"-", "\u2013", "\u2014", "_", "~", "\u2015", "\u2012"}
 _GRID = 48          # 성부 시작점을 맞출 박 격자(4분음표의 1/48 — 16분·셋잇단·32분 모두 표현)
 
@@ -481,7 +481,7 @@ def score_to_element(score, title="악보 인식 결과"):
                     _sub(c, "sign", sign)
                     _sub(c, "line", line)
                     if want == "G" and first is not None and _OTT8.get(id(first)):
-                        _sub(c, "clef-octave-change", -1)
+                        _sub(c, "clef-octave-change", _OTT8[id(first)])
                     cur_clef[k] = want
 
             if mi == 0 and p == parts[0] and meta.get("tempo"):
@@ -912,7 +912,7 @@ def _left_barline(m, measure, ending_num):
 def _right_barline(m, measure, is_last, ending_stop):
     kind = getattr(measure, "end_barline", "normal")
     style = {"repeat_end": "light-heavy", "final": "light-heavy",
-             "double": "light-light"}.get(kind)
+             "double": "light-light", "dotted": "dotted"}.get(kind)
     if is_last and style is None:
         style = "light-heavy"
     if style or ending_stop:

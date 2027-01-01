@@ -437,6 +437,18 @@ CATALOG = dict([
     _e("X06", "영문 가사 글자가 커서 서로 겹침",
        "(그리기)", "아직 고치지 않음", "—", "—", "Sorry Sorry", "open"),
 
+    # ───────────────────────────── v11.30 — 3권에서 확인한 10곡
+    _e("X80", "소프라노·메조소프라노·테너 음자리표를 다른 음자리표로 읽어 음높이가 모두 어긋남", "높은음자리표 등으로 읽음", "PDF 글꼴의 음자리표와 걸린 줄로 종류를 정하고 음높이를 다시 매긴다", "glyph_sync.c_heads, layout.c_clef_name", "11.30", "Der Winter"),
+    _e("X81", "위에 8이 붙은 높은음자리표", "8을 읽지 못함", "글꼴 부호를 알아보고 한 옥타브 높게 울리게 한다", "pdf_glyphs, model.clef8_shift", "11.30", "So Early in the Morning"),
+    _e("X82", "마지막 쪽의 아주 짧은 줄 때문에 인식 실패", "No system found", "짧은 오선도 받게 해 다시 읽는다", "BookJob._retry_known_failures", "11.30", "Unsern Getreuen"),
+    _e("X83", "잇단 숫자를 잘못 보아 인식 실패", "Denominator is zero", "그 후보를 지운 그림으로 다시 읽는다", "BookJob._retry_without_tuplets", "11.30", "Chanson groenlandaise"),
+    _e("X84", "숫자 없는 잇단 괄호를 빔으로 읽음", "빔으로 읽음", "한 붓으로 그은 괄호를 따로 알아본다", "pdf_vectors.bare_brackets", "11.30", "O säh ich auf der Haide dort"),
+    _e("X85", "두 보표에 걸친 아르페지오가 잘림", "일부만 읽음", "빠뜨린 같은 모양 글리프를 이어서 되찾고 줄 전체에서 물결을 모은다", "pdf_glyphs._dropped, glyph_sync.arpeggios", "11.30", "Sur la plage"),
+    _e("X86", "점선 마디선을 놓쳐 두 마디가 하나가 됨, 성부 사이 마디선이 끊김", "점선을 읽지 못함", "인식용 그림에서만 실선으로 바꾸고, 원본 모양대로 그린다", "pdf_vectors.solid_dashed_bars, bar_styles", "11.30", "Im Herbste"),
+    _e("X87", "트레몰로 마디에서 다른 보표 쉼표의 시작 박이 당겨짐", "읽음(우리 박 계산의 문제)", "트레몰로 두 음을 한 덩어리로 풀고 뒤 음의 시각은 나중에 정한다", "exact_reader._solve", "11.30", "Der Atlas"),
+    _e("X88", "2분음표 머리를 함께 쓰는 빔에서 마디 전체를 셋잇단으로 풀거나 성부가 이어 붙음", "읽음(우리 박 계산·성부 나누기의 문제)", "2분음표 성부와 빔 성부를 나누고, 울리는 중인 성부에는 잇지 않는다", "exact_reader.read_system, voices", "11.30", "Der Fichtenbaum"),
+    _e("X89", "4/4가 아닌 박자에서 온마디 쉼표 뒤의 성부가 MusicXML에서 밀림", "해당 없음(우리 내보내기의 문제)", "온마디 쉼표의 길이를 박자표대로 센다", "musicxml._place_voices", "11.30", "Bizet Pastorale 1마디"),
+
     # ───────────────────────────── v11.20 — 시작 시각이 어긋난 가곡
     _e("X73", "정확히 읽은 음 길이를 뒤 단계가 고쳐 틀리게 만듦", "해당 없음(우리 처리 순서의 문제)", "정확히 읽은 마디는 길이·성부·시각을 적어 두었다가(lock) 그림을 보고 짐작하는 단계 뒤에 되돌린다(restore)", "exact_reader.lock/restore, cross_beam.run", "11.20", "Ich will meine Seele tauchen 2~20마디"),
     _e("X74", "숫자를 생략한 셋잇단음표(빔 없는 음·4분음표)를 보통 음표로 읽어 마디가 길어짐", "보통 음표로 읽음", "적힌 길이로는 마디를 넘고 셋씩 묶어 줄이면 꼭 맞는 성부를 찾아 셋잇단으로 푼다", "exact_reader._implied", "11.20", "So stehn wir 3~51마디, For Ever Mine"),

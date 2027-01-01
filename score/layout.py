@@ -25,7 +25,20 @@ _DIA_BOTTOM = 30  # E4 (높은음자리 맨 아래줄)
 _DIA_TOP_BASS = 26     # A3 (낮은음자리 맨 위줄) = 3*7 + _STEP_IDX['A']
 _DIA_BOTTOM_BASS = 18  # G2 (낮은음자리 맨 아래줄) = 2*7 + _STEP_IDX['G']
 # [v1.10 음자리표 변경] 음자리표별 (맨 위줄, 맨 아래줄) diatonic 값. C=가온음자리(알토, 가운데 줄 C4)
-CLEF_DIA = {"G": (_DIA_TOP, _DIA_BOTTOM), "F": (_DIA_TOP_BASS, _DIA_BOTTOM_BASS), "C": (32, 24)}
+CLEF_DIA = {"G": (_DIA_TOP, _DIA_BOTTOM), "F": (_DIA_TOP_BASS, _DIA_BOTTOM_BASS), "C": (32, 24),
+            "C1": (36, 28), "C2": (34, 26), "C4": (30, 22)}        # [v11.30] 소프라노·메조소프라노·테너 자리
+# [v11.30] 가온음자리표는 걸린 줄(위 줄=0)이 이름을 정한다
+C_CLEF_LINE = {"C1": 4, "C2": 3, "C": 2, "C4": 1}
+# 조표가 놓이는 음(diatonic). 알토는 높은음자리에서 7칸 내린 자리(render._KEY_SHIFT)
+C_KEY_DIA = {"C1": {"sharp": (31, 35, 32, 36, 33, 37, 34), "flat": (34, 37, 33, 36, 32, 35, 31)},
+             "C2": {"sharp": (31, 28, 32, 29, 33, 30, 34), "flat": (34, 30, 33, 29, 32, 28, 31)},
+             "C4": {"sharp": (24, 28, 25, 29, 26, 30, 27), "flat": (27, 30, 26, 29, 25, 28, 24)}}
+
+
+def c_clef_name(y, ys):
+    """가운데 높이 y에 찍힌 가온음자리표의 내부 키(ys = 5줄의 y, 위부터)"""
+    i = int(round((y - ys[0]) / ((ys[4] - ys[0]) / 4.0)))
+    return {v: k for k, v in C_CLEF_LINE.items()}.get(i, "C")
 
 
 def diatonic(step, octave):
@@ -346,10 +359,7 @@ def layout_score_world(score, staves_by_system, sx, sy, barlines=None, staff_gro
             clef_by_sn[sn] = clef_i
             parts_here = (staff_parts or {}).get(sid) or []
             part_by_sn[sn] = parts_here[i] if i < len(parts_here) else 0
-            if clef_i == "F":
-                d_top, d_bot = _DIA_TOP_BASS, _DIA_BOTTOM_BASS
-            else:
-                d_top, d_bot = _DIA_TOP, _DIA_BOTTOM
+            d_top, d_bot = CLEF_DIA.get(clef_i, CLEF_DIA["G"])
             staff_infos.append((sn, g_lines, g_top, g_space, d_top, d_bot))
         # 기존 코드 호환용 대표값(보표1 기준) — 아래 마디 상자·헤더 폭 계산 등
         # 여러 곳에서 "이 시스템 전체"를 대표하는 하나의 오선 세트로 쓰인다.

@@ -446,7 +446,7 @@ def refresh_unexplained(score):
 
 # --------------------------------------------------------------------- 제안
 _STEP = "CDEFGAB"
-_DIA_TOP = {"G": 38, "F": 26, "C": 32}
+_DIA_TOP = {"G": 38, "F": 26, "C": 32, "C1": 36, "C2": 34, "C4": 30}
 
 
 def _stem_dir(gray, box, il):

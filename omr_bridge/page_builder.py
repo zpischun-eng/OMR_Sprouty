@@ -1245,6 +1245,10 @@ def build_page(doc, sheet: int = 1, carry_time=None) -> PageModel:
             if _q:
                 pm.notes.append(msg + ": " + ", ".join(f"{v}마디" for v in _q))
         _gs.brackets(score, _gl, pm.staff_groups)
+        from omr_bridge import pdf_vectors as _pvb
+        _pvb.bare_brackets(score, score._glyphs, pm.staff_groups)                                  # [v11.30]
+        _pvb.bar_styles(score, pm.staff_groups, pm.staff_parts)
+        _gs.c_heads(score, score._glyphs or [], pm.staff_groups, ctx.get("staff_clefs"), pm.staff_clefs)        # [v11.30] 소프라노·테너 음자리표
         pm.notes += _gs.run(score, _gl, score._glyphs, pm.staff_groups, ctx.get("staff_clefs") or {})
         if not any(g["key"].startswith("clef") for g in score._glyphs or []):             # [v10.90] 그림뿐인 악보의 작은 음자리표
             from omr_bridge import ink_clefs as _icl

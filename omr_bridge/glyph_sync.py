@@ -6,7 +6,13 @@ import numpy as np
 
 _ALT = {"sharp": 1, "flat": -1, "natural": 0, "double-sharp": 2, "flat-flat": -2}
 _ACC = {"sharp": "sharp", "flat": "flat", "natural": "natural", "dsharp": "double-sharp", "dflat": "flat-flat"}
-_CLEF = {"clefG": "G", "clefF": "F", "clefC": "C", "clefG8": "G"}
+_CLEF = {"clefG": "G", "clefF": "F", "clefC": "C", "clefG8": "G", "clefG8a": "G"}
+
+
+def _clef_of(g, ys):
+    """[v11.30] 음자리표 글리프의 내부 키 — 가온음자리표는 걸린 줄까지"""
+    from score.layout import c_clef_name
+    return c_clef_name((g["y0"] + g["y1"]) / 2.0, ys) if g["key"] == "clefC" else _CLEF[g["key"]]
 
 
 def _il(ys):
@@ -61,7 +67,7 @@ def sync_clefs(score, glyphs, staff_groups, staff_clefs):
                 continue                                     # 줄 머리 음자리표도 못 읽었으면 믿지 않는다
             head = ((staff_clefs or {}).get(sid) or [])
             cur = head[sn - 1] if sn - 1 < len(head) else ("F" if sn >= 2 else "G")
-            if cur not in CLEF_DIA or _CLEF[gs[0]["key"]] != cur:
+            if cur not in CLEF_DIA or _clef_of(gs[0], grp[sn - 1]) != cur:
                 continue
             old, c = {}, cur
             for _m, e in els:
@@ -75,7 +81,7 @@ def sync_clefs(score, glyphs, staff_groups, staff_clefs):
             new, c = {}, cur
             for _m, e in els:
                 g = put.get(id(e))
-                c = _CLEF[g["key"]] if g else c
+                c = _clef_of(g, grp[sn - 1]) if g else c
                 new[id(e)] = c
             if all(new[id(e)] == old[id(e)] and bool(e.clef_change) == (id(e) in put) for _m, e in els):
                 for _m, e in els:
@@ -84,7 +90,7 @@ def sync_clefs(score, glyphs, staff_groups, staff_clefs):
                 continue
             for m, e in els:
                 g = put.get(id(e))
-                e.clef_change = _CLEF[g["key"]] if g else None
+                e.clef_change = _clef_of(g, grp[sn - 1]) if g else None
                 e.clef_x = (g["x0"] + g["x1"]) / 2.0 if g else None
                 if g:
                     got.append(m.number)
@@ -215,7 +221,9 @@ def arpeggios(score, gray, glyphs, staff_groups):
             ns = sorted((e for e in m.elements if e.kind == "note" and e.staff_no == sn and e.src_bbox and not e.is_grace), key=_cx)
             if not ns:
                 continue
-            ws = [w for w in _waves_from_glyphs(_line_glyphs(glyphs, grp, sn), il) if w[3] - w[1] > 1.8 * il] if glyphs else []
+            # [v11.30] 두 보표에 걸친 물결은 보표 경계에서 잘라 읽으면 한쪽 토막만 남는다(Sur la plage) — 줄 전체에서 이은 뒤 이 보표에 닿는 것을 고른다
+            mine = [g for g in glyphs or [] if grp[0][0] - 6 * il < (g["y0"] + g["y1"]) / 2.0 < grp[-1][4] + 6 * il]
+            ws = [w for w in _waves_from_glyphs(mine, il) if w[3] - w[1] > 1.8 * il and w[1] < ys[4] + 1.8 * il and w[3] > ys[0] - 1.8 * il]
             from_g = len(ws)
             if True:                                          # [v10.60] 글꼴 물결이 하나라도 있으면 나머지 화음은 찾지 않던 것을 화음마다로(한남자 55마디)
                 #                                               [v10.40] 물결이 글꼴로 읽히지 않은 PDF도 잉크에서(사랑하기 때문에 끝마디)
@@ -327,6 +335,46 @@ def brace_shapes(score, gray, staff_groups, staff_left, staff_parts):
     return n
 
 
+def c_heads(score, glyphs, staff_groups, staff_clefs, page_clefs=None):
+    """[v11.30] 줄 머리에 찍힌 가온음자리표를 글꼴에서 걸린 줄까지 읽어 맞추고, 음은 적힌 자리를 지킨 채 이름을 바꾼다. 반환: 바꾼 보표 수"""
+    from score.layout import CLEF_DIA
+    from score.model import _alter_map
+    from .ink_check import _STEP
+    if staff_clefs is None:
+        return 0
+    n = 0
+    for sid, grp in (staff_groups or {}).items():
+        for sn in range(1, len(grp) + 1):
+            ys, il = grp[sn - 1], _il(grp[sn - 1])
+            gs = [g for g in _line_glyphs(glyphs, grp, sn, 3, 3) if g["key"] in _CLEF and ys[0] - 0.8 * il < (g["y0"] + g["y1"]) / 2.0 < ys[4] + 0.8 * il]
+            g = min(gs, key=lambda q: q["x0"], default=None)
+            ms = sorted((m for m in score.measures if m.system == sid), key=lambda m: m.number)
+            els = [(m, e) for m in ms for e in sorted((q for q in m.elements if q.staff_no == sn and q.src_bbox), key=_cx)]
+            if g is None or g["key"] != "clefC" or (els and g["x0"] > _cx(els[0][1])):
+                continue
+            new = _clef_of(g, ys)
+            head = list(staff_clefs.get(sid) or [])
+            head += ["F" if i else "G" for i in range(len(head), len(grp))]
+            old = head[sn - 1]
+            if old == new or old not in CLEF_DIA:
+                continue
+            head[sn - 1] = new
+            for d_ in (staff_clefs, score.staff_clefs, page_clefs):     # 그리기·내보내기가 저마다 들고 있는 사본까지
+                if d_ is not None:
+                    d_[sid] = list(head)
+            n += 1
+            for m, e in els:
+                if e.clef_change:
+                    break
+                if e.kind == "note" and e.step:
+                    d = 7 * e.octave + _STEP.index(e.step) + CLEF_DIA[new][0] - CLEF_DIA[old][0]
+                    e.step, e.octave = _STEP[d % 7], d // 7
+                    e.alter = _ALT.get(e.accidental, _alter_map(score.key_at(m.number)).get(e.step, 0))
+                    if getattr(e, "_orig", None):
+                        e._orig = (e.step, e.octave) + tuple(e._orig[2:])
+    return n
+
+
 def clef_outlines(score, glyphs, staff_groups):
     """줄 머리 낮은음자리표의 윤곽(위 줄 = 0, 원본 화소) → header_x[줄][보표]["clef_poly0…2"]."""
     if getattr(score, "header_x", None) is None:
@@ -341,16 +389,20 @@ def clef_outlines(score, glyphs, staff_groups):
                 continue
             d = score.header_x.setdefault(sid, {}).setdefault(sn, {})
             for i, p in enumerate(g["poly"]):
-                if g["key"] == "clefG8":
+                if g["key"] in ("clefG8", "clefG8a"):
                     break
                 d[f"clef_poly{i}"] = [v for x, y in p for v in (g["x0"] + x, g["y0"] + y - ys[0])]
-            if g["key"] == "clefG8":                         # 음자리표 아래의 작은 8만 옮긴다
+            if g["key"] in ("clefG8", "clefG8a"):            # 음자리표 아래(위)의 작은 8만 옮긴다
+                up = g["key"] == "clefG8a"                   # [v11.30] 위의 8 = 한 옥타브 높게
                 hs = [q["y1"] - q["y0"] for q in glyphs if q["key"] == "clefG" and q["size"] > 0.85]      # 8이 없는 음자리표의 키
-                cut = min(float(np.median(hs)) if hs else 7.0 * il, g["y1"] - g["y0"] - 0.6 * il)
-                low = [[(x, y) for x, y in p if y > cut + 0.1 * il] for p in g["poly"]]
-                if any(low):
-                    x_ = [x for p in low for x, _y in p]
-                    y_ = [cut - 0.05 * il] + [y for p in low for _x, y in p]
+                full = float(np.median(hs)) if hs else 7.0 * il
+                cut = min(full, g["y1"] - g["y0"] - 0.6 * il)
+                if up:
+                    cut = max(g["y1"] - g["y0"] - full, 0.6 * il)
+                part = [[(x, y) for x, y in p if (y < cut - 0.1 * il if up else y > cut + 0.1 * il)] for p in g["poly"]]
+                if any(part):
+                    x_ = [x for p in part for x, _y in p]
+                    y_ = [cut + 0.05 * il if up else cut - 0.05 * il] + [y for p in part for _x, y in p]
                     d["clef8"] = [float(g["x0"] + (min(x_) + max(x_)) / 2.0), float(g["y0"] + (min(y_) + max(y_)) / 2.0 - ys[0]), float(max(y_) - min(y_))]
             d["clef_h"] = float(4 * il)
 

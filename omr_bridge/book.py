@@ -151,6 +151,23 @@ def fill_empty_runs(omr, n: int) -> int:
     return done[0]
 
 
+def tuplet_boxes(omr, n: int):
+    """.omr의 n번째 장에 있는 잇단 숫자 후보의 상자 [(x, y, w, h)]"""
+    if not Path(omr).exists():
+        return []
+    try:
+        with zipfile.ZipFile(omr) as z:
+            root = ET.fromstring(z.read(f"sheet#{n}/sheet#{n}.xml"))
+    except (KeyError, zipfile.BadZipFile, ET.ParseError):
+        return []
+    out = []
+    for e in root.iter("tuplet"):
+        b = e.find("bounds")
+        if b is not None:
+            out.append(tuple(int(b.get(k)) for k in ("x", "y", "w", "h")))
+    return out
+
+
 class BookJob:
     """여러 페이지 PDF 하나의 인식 작업(장 단위, 캐시)."""
 
@@ -225,7 +242,9 @@ class BookJob:
                 _g, _ncb = cut_dangling_bars(_g)          # [v6.83] 보표 밖으로 늘어진 마디줄 끊기
             except Exception:
                 _ncb = 0
-            frames.append(Image.fromarray(_g) if (_nx or _ncb) else pil)
+            from omr_bridge.pdf_vectors import solid_dashed_bars
+            _g, _ndb = solid_dashed_bars(_g, str(self.pdf), i, dpi, x0, y0)
+            frames.append(Image.fromarray(_g) if (_nx or _ncb or _ndb) else pil)
             if progress:
                 progress(i + 1, self.n_pages)
         import cv2
@@ -476,7 +495,10 @@ class BookJob:
     def _retry_known_failures(self, n, src, log, env, timeout_sec):
         """[v10.90] 원인을 아는 Audiveris 실패는 그 원인만 풀고 한 번 더 한다.
         1) 기둥을 정렬하다 "Comparison method violates its general contract": 자바의 예전 정렬 방식으로 다시
-        2) "this.sequences is null": 글자 모양 하나가 속이 빈 채 저장돼 제 파일을 다시 못 읽는다 → 빈 줄을 채워 넣고 내보내기만 다시"""
+        2) "this.sequences is null": 글자 모양 하나가 속이 빈 채 저장돼 제 파일을 다시 못 읽는다 → 빈 줄을 채워 넣고 내보내기만 다시
+        3) [v11.30] "No system found": 마지막 쪽의 아주 짧은 줄(마디 하나)은 오선으로 치지 않는다 → 짧은 오선도 받게 해 다시
+        4) [v11.30] "Denominator is zero": 글자·잡티를 잇단 숫자로 잘못 보고 길이 계산이 깨진다 → 그 자리를 지운 그림으로 다시
+           (잇단음표는 PDF 글꼴에서 우리가 따로 읽는다)"""
         if (self.dir / "book.mxl").exists() or list(self.dir.glob("book.mvt*.mxl")):
             return
         from omr_bridge.audiveris_runner import find_audiveris_bin, outside_python
@@ -489,6 +511,13 @@ class BookJob:
             why = "legacy sort"
         elif "this.sequences" in text and self._sheet_in_omr(n) and fill_empty_runs(self.omr, n):
             src, extra, why = str(self.omr), [], "empty run-table"
+        elif "No system found" in text:
+            grid = "org.audiveris.omr.sheet.grid."
+            extra = ["-constant", grid + "LinesRetriever.minStaffLength=5",
+                     "-constant", grid + "ClustersRetriever.minClusterLengthRatio=0.05"] + (["-force", "-step", "PAGE"] if n > 1 else [])
+            why = "short staves"
+        elif "Denominator is zero" in text and self.n_pages == 1:
+            return self._retry_without_tuplets(log, env, timeout_sec)
         else:
             return
         cmd = [find_audiveris_bin(), "-batch"] + ocr_data.apply(env, []) + extra + \
@@ -498,6 +527,34 @@ class BookJob:
             lf.flush()
             with outside_python():
                 _run_tree(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
+
+    def _retry_without_tuplets(self, log, env, timeout_sec, rounds=3):
+        """[v11.30] 실패한 인식이 남긴 .omr에서 잇단 숫자 후보 자리를 찾아 지우고 다시 읽는다"""
+        import cv2
+        from omr_bridge.audiveris_runner import find_audiveris_bin, outside_python
+        from omr_bridge import ocr_data
+        ok, ims = cv2.imreadmulti(str(self.tif), flags=cv2.IMREAD_GRAYSCALE)
+        if not ok or len(ims) != 1:
+            return
+        img = ims[0].copy()
+        for _ in range(rounds):
+            boxes = tuplet_boxes(self.omr, 1)
+            if not boxes:
+                return
+            for x, y, w, h in boxes:
+                img[max(0, y - 1):y + h + 1, max(0, x - 1):x + w + 1] = 255
+            if not cv2.imwritemulti(str(self.tif), [img], [cv2.IMWRITE_TIFF_COMPRESSION, 5]):
+                return
+            self.omr.unlink()
+            cmd = [find_audiveris_bin(), "-batch"] + ocr_data.apply(env, []) + \
+                ["-sheets", "1", "-save", "-export", "-output", str(self.dir), "--", str(self.tif)]
+            with open(log, "a", encoding="utf-8") as lf:
+                lf.write(f"\n[sprouty] retry: erase {len(boxes)} tuplet candidates\n")
+                lf.flush()
+                with outside_python():
+                    _run_tree(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_sec, env=env)
+            if (self.dir / "book.mxl").exists():
+                return
 
     def _sheet_in_omr(self, n: int) -> bool:
         if not self.omr.exists():
